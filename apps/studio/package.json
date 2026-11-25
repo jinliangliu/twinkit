@@ -6,9 +6,9 @@
   "description": "Design-time assembly authoring for TwinKit",
   "scripts": {
     "library": "node ../../scripts/build-studio-library.js",
-    "dev": "node ../../scripts/build-studio-library.js && vite --host 127.0.0.1",
+    "dev": "node ../../scripts/build-studio-library.js && vite --host 127.0.0.1 --port 5180 --strictPort",
     "build": "node ../../scripts/build-studio-library.js && vite build",
-    "preview": "vite preview --host 127.0.0.1",
+    "preview": "vite preview --host 127.0.0.1 --port 5180 --strictPort",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
