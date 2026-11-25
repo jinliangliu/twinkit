@@ -184,12 +184,14 @@ do, because a document that fails preflight is one the runtime will refuse. Prev
 in the editor and never enter the draft, so a design-time pose cannot be mistaken for an executed
 command.
 
-**History is a snapshot stack, not a command log.** Each edit records the draft as it was, and undo
-replaces the draft with that copy. An inverse per action would be less memory and more code — and it
-would be wrong the first time a new field is added to `DraftNode`, silently. A draft is a few hundred
-nodes of numbers; the memory a copy costs is negligible next to a single GLB. `dirty` is derived from
-the same idea: the current definition is compared with the one last loaded or exported, so undoing
-back to that point clears the marker instead of leaving a claim the operator cannot act on.
+**History is a snapshot stack, and it belongs to a document.** Each edit records the draft as it was,
+and undo replaces the draft with that copy. An inverse per action would be less memory and more code
+— and it would be wrong the first time a new field is added to `DraftNode`, silently. A draft is a
+few hundred nodes of numbers; the memory a copy costs is negligible next to a single GLB.
+`Workspace` owns the set of documents, one active, each with its own stack and its own baseline: a
+global stack would let undo in assembly B restore a draft from assembly A. `dirty` is derived from the
+same idea — the current definition is compared with the one last loaded or exported, so undoing back
+to that point clears the marker instead of leaving a claim the operator cannot act on.
 
 **The library is data.** `pnpm asset part.stp` converts a source into `assets/<name>/`;
 `scripts/build-studio-library.js` stages every `assets/*/asset.manifest.json` plus the shipped

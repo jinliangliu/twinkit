@@ -22,15 +22,21 @@ also reveals a preview slider that poses the part without touching the document:
 turns by degrees, a prismatic joint slides by metres.
 
 **Undo/redo** covers every draft edit — adding and removing parts, reparenting, numeric fields, joint
-settings, importing a document, and New. `Ctrl+Z` steps back, `Ctrl+Shift+Z` (or `Ctrl+Y`) steps
-forward, and the two buttons in the header do the same; hovering one names the edit it would reverse
-("Undo Remove valve_body_01"). While the caret is in a text field the shortcut belongs to the browser,
-so typing keeps its own undo. History is per session: the draft itself survives a reload, the stack
-does not.
+settings, and opening a document. `Ctrl+Z` steps back, `Ctrl+Shift+Z` (or `Ctrl+Y`) steps forward, and
+the two buttons in the header do the same; hovering one names the edit it would reverse ("Undo Remove
+valve_body_01"). While the caret is in a text field the shortcut belongs to the browser, so typing
+keeps its own undo. History is per session: the draft itself survives a reload, the stack does not.
+
+**Documents.** One Studio tab holds several assemblies. The header switcher lists them; `+` adds an
+empty one, and the inspector's **New document** / **Delete document** do the same from the other
+side. A document is an assembly definition, so its name is its `assembly id` — rename it in the
+inspector, and a name already in use gets a numeric suffix rather than two indistinguishable entries.
+Each document keeps its own undo stack and its own unsaved marker, so undo always applies to what is
+on screen. Importing a file opens it as a new document instead of overwriting the current one.
 
 The dot in the header is derived, not set: it compares the current definition with the one last
 loaded or exported. Undo back to that point and it goes out; export the file and it goes out too,
-without disturbing the undo stack.
+without disturbing the undo stack. The switcher shows the same state per document as a bullet.
 
 ## The library is data
 

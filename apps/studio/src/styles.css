@@ -147,6 +147,14 @@ h4 {
   box-shadow: 0 0 8px rgba(243, 185, 95, 0.6);
 }
 
+/* Document switcher: bounded so a long assembly id cannot push the tabs out. */
+.doc-picker {
+  max-width: 220px;
+  padding: 3px 6px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
 /* ------------------------------------------------------------------ layout */
 
 .view-host {

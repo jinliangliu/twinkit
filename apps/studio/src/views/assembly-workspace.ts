@@ -183,9 +183,15 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
             app.toast((error as Error).message, 'error');
           }
         }, 'ghost'),
-        button('New', () => {
-          if (window.confirm('Discard the current draft and start a new assembly?')) store.clear();
-        }, 'danger'),
+        button('New document', () => store.createDocument(), 'ghost'),
+        store.state.documents.length > 1
+          ? button('Delete document', () => {
+              const active = store.state.documents.find((item) => item.id === store.state.activeId);
+              if (window.confirm(`Delete "${active?.name ?? 'this document'}"? Its undo history goes with it.`)) {
+                store.removeDocument(store.state.activeId);
+              }
+            }, 'danger')
+          : el('span'),
       ),
     );
   }
@@ -470,8 +476,8 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       const response = await fetch(app.exampleUrl);
       if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
       const document_ = parseAssemblyDefinition(await response.json());
-      store.loadDefinition(document_, { markClean: true });
-      app.toast(`Loaded ${document_.assemblyId} v${document_.version}`);
+      store.openDocument(document_);
+      app.toast(`Opened ${document_.assemblyId} v${document_.version} as a document`);
     } catch (error) {
       app.toast(`Could not load the example — ${(error as Error).message}`, 'error');
     }
@@ -480,11 +486,12 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   /**
    * Open a document the runtime already accepts. Export is only half a round
    * trip: without this, a definition could leave Studio and never come back.
+   * It opens as its own document rather than overwriting what is on screen.
    */
   async function importDocument(file: File): Promise<void> {
     try {
       const definition = parseAssemblyDefinition(JSON.parse(await file.text()));
-      store.loadDefinition(definition, { markClean: true });
+      store.openDocument(definition);
 
       const known = new Set(store.state.catalog.map((entry) => entry.assetId));
       const missing = [...new Set(definition.nodes.map((node) => node.assetId))].filter(
@@ -493,11 +500,11 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       if (missing.length > 0) {
         // The document is valid, but the viewport cannot mount these parts.
         app.toast(
-          `Imported ${definition.assemblyId} v${definition.version} — assets missing from the library: ${missing.join(', ')}`,
+          `Opened ${definition.assemblyId} v${definition.version} — assets missing from the library: ${missing.join(', ')}`,
           'warn',
         );
       } else {
-        app.toast(`Imported ${definition.assemblyId} v${definition.version}`);
+        app.toast(`Opened ${definition.assemblyId} v${definition.version}`);
       }
     } catch (error) {
       app.toast(`Could not import — ${(error as Error).message}`, 'error');

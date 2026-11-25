@@ -90,7 +90,7 @@ pnpm studio        # http://127.0.0.1:5180
 - **树操作保持世界位姿。** 换父与删除都按设计态旋转重写局部变换（`局部 = 父⁻¹ ∘ 世界`），旋转父节点下的子节点仍落在原处。
 - **发布是一道闸门。** 预检跑 `validateAssemblyDefinition` 与 `resolveAssets`：失败会拦住，仅编辑器能发现的问题（关节没绑信号、同一零件被引用两次）只警告。预览角度永不进入文档；导出的文档也能再导入回来继续编辑。
 
-每一次编辑都可撤销（`Ctrl+Z` / `Ctrl+Shift+Z`），包括导入与新建。历史是 `@twinkit/authoring` 里的快照栈而不是命令日志，因此不可能和模型对不上；它不跨会话保存，跨会话保存的是草稿本身。
+每一次编辑都可撤销（`Ctrl+Z` / `Ctrl+Shift+Z`），一个标签页里也能同时装多个装配：每个文档有自己的撤销栈与未保存标记，撤销永远作用在眼前这一份上。历史是 `@twinkit/authoring` 里的快照栈而不是命令日志，因此不可能和模型对不上；它不跨会话保存，跨会话保存的是文档本身。
 
 资产库是数据：`pnpm asset part.stp` 把 STEP 转成 `assets/<name>/` 下的产物，`scripts/build-studio-library.js` 再把每个已转换的清单装进 `apps/studio/public/library/` 并生成 `catalog.json`——新增零件是一条命令，不是改代码。Studio 只读这些文件并下载一份 JSON，没有 socket，也没有控制通道。详见 [apps/studio](./apps/studio/README.md) 与 [指南](./docs/guide/studio.md)。
 

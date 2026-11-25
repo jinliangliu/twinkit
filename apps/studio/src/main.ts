@@ -41,10 +41,7 @@ async function seedFirstRun(store: StudioStore, exampleUrl: string | undefined):
   try {
     const response = await fetch(exampleUrl);
     if (!response.ok) return;
-    store.loadDefinition(parseAssemblyDefinition(await response.json()), {
-      markClean: true,
-      undoable: false,
-    });
+    store.resetActive(parseAssemblyDefinition(await response.json()));
   } catch {
     // An empty draft is a valid place to start.
   }
@@ -66,7 +63,19 @@ async function main(): Promise<void> {
 
   const statusText = el('span', { class: 'status-text' });
   const dirtyDot = el('span', { class: 'dirty-dot', title: 'Changes not yet exported' });
-  const identity = el('span', { class: 'status-id' });
+
+  // The switcher doubles as the identity readout: one list, one active value,
+  // so there is no second label to fall out of sync with the workspace.
+  const picker = el('select', { class: 'input doc-picker', title: 'Open document' });
+  picker.addEventListener('change', () => store.activate(picker.value));
+  const newDocument = el('button', {
+    class: 'btn btn-ghost',
+    type: 'button',
+    text: '+',
+    title: 'New document',
+  });
+  newDocument.addEventListener('click', () => store.createDocument());
+  let pickerSignature = '';
 
   const undoButton = el('button', { class: 'btn btn-ghost', type: 'button', text: 'Undo' });
   const redoButton = el('button', { class: 'btn btn-ghost', type: 'button', text: 'Redo' });
@@ -129,7 +138,7 @@ async function main(): Promise<void> {
       el('span', { class: 'brand-suffix', text: 'Studio' }),
     ),
     el('nav', { class: 'tabs' }),
-    el('div', { class: 'app-bar-meta' }, undoButton, redoButton, dirtyDot, identity),
+    el('div', { class: 'app-bar-meta' }, undoButton, redoButton, dirtyDot, newDocument, picker),
   );
 
   const viewHost = el('main', { class: 'view-host' });
@@ -159,8 +168,27 @@ async function main(): Promise<void> {
 
   function updateStatus(): void {
     const preflight = store.preflight();
-    identity.textContent = `${store.state.draft.assemblyId} v${store.state.draft.version}`;
-    dirtyDot.classList.toggle('is-on', store.state.dirty);
+    const { documents, activeId, dirty } = store.state;
+
+    // Rebuild the options only when the list itself changes; rebuilding on
+    // every keystroke would close the menu the operator is using.
+    const signature = `${activeId}|${documents
+      .map((item) => `${item.id}:${item.name}:${item.version}:${item.dirty ? 1 : 0}`)
+      .join(',')}`;
+    if (signature !== pickerSignature) {
+      picker.replaceChildren(
+        ...documents.map((item) =>
+          el('option', {
+            value: item.id,
+            text: `${item.name} v${item.version}${item.dirty ? ' •' : ''}`,
+          }),
+        ),
+      );
+      picker.value = activeId;
+      pickerSignature = signature;
+    }
+
+    dirtyDot.classList.toggle('is-on', dirty);
     statusText.textContent = describePreflight(preflight);
     statusText.dataset.tone = preflight.ok ? 'ok' : 'error';
 

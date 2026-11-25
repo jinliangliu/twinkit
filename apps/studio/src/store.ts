@@ -1,35 +1,30 @@
 /**
  * Studio state.
  *
- * One draft, one catalog, one selection. Views subscribe and re-render their
- * own panel, so a keystroke in the inspector does not rebuild the tree or the
- * viewport. The draft is mirrored into `localStorage` because losing an
- * assembly to a page reload is the kind of bug an operator never forgives.
+ * The rules (documents, per-document history, derived dirty marker) live in
+ * `@twinkit/authoring`'s `Workspace`; this class adds the three things the
+ * browser owns: the asset catalog, the localStorage mirror, and notifying views.
  *
- * Every draft change goes through `edit()`, which records the previous state
- * before mutating it. `dirty` is derived, not set by hand: it compares the
- * current definition against the one last loaded or created, so undoing back to
- * that point clears the marker instead of leaving it lit.
+ * `state.draft` is the active document's draft, not a second copy: every action
+ * mutates the workspace and then re-reads it, so a view can never render a
+ * document the workspace does not have.
  */
 import {
   addAssetInstance,
   createDraft,
-  DraftHistory,
   draftStats,
   fromDefinition,
   moveNode,
   preflight,
   removeNode,
-  serializeDefinition,
   setConstraint,
   setPosition,
   setRotation,
-  toDefinition,
+  Workspace,
   type AssemblyDraft,
   type CatalogEntry,
   type CatalogIssue,
   type ConstraintKind,
-  type DraftSnapshot,
   type DraftStats,
   type Preflight,
 } from '@twinkit/authoring';
@@ -37,35 +32,61 @@ import { parseAssemblyDefinition } from '@twinkit/protocol';
 
 import type { LibraryAsset } from './library.js';
 
-const STORAGE_KEY = 'twinkit.studio.draft.v1';
+/** Current format: a set of documents plus which one is open. */
+const STORAGE_KEY = 'twinkit.studio.workspace.v1';
+/** Format written by earlier builds: a single draft. Read once, then migrated. */
+const LEGACY_KEY = 'twinkit.studio.draft.v1';
+
+export interface StudioDocumentSummary {
+  id: string;
+  /** The draft's assembly id; there is no second name to keep in sync. */
+  name: string;
+  version: string;
+  dirty: boolean;
+}
 
 export interface StudioState {
   catalog: LibraryAsset[];
   catalogIssues: CatalogIssue[];
+  documents: StudioDocumentSummary[];
+  activeId: string;
   draft: AssemblyDraft;
   selectedId?: string;
   dirty: boolean;
 }
 
-interface RestoredDraft {
-  draft: AssemblyDraft;
-  /**
-   * The document as it last left Studio (load or export). Absent for a draft
-   * written before the marker existed, in which case the draft counts as
-   * unexported rather than pretending to be clean.
-   */
-  baseline?: string;
+function readJson(key: string): unknown {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-function restoreDraft(): RestoredDraft | undefined {
+/**
+ * Restore the workspace, or migrate the single draft an older build wrote.
+ * Anything unreadable falls back to a new document rather than a half-loaded
+ * workspace: a partially restored set is worse than a clean start.
+ */
+function restoreWorkspace(): Workspace | undefined {
+  const stored = readJson(STORAGE_KEY);
+  if (stored !== undefined) return Workspace.fromJSON(stored);
+
+  const legacy = readJson(LEGACY_KEY);
+  if (legacy === undefined) return undefined;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return undefined;
-    const parsed = JSON.parse(raw);
-    return {
-      draft: fromDefinition(parseAssemblyDefinition(parsed)),
-      ...(typeof parsed?.baseline === 'string' ? { baseline: parsed.baseline } : {}),
-    };
+    const definition = parseAssemblyDefinition(legacy);
+    const previous = legacy as { baseline?: unknown };
+    return new Workspace({
+      documents: [
+        {
+          draft: fromDefinition(definition),
+          // Same rule as `Workspace.fromJSON`: unknown means unsaved.
+          baseline: typeof previous.baseline === 'string' ? previous.baseline : '',
+        },
+      ],
+    });
   } catch {
     return undefined;
   }
@@ -74,45 +95,37 @@ function restoreDraft(): RestoredDraft | undefined {
 export class StudioStore {
   readonly state: StudioState;
   /**
-   * True when a draft was read from `localStorage`, even an empty one. The
-   * first-run seed must not re-appear just because the operator pressed New and
-   * reloaded.
+   * True when documents were read from `localStorage`, even a single empty one.
+   * The first-run seed must not re-appear just because the operator deleted
+   * everything and reloaded.
    */
   readonly sessionRestored: boolean;
   private readonly listeners = new Set<(state: StudioState) => void>();
-  private readonly history = new DraftHistory({ limit: 100 });
-  /** Serialized definition at the last load/new, for the dirty marker. */
-  private baseline: string;
+  private readonly workspace: Workspace;
 
   constructor(catalog: LibraryAsset[], catalogIssues: CatalogIssue[] = []) {
-    const restored = restoreDraft();
+    const restored = restoreWorkspace();
+    this.workspace =
+      restored ??
+      new Workspace({
+        documents: [{ draft: createDraft({ assemblyId: 'tyz_station_001', version: '0.1.0' }) }],
+      });
+    this.sessionRestored = restored !== undefined;
+
     this.state = {
       catalog,
       catalogIssues,
-      draft: restored?.draft ?? createDraft({ assemblyId: 'tyz_station_001', version: '0.1.0' }),
+      documents: [],
+      activeId: this.workspace.activeId,
+      draft: this.workspace.active.draft,
       dirty: false,
     };
-    this.sessionRestored = restored !== undefined;
-    // A brand-new draft is the document you have, so it starts clean. A
-    // restored draft that predates the marker had no recorded export, so it
-    // starts dirty rather than claiming the operator already saved it.
-    this.baseline = restored?.baseline ?? (restored ? '' : this.fingerprint());
-    this.state.dirty = this.fingerprint() !== this.baseline;
+    this.sync();
   }
 
   subscribe(listener: (state: StudioState) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
-  }
-
-  /**
-   * Non-undoable state change. Selection belongs here: undoing a delete should
-   * not double as undoing a click.
-   */
-  update(mutator: (state: StudioState) => void): void {
-    mutator(this.state);
-    this.persist();
-    this.notify();
   }
 
   get selected(): AssemblyDraft['nodes'][number] | undefined {
@@ -125,48 +138,49 @@ export class StudioStore {
   }
 
   get canUndo(): boolean {
-    return this.history.canUndo;
+    return this.workspace.canUndo;
   }
 
   get canRedo(): boolean {
-    return this.history.canRedo;
+    return this.workspace.canRedo;
   }
 
   get undoLabel(): string | undefined {
-    return this.history.undoLabel;
+    return this.workspace.undoLabel;
   }
 
   get redoLabel(): string | undefined {
-    return this.history.redoLabel;
+    return this.workspace.redoLabel;
   }
 
   preflight(): Preflight {
     return preflight(this.state.draft, this.state.catalog.map((entry) => entry.manifest));
   }
 
+  /** Selection is UI state, so it neither persists nor enters history by itself. */
   select(nodeId: string | undefined): void {
     if (this.state.selectedId === nodeId) return;
-    this.update((state) => {
-      state.selectedId = nodeId;
-    });
+    this.workspace.select(nodeId);
+    this.sync({ persist: false });
   }
 
   addPart(entry: CatalogEntry, partId: string, parentId?: string): void {
-    this.edit(`Add ${partId}`, (state) => {
-      const node = addAssetInstance(state.draft, entry, { partId, ...(parentId ? { parentId } : {}) });
-      state.selectedId = node.id;
+    this.workspace.edit(`Add ${partId}`, (draft) => {
+      const node = addAssetInstance(draft, entry, { partId, ...(parentId ? { parentId } : {}) });
+      this.workspace.select(node.id);
     });
+    this.sync();
   }
 
   /** Import the asset's own node tree, grafting children onto their parents. */
   addAllParts(entry: CatalogEntry): void {
-    this.edit(`Add ${entry.displayName}`, (state) => {
+    this.workspace.edit(`Add ${entry.displayName}`, (draft) => {
       const draftIdByAssetNode = new Map<string, string>();
       let first: string | undefined;
 
       for (const assetNode of entry.manifest.nodes) {
         const key = assetNode.name ?? assetNode.id;
-        const existing = state.draft.nodes.find(
+        const existing = draft.nodes.find(
           (node) => node.assetId === entry.assetId && node.assetNodeId === key,
         );
         if (existing) {
@@ -175,7 +189,7 @@ export class StudioStore {
         }
 
         const parentId = assetNode.parentId ? draftIdByAssetNode.get(assetNode.parentId) : undefined;
-        const node = addAssetInstance(state.draft, entry, {
+        const node = addAssetInstance(draft, entry, {
           partId: assetNode.id,
           ...(parentId ? { parentId } : {}),
         });
@@ -183,182 +197,125 @@ export class StudioStore {
         first ??= node.id;
       }
 
-      if (first) state.selectedId = first;
+      if (first) this.workspace.select(first);
     });
+    this.sync();
   }
 
   remove(nodeId: string): void {
-    this.edit(`Remove ${nodeId}`, (state) => {
-      removeNode(state.draft, nodeId);
-      if (state.selectedId === nodeId) state.selectedId = undefined;
+    this.workspace.edit(`Remove ${nodeId}`, (draft) => {
+      removeNode(draft, nodeId);
     });
+    this.sync();
   }
 
   move(nodeId: string, parentId: string | undefined): void {
-    this.edit(`Reparent ${nodeId}`, (state) => {
-      moveNode(state.draft, nodeId, parentId);
+    this.workspace.edit(`Reparent ${nodeId}`, (draft) => {
+      moveNode(draft, nodeId, parentId);
     });
+    this.sync();
   }
 
   setPosition(nodeId: string, position: [number, number, number]): void {
-    this.edit(`Place ${nodeId}`, (state) => {
-      setPosition(state.draft, nodeId, position);
+    this.workspace.edit(`Place ${nodeId}`, (draft) => {
+      setPosition(draft, nodeId, position);
     });
+    this.sync();
   }
 
   setRotation(nodeId: string, axis: [number, number, number], degrees: number): void {
-    this.edit(`Rotate ${nodeId}`, (state) => {
-      setRotation(state.draft, nodeId, axis, degrees);
+    this.workspace.edit(`Rotate ${nodeId}`, (draft) => {
+      setRotation(draft, nodeId, axis, degrees);
     });
+    this.sync();
   }
 
   setConstraint(
     nodeId: string,
     patch: { constraint?: ConstraintKind; limits?: [number, number]; dataBinding?: string; axis?: [number, number, number] },
   ): void {
-    this.edit(`${describeConstraintPatch(patch)} ${nodeId}`, (state) => {
-      setConstraint(state.draft, nodeId, patch);
+    this.workspace.edit(`${describeConstraintPatch(patch)} ${nodeId}`, (draft) => {
+      setConstraint(draft, nodeId, patch);
     });
+    this.sync();
   }
 
   setMeta(patch: { assemblyId?: string; version?: string }): void {
-    this.edit(patch.assemblyId === undefined ? 'Set version' : 'Rename assembly', (state) => {
-      if (patch.assemblyId !== undefined) state.draft.assemblyId = patch.assemblyId.trim() || state.draft.assemblyId;
-      if (patch.version !== undefined) state.draft.version = patch.version.trim() || state.draft.version;
-    });
+    this.workspace.setMeta(patch);
+    this.sync();
   }
 
-  /**
-   * Open a document. Undoable by default: importing over an unsaved draft is
-   * exactly the mistake undo exists for. The first-run seed opts out, because
-   * "undo the document you started with" is not a useful offer.
-   */
-  loadDefinition(
-    document_: unknown,
-    options: { markClean?: boolean; undoable?: boolean } = {},
-  ): void {
+  /** Open a definition as its own document; the current one is left alone. */
+  openDocument(document_: unknown): StudioDocumentSummary {
     const definition = parseAssemblyDefinition(document_);
-    const draft = fromDefinition(definition);
-
-    // The baseline is the *normalized* draft, not the file: importing rounds
-    // numbers and drops empty constraints, and comparing against the raw
-    // document would mark a freshly opened file as modified.
-    if (options.markClean === true) this.baseline = serializeDefinition(toDefinition(draft));
-    this.applyChange(
-      `Load ${definition.assemblyId}`,
-      (state) => {
-        state.draft = draft;
-        state.selectedId = draft.nodes[0]?.id;
-      },
-      options.undoable !== false,
-    );
-  }
-
-  clear(): void {
-    const draft = createDraft({ assemblyId: this.state.draft.assemblyId, version: '0.1.0' });
-    this.baseline = serializeDefinition(toDefinition(draft));
-    this.applyChange('New draft', (state) => {
-      state.draft = draft;
-      state.selectedId = undefined;
-    });
+    const created = this.workspace.createFromDefinition(definition);
+    this.sync();
+    return { id: created.id, name: created.draft.assemblyId, version: created.draft.version, dirty: false };
   }
 
   /**
-   * The definition just left Studio as a download. Undo history survives: an
-   * export is not an edit, and losing undo because a file was saved would be a
-   * worse surprise than a marker.
+   * Replace the active document with a definition, used by the first-run seed.
+   * Not undoable: "undo the document you started with" is not a useful offer.
    */
+  resetActive(document_: unknown): void {
+    this.workspace.resetActive(parseAssemblyDefinition(document_));
+    this.sync();
+  }
+
   markExported(): void {
-    this.baseline = this.fingerprint();
-    this.state.dirty = false;
-    this.persist();
-    this.notify();
+    this.workspace.markExported();
+    this.sync();
   }
 
-  /**
-   * Step back. Returns the label that was undone so the shell can say what
-   * happened, or `undefined` at the start of history.
-   */
+  createDocument(): void {
+    this.workspace.create({});
+    this.sync();
+  }
+
+  removeDocument(id: string): void {
+    this.workspace.remove(id);
+    this.sync();
+  }
+
+  activate(id: string): void {
+    if (id === this.workspace.activeId) return;
+    this.workspace.activate(id);
+    this.sync();
+  }
+
   undo(): string | undefined {
-    const entry = this.history.undo(this.snapshot());
-    if (!entry) return undefined;
-    this.restore(entry);
-    return entry.label;
+    const label = this.workspace.undo();
+    if (label) this.sync();
+    return label;
   }
 
   redo(): string | undefined {
-    const entry = this.history.redo(this.snapshot());
-    if (!entry) return undefined;
-    this.restore(entry);
-    return entry.label;
+    const label = this.workspace.redo();
+    if (label) this.sync();
+    return label;
   }
 
-  private snapshot(): DraftSnapshot {
-    return { draft: this.state.draft, selectedId: this.state.selectedId };
-  }
+  /** Re-read the workspace into `state`, then persist and notify. */
+  private sync({ persist = true }: { persist?: boolean } = {}): void {
+    const active = this.workspace.active;
+    this.state.documents = this.workspace.documents.map((document) => ({
+      id: document.id,
+      name: document.draft.assemblyId,
+      version: document.draft.version,
+      dirty: this.workspace.isDirty(document.id),
+    }));
+    this.state.activeId = active.id;
+    this.state.draft = active.draft;
+    this.state.selectedId = active.selectedId;
+    this.state.dirty = this.workspace.dirty;
 
-  private fingerprint(): string {
-    return serializeDefinition(this.preflight().definition);
-  }
-
-  /** Record then mutate. The only path a draft edit may take. */
-  private edit(label: string, mutator: (state: StudioState) => void): void {
-    this.applyChange(label, mutator, true);
-  }
-
-  private applyChange(
-    label: string,
-    mutator: (state: StudioState) => void,
-    undoable = true,
-  ): void {
-    // Tab through the inspector and every field reports a change even when the
-    // number is the same. Recording those would make undo look broken — three
-    // presses restoring three identical drafts — so an edit is only kept when
-    // the definition actually moved.
-    const before = undoable
-      ? { draft: structuredClone(this.state.draft), selectedId: this.state.selectedId }
-      : undefined;
-    const beforePrint = undoable ? this.fingerprint() : '';
-
-    mutator(this.state);
-    const afterPrint = this.fingerprint();
-
-    if (before && afterPrint !== beforePrint) this.history.record(label, before);
-    this.state.dirty = afterPrint !== this.baseline;
-    this.persist();
-    this.notify();
-  }
-
-  private restore(entry: DraftSnapshot): void {
-    const ids = new Set(entry.draft.nodes.map((node) => node.id));
-    const keep = this.state.selectedId;
-    // Keep the current selection when it survived; otherwise fall back to the
-    // one recorded with the snapshot, and only then to nothing.
-    const nextSelection =
-      keep && ids.has(keep) ? keep : entry.selectedId && ids.has(entry.selectedId) ? entry.selectedId : undefined;
-
-    this.state.draft = entry.draft;
-    this.state.selectedId = nextSelection;
-    this.state.dirty = this.fingerprint() !== this.baseline;
-    this.persist();
-    this.notify();
-  }
-
-  private notify(): void {
+    if (persist) this.persist();
     for (const listener of this.listeners) listener(this.state);
   }
 
   private persist(): void {
     try {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({
-          assemblyId: this.state.draft.assemblyId,
-          version: this.state.draft.version,
-          nodes: this.preflight().definition.nodes,
-          baseline: this.baseline,
-        }),
-      );
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.workspace.toJSON()));
     } catch {
       // A full quota must not break editing.
     }

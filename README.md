@@ -113,9 +113,10 @@ Three rules make it trustworthy rather than merely interactive:
   block, editor-only findings (a joint with no signal, a part referenced twice) only warn. Preview
   angles never enter the document, and an exported document can be imported back for editing.
 
-Every edit is undoable (`Ctrl+Z` / `Ctrl+Shift+Z`), including import and New. History is a snapshot
-stack in `@twinkit/authoring` rather than a command log, so it cannot disagree with the model, and it
-does not outlive the session — the draft does.
+Every edit is undoable (`Ctrl+Z` / `Ctrl+Shift+Z`), and one tab holds several assemblies: each
+document keeps its own undo stack and its own unsaved marker, so undo always applies to what is on
+screen. History is a snapshot stack in `@twinkit/authoring` rather than a command log, so it cannot
+disagree with the model, and it does not outlive the session — the documents do.
 
 The library is data: `pnpm asset part.stp` converts a STEP file into `assets/<name>/`, and
 `scripts/build-studio-library.js` stages every converted manifest into `apps/studio/public/library/`

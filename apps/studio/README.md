@@ -36,14 +36,22 @@ a part referenced twice (one GLB node cannot render twice), or an asset referenc
 and names any asset the library does not carry, so an exported document can be edited again instead
 of being a one-way trip.
 
+**Documents** — the switcher in the header lists every open assembly and adds new ones with `+`. A
+document *is* an assembly definition, so its name is its `assemblyId` and renaming happens in the
+inspector like any other field (a name already in use gets a numeric suffix instead of colliding).
+Each document carries its own undo history and its own unsaved marker, so undo on screen can never
+restore a draft from another document. Importing a file opens it as a new document; deleting one is
+confirmed and takes its history with it. The last document cannot be deleted — it is replaced by an
+empty one, so no view has to render "no document".
+
 **Undo/redo** — every draft edit records the state before it, so `Ctrl+Z` / `Ctrl+Shift+Z` (or
 `Cmd` on macOS) and the two header buttons walk back and forward. Editing inside a form field keeps
 the browser's own text undo. History is per session on purpose: restoring a stack from `localStorage`
 would let a reload resurrect a draft nobody can see, and the draft itself already survives.
 
-The dot in the header means *changed since the document last left Studio* — it is derived by
+The dot in the header means *this document changed since it last left Studio* — it is derived by
 comparing the current definition with the one last loaded or exported, so undoing back to that point
-turns it off. That also makes an export mark the draft clean without touching the undo stack.
+turns it off. The switcher marks the same thing per document with a bullet.
 
 ## Layout
 
@@ -51,7 +59,7 @@ turns it off. That also makes an export mark the draft clean without touching th
 apps/studio/
 ├── src/
 │   ├── main.ts                  # shell, hash router, status bar
-│   ├── store.ts                 # one draft, one selection, undo history, localStorage mirror
+│   ├── store.ts                 # documents, catalog and the localStorage mirror
 │   ├── library.ts               # fetch + validate public/library/catalog.json
 │   ├── render/viewport.ts       # luma.gl device, draft-driven scene graph, orbit camera
 │   ├── views/asset-library.ts
@@ -61,9 +69,9 @@ apps/studio/
 ```
 
 All document logic lives in [`@twinkit/authoring`](../../packages/authoring): world-preserving
-reparenting, asset instantiation, preflight and version bumping are pure functions with their own
-tests. The views only render state and forward intent, which is why the interesting rules can be
-tested without a browser.
+reparenting, asset instantiation, preflight, version bumping, undo history and the document set are
+pure models with their own tests. The views only render state and forward intent, which is why the
+interesting rules can be tested without a browser.
 
 ## The asset library is data
 
@@ -75,8 +83,9 @@ written. Adding a part is a command, not a code change, and nothing in `src/` na
 ## First run
 
 On a fresh browser profile Studio opens the reference assembly
-(`examples/valve-assembly/Assembly_Definition.json`) so there is something to inspect. Any draft you
-edit is mirrored to `localStorage` and wins over the seed on the next visit; **New** clears it.
+(`examples/valve-assembly/Assembly_Definition.json`) as its first document, so there is something to
+inspect. Every document you edit is mirrored to `localStorage` and wins over the seed on the next
+visit — including an empty one, which is what deleting everything leaves behind.
 
 ## Deliberately not here yet
 
@@ -102,3 +111,9 @@ Undo was exercised the same way: deleting `pressure_sensor_01` from the tree ena
 the marker, `Ctrl+Z` restores the part and clears the marker, `Ctrl+Shift+Z` re-deletes it, a new edit
 discards the redo branch, `Ctrl+Z` inside a text field leaves the draft alone, and a reload keeps the
 3-node draft while starting with an empty history.
+
+Documents were checked end to end: `+` adds an empty clean document, its first edit marks the
+switcher entry with a bullet and the header dot, switching back restores 4 nodes with an empty
+history, switching forward restores the edited document *with* its history, an undo there leaves the
+other document untouched, Delete removes only that document and activates its neighbour, and a reload
+brings back both documents with the same active one.

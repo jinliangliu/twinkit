@@ -1,0 +1,354 @@
+/**
+ * A workspace of documents.
+ *
+ * Studio edits more than one assembly, and the moment there is more than one,
+ * three questions stop having obvious answers: which undo stack does a keystroke
+ * belong to, what does the unsaved marker mean, and what happens when the last
+ * document is deleted. This module answers them once:
+ *
+ * - **History belongs to the document.** Switching away and back keeps that
+ *   document's stack. A single global stack would let undo in assembly B
+ *   restore a draft from assembly A.
+ * - **The marker belongs to the document.** `baseline` is the definition as it
+ *   last left the workspace (load or export); `dirty` compares against it.
+ * - **There is always one document.** Deleting the last one replaces it with a
+ *   fresh empty draft, so no view has to render "no document" as a special case.
+ *
+ * DOM-free and storage-free: the caller decides where `toJSON()` goes.
+ */
+import { createDraft, fromDefinition, toDefinition, type AssemblyDraft } from './draft.js';
+import { DraftHistory } from './history.js';
+import { serializeDefinition } from './publish.js';
+import { parseAssemblyDefinition, type AssemblyDefinition } from '@twinkit/protocol';
+
+export interface WorkspaceDocument {
+  /** Stable within the workspace; never shown to the user. */
+  id: string;
+  draft: AssemblyDraft;
+  /** Canonical definition at the last load or export. `''` means unknown. */
+  baseline: string;
+  history: DraftHistory;
+  /**
+   * Selected node, part of the editing session rather than the document: it is
+   * not persisted, but it does travel with undo so undoing a delete hands the
+   * part back selected instead of leaving the inspector empty.
+   */
+  selectedId?: string;
+}
+
+export interface WorkspaceJSON {
+  schemaVersion: 1;
+  activeId: string;
+  documents: { id: string; baseline: string; draft: AssemblyDefinition }[];
+}
+
+export interface WorkspaceInit {
+  documents: { id?: string; draft: AssemblyDraft; baseline?: string }[];
+  activeId?: string;
+}
+
+const UNTITLED = 'untitled_assembly';
+
+/** `name`, `name_2`, `name_3` … — the same rule assembly node ids use. */
+export function uniqueAssemblyId(taken: Iterable<string>, desired: string): string {
+  const base = desired.trim() || UNTITLED;
+  const used = new Set(taken);
+  if (!used.has(base)) return base;
+  for (let index = 2; ; index += 1) {
+    const candidate = `${base}_${index}`;
+    if (!used.has(candidate)) return candidate;
+  }
+}
+
+const fingerprint = (draft: AssemblyDraft): string => serializeDefinition(toDefinition(draft));
+
+function nextDocumentId(existing: readonly WorkspaceDocument[]): string {
+  const used = new Set(existing.map((document) => document.id));
+  for (let index = 1; ; index += 1) {
+    const candidate = `doc_${index}`;
+    if (!used.has(candidate)) return candidate;
+  }
+}
+
+export class Workspace {
+  private readonly items: WorkspaceDocument[];
+  private currentId: string;
+
+  constructor(init: WorkspaceInit) {
+    if (init.documents.length === 0) {
+      throw new TypeError('A workspace needs at least one document.');
+    }
+
+    this.items = init.documents.map((item, index) => {
+      const draft = item.draft;
+      return {
+        id: item.id ?? `doc_${index + 1}`,
+        draft,
+        // An omitted baseline means "this draft was just created here, it is
+        // the document you have". An explicit `''` means "restored, but we do
+        // not know when it last left the workspace", which counts as dirty.
+        baseline: item.baseline ?? fingerprint(draft),
+        history: new DraftHistory(),
+      };
+    });
+
+    const ids = new Set<string>();
+    for (const document of this.items) {
+      if (ids.has(document.id)) throw new TypeError(`Duplicate document id "${document.id}".`);
+      ids.add(document.id);
+    }
+
+    const first = this.items[0];
+    if (!first) throw new TypeError('A workspace needs at least one document.');
+    this.currentId = init.activeId && ids.has(init.activeId) ? init.activeId : first.id;
+  }
+
+  /** Read a persisted workspace, or `undefined` when the payload is unusable. */
+  static fromJSON(value: unknown): Workspace | undefined {
+    if (typeof value !== 'object' || value === null) return undefined;
+    const payload = value as Partial<WorkspaceJSON>;
+    if (!Array.isArray(payload.documents) || payload.documents.length === 0) return undefined;
+
+    try {
+      const documents = payload.documents.map((entry, index) => {
+        if (typeof entry !== 'object' || entry === null) throw new TypeError('bad document');
+        const definition = parseAssemblyDefinition(entry.draft);
+        return {
+          id: typeof entry.id === 'string' && entry.id.length > 0 ? entry.id : `doc_${index + 1}`,
+          draft: fromDefinition(definition),
+          // `''` on purpose when the field is missing: a restored document with
+          // no recorded export is unsaved, not miraculously clean.
+          baseline: typeof entry.baseline === 'string' ? entry.baseline : '',
+        };
+      });
+      return new Workspace({
+        documents,
+        ...(typeof payload.activeId === 'string' ? { activeId: payload.activeId } : {}),
+      });
+    } catch {
+      return undefined;
+    }
+  }
+
+  get documents(): readonly WorkspaceDocument[] {
+    return this.items;
+  }
+
+  get activeId(): string {
+    return this.currentId;
+  }
+
+  get active(): WorkspaceDocument {
+    const document = this.items.find((item) => item.id === this.currentId);
+    if (!document) throw new Error(`Active document "${this.currentId}" is missing.`);
+    return document;
+  }
+
+  /** Distinct assembly ids, for the document switcher. */
+  names(): Map<string, string> {
+    return new Map(this.items.map((document) => [document.id, document.draft.assemblyId]));
+  }
+
+  /** True when the active document differs from the one last loaded or exported. */
+  get dirty(): boolean {
+    return this.isDirty(this.currentId);
+  }
+
+  /** Per-document marker, so the switcher can mark unsaved documents. */
+  isDirty(id: string): boolean {
+    const document = this.items.find((item) => item.id === id);
+    return document ? fingerprint(document.draft) !== document.baseline : false;
+  }
+
+  get canUndo(): boolean {
+    return this.active.history.canUndo;
+  }
+
+  get canRedo(): boolean {
+    return this.active.history.canRedo;
+  }
+
+  get undoLabel(): string | undefined {
+    return this.active.history.undoLabel;
+  }
+
+  get redoLabel(): string | undefined {
+    return this.active.history.redoLabel;
+  }
+
+  activate(id: string): void {
+    if (!this.items.some((document) => document.id === id)) {
+      throw new Error(`Unknown document: ${id}`);
+    }
+    this.currentId = id;
+  }
+
+  /**
+   * Add a document and make it active. The name is made unique, because two
+   * documents with the same assembly id are indistinguishable in the switcher
+   * and ambiguous in a published file.
+   */
+  create(init: { assemblyId?: string; draft?: AssemblyDraft } = {}): WorkspaceDocument {
+    const draft =
+      init.draft ??
+      createDraft({ assemblyId: uniqueAssemblyId(this.takenNames(), init.assemblyId ?? UNTITLED) });
+
+    const document: WorkspaceDocument = {
+      id: nextDocumentId(this.items),
+      draft,
+      baseline: '',
+      history: new DraftHistory(),
+    };
+    // A hand-supplied draft still gets a unique name; the caller asked for a
+    // document, not for a naming collision.
+    document.draft.assemblyId = uniqueAssemblyId(this.takenNames(), document.draft.assemblyId);
+    document.baseline = fingerprint(document.draft);
+
+    this.items.push(document);
+    this.currentId = document.id;
+    return document;
+  }
+
+  /** Open a definition as its own document, without touching the others. */
+  createFromDefinition(definition: AssemblyDefinition): WorkspaceDocument {
+    const draft = fromDefinition(definition);
+    draft.assemblyId = uniqueAssemblyId(this.takenNames(), draft.assemblyId);
+    return this.create({ draft });
+  }
+
+  /**
+   * Remove a document. Removing the last one leaves a fresh empty draft behind
+   * so every view can keep assuming there is something to show.
+   */
+  remove(id: string): void {
+    const index = this.items.findIndex((document) => document.id === id);
+    if (index < 0) throw new Error(`Unknown document: ${id}`);
+
+    this.items.splice(index, 1);
+    if (this.items.length === 0) {
+      const replacement: WorkspaceDocument = {
+        id: 'doc_1',
+        draft: createDraft({ assemblyId: UNTITLED }),
+        baseline: '',
+        history: new DraftHistory(),
+      };
+      replacement.baseline = fingerprint(replacement.draft);
+      this.items.push(replacement);
+      this.currentId = replacement.id;
+      return;
+    }
+
+    if (this.currentId === id) {
+      // Prefer the neighbour that took its place, else the one before it.
+      const next = this.items[Math.min(index, this.items.length - 1)] ?? this.items[0];
+      if (next) this.currentId = next.id;
+    }
+  }
+
+  /**
+   * Mutate the active draft and remember how to undo it.
+   *
+   * Nothing is recorded when the definition is unchanged: tabbing through an
+   * inspector fires `change` on every field, and three undo steps that restore
+   * three identical drafts make undo look broken.
+   */
+  edit(label: string, mutator: (draft: AssemblyDraft) => void): void {
+    const document = this.active;
+    const before = structuredClone(document.draft);
+    const beforePrint = fingerprint(document.draft);
+    // Captured before the mutator runs: undoing a delete must hand the part
+    // back selected, and by then the live selection has already been cleared.
+    const beforeSelection = document.selectedId;
+
+    mutator(document.draft);
+
+    // A mutator may delete the selected node; a selection pointing at nothing
+    // is what makes an inspector render a stale record.
+    if (document.selectedId && !document.draft.nodes.some((node) => node.id === document.selectedId)) {
+      document.selectedId = undefined;
+    }
+
+    if (fingerprint(document.draft) !== beforePrint) {
+      document.history.record(label, { draft: before, selectedId: beforeSelection });
+    }
+  }
+
+  select(nodeId: string | undefined): void {
+    this.active.selectedId = nodeId;
+  }
+
+  /** Rename the active document, keeping assembly ids unique. */
+  setMeta(patch: { assemblyId?: string; version?: string }): void {
+    if (patch.assemblyId === undefined && patch.version === undefined) return;
+    const uniqueName =
+      patch.assemblyId === undefined
+        ? undefined
+        : uniqueAssemblyId(this.takenNames(this.active.id), patch.assemblyId);
+
+    this.edit(patch.assemblyId === undefined ? 'Set version' : 'Rename document', (draft) => {
+      if (uniqueName !== undefined) draft.assemblyId = uniqueName;
+      if (patch.version !== undefined) draft.version = patch.version.trim() || draft.version;
+    });
+  }
+
+  markExported(): void {
+    this.active.baseline = fingerprint(this.active.draft);
+  }
+
+  /**
+   * Replace the active draft wholesale, without history. Only the first-run
+   * seed uses it: "undo the document you started with" is not a useful offer,
+   * and the workspace is empty at that point anyway.
+   */
+  resetActive(definition: AssemblyDefinition): void {
+    const document = this.active;
+    const draft = fromDefinition(definition);
+    draft.assemblyId = uniqueAssemblyId(this.takenNames(document.id), draft.assemblyId);
+    document.draft = draft;
+    document.selectedId = draft.nodes[0]?.id;
+    document.baseline = fingerprint(draft);
+  }
+
+  /** Label of the edit that was undone, or `undefined` at the start. */
+  undo(): string | undefined {
+    return this.step('undo');
+  }
+
+  redo(): string | undefined {
+    return this.step('redo');
+  }
+
+  private step(direction: 'undo' | 'redo'): string | undefined {
+    const document = this.active;
+    const current = { draft: document.draft, selectedId: document.selectedId };
+    const entry = document.history[direction](current);
+    if (!entry) return undefined;
+
+    document.draft = entry.draft;
+    document.selectedId =
+      entry.selectedId && entry.draft.nodes.some((node) => node.id === entry.selectedId)
+        ? entry.selectedId
+        : undefined;
+    return entry.label;
+  }
+
+  toJSON(): WorkspaceJSON {
+    return {
+      schemaVersion: 1,
+      activeId: this.currentId,
+      documents: this.items.map((document) => ({
+        id: document.id,
+        baseline: document.baseline,
+        draft: toDefinition(document.draft),
+      })),
+    };
+  }
+
+  private takenNames(excludeId?: string): Set<string> {
+    return new Set(
+      this.items
+        .filter((document) => document.id !== excludeId)
+        .map((document) => document.draft.assemblyId),
+    );
+  }
+}
