@@ -30,6 +30,12 @@ viewer also owns presentation state:
 | Isolate | `I` | hides everything else — the fastest way to see a stem inside a body |
 | Focus | `F` or double-click a row | frames the part from its own bounding box |
 | Clear | `Esc` | leaves isolation, then clears the selection |
+| Standard views | `1`–`7`, or the bar top-right | isometric, front, back, left, right, top, bottom |
+| Fit | `Home` | frames every visible part |
+
+Camera moves animate over ~320 ms and respect `prefers-reduced-motion`. `Fit` frames what is *visible*,
+so isolating a part and pressing `Home` zooms into it. Taking the mouse mid-flight cancels the
+animation and drops the named view, so the bar never claims a direction the camera is not in.
 
 None of it is document state: nothing is published, and a reload comes back to the twin's own view.
 The tree is a mirror of `definition.nodes`, with `R`/`P` badges for joints and a bolt for a part that

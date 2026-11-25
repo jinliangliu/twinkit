@@ -18,8 +18,23 @@ import { parseAssemblyDefinition } from '@twinkit/protocol';
 import type { Vec3 } from '@twinkit/protocol';
 
 import type { StudioApp } from '../app';
-import type { StudioViewport } from '../render/viewport';
+import type { StandardView, StudioViewport } from '../render/viewport';
 import { badge, button, clear, el, field, numberInput, selectInput } from '../ui/dom';
+
+/** Camera presets, matching the viewer's keys so the two apps feel the same. */
+const VIEWS: { view: StandardView; label: string; key: string }[] = [
+  { view: 'iso', label: 'Iso', key: '1' },
+  { view: 'front', label: 'Front', key: '2' },
+  { view: 'back', label: 'Back', key: '3' },
+  { view: 'left', label: 'Left', key: '4' },
+  { view: 'right', label: 'Right', key: '5' },
+  { view: 'top', label: 'Top', key: '6' },
+  { view: 'bottom', label: 'Bottom', key: '7' },
+];
+
+const VIEW_KEYS: Record<string, StandardView> = Object.fromEntries(
+  VIEWS.map((item) => [item.key, item.view]),
+) as Record<string, StandardView>;
 
 const CONSTRAINT_LABELS: { value: ConstraintKind; label: string }[] = [
   { value: 'fixed', label: 'Fixed' },
@@ -847,7 +862,12 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     const selected = store.selected;
     overlay.append(
       el('div', { class: 'stage-actions' },
-        button('Frame all', () => viewport?.frameAll(), 'ghost'),
+        el('div', { class: 'stage-views' },
+          ...VIEWS.map((item) =>
+            button(item.label, () => viewport?.setView(item.view), 'ghost', `${item.label} view (${item.key})`),
+          ),
+          button('Fit', () => viewport?.frameAll(true), 'ghost', 'Frame every part (Home)'),
+        ),
         selected
           ? button('Focus node', () => {
               const world = worldPose(store.state.draft, selected.id);
@@ -873,6 +893,24 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
   renderAll();
 
+  // Views and fit: the same keys as the viewer. Removed when the route changes,
+  // otherwise every visit would add another listener.
+  const onKey = (event: KeyboardEvent): void => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    const target = event.target instanceof HTMLElement ? event.target : undefined;
+    if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+
+    const view = VIEW_KEYS[event.key];
+    if (view) {
+      event.preventDefault();
+      viewport?.setView(view);
+    } else if (event.key === 'Home' || event.key === '0') {
+      event.preventDefault();
+      viewport?.frameAll(true);
+    }
+  };
+  document.addEventListener('keydown', onKey);
+
   const unsubscribe = store.subscribe(renderAll);
 
   // Fetch the version list once per visit when a registry is configured; the
@@ -880,6 +918,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   if (registryBase()) void refreshRegistry();
 
   return () => {
+    document.removeEventListener('keydown', onKey);
     unsubscribe();
     viewport?.element.remove();
   };

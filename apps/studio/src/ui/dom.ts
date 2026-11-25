@@ -36,8 +36,14 @@ export function field(label: string, control: HTMLElement): HTMLLabelElement {
   return el('label', { class: 'field' }, el('span', { class: 'field-label', text: label }), control);
 }
 
-export function button(label: string, onClick: () => void, variant: 'primary' | 'ghost' | 'danger' = 'ghost'): HTMLButtonElement {
+export function button(
+  label: string,
+  onClick: () => void,
+  variant: 'primary' | 'ghost' | 'danger' = 'ghost',
+  title?: string,
+): HTMLButtonElement {
   const element = el('button', { class: `btn btn-${variant}`, type: 'button', text: label });
+  if (title) element.title = title;
   element.addEventListener('click', onClick);
   return element;
 }

@@ -46,6 +46,27 @@ interface LoadedAsset {
   destroy: () => void;
 }
 
+/** Named camera directions, shared with the viewer. */
+export type StandardView = 'iso' | 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom';
+
+const VIEW_ANGLES: Record<StandardView, { yaw: number; pitch: number }> = {
+  iso: { yaw: 45, pitch: 35.264 },
+  front: { yaw: 0, pitch: 0 },
+  back: { yaw: 180, pitch: 0 },
+  right: { yaw: 90, pitch: 0 },
+  left: { yaw: -90, pitch: 0 },
+  // Straight down/up makes the up vector degenerate, so stop a tenth of a degree short.
+  top: { yaw: 0, pitch: 89.9 },
+  bottom: { yaw: 0, pitch: -89.9 },
+};
+
+interface Transition {
+  from: Orbit;
+  to: Orbit;
+  startedAt: number;
+  duration: number;
+}
+
 interface Orbit {
   target: Vec3;
   yaw: number;
@@ -77,7 +98,8 @@ export class StudioViewport {
 
   private nodes: readonly DraftNode[] = [];
   private previews: Record<string, number> = {};
-  private orbit: Orbit = { target: [0, 0.4, 0], yaw: 38, pitch: 20, distance: 3.4 };
+  private orbit: Orbit = { target: [0, 0.4, 0], yaw: 45, pitch: 35.264, distance: 3.4 };
+  private transition: Transition | undefined;
   private dragging = false;
   private lastPointer = { x: 0, y: 0 };
   private disposed = false;
@@ -254,8 +276,68 @@ export class StudioViewport {
     return matrix;
   }
 
-  frameAll(): void {
-    this.frameAssets();
+  /** Frame every part, animated. */
+  frameAll(animate = false): void {
+    const bounds = assetsBounds([...this.assets.values()].map((asset) => asset.manifest));
+    if (!bounds) return;
+    this.moveTo(
+      {
+        ...this.orbit,
+        target: boundsCenter(bounds),
+        distance: (boundsRadius(bounds) / Math.tan(FOV / 2)) * 1.25,
+      },
+      animate,
+    );
+  }
+
+  /** Jump to a named direction, keeping the framing distance. */
+  setView(view: StandardView, animate = true): void {
+    this.moveTo({ ...this.orbit, ...VIEW_ANGLES[view] }, animate);
+  }
+
+  /**
+   * Animate to an orbit. Yaw takes the short way round, so 350° -> 10° turns
+   * 20° instead of 340°.
+   */
+  private moveTo(to: Orbit, animate: boolean): void {
+    const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const from = { ...this.orbit, target: [...this.orbit.target] as Vec3 };
+    const yawDelta = ((to.yaw - from.yaw + 540) % 360) - 180;
+    const goal: Orbit = { ...to, yaw: from.yaw + yawDelta };
+
+    if (!animate || reduced) {
+      this.orbit = goal;
+      this.transition = undefined;
+      return;
+    }
+    this.transition = { from, to: goal, startedAt: performance.now(), duration: 320 };
+  }
+
+  private stepTransition(now: number): void {
+    const transition = this.transition;
+    if (!transition) return;
+
+    const t = Math.min(1, (now - transition.startedAt) / transition.duration);
+    const eased = t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2;
+    const { from, to } = transition;
+
+    this.orbit = {
+      yaw: from.yaw + (to.yaw - from.yaw) * eased,
+      pitch: from.pitch + (to.pitch - from.pitch) * eased,
+      distance: from.distance + (to.distance - from.distance) * eased,
+      target: [
+        from.target[0] + (to.target[0] - from.target[0]) * eased,
+        from.target[1] + (to.target[1] - from.target[1]) * eased,
+        from.target[2] + (to.target[2] - from.target[2]) * eased,
+      ],
+    };
+
+    if (t >= 1) this.transition = undefined;
+  }
+
+  /** Camera state, for the smoke test and DevTools. */
+  get camera(): { target: Vec3; distance: number; yaw: number; pitch: number } {
+    return { target: [...this.orbit.target] as Vec3, distance: this.orbit.distance, yaw: this.orbit.yaw, pitch: this.orbit.pitch };
   }
 
   focus(position: Vec3, radius = 0.35): void {
@@ -409,6 +491,7 @@ export class StudioViewport {
     if (!(canvas instanceof HTMLCanvasElement)) return;
 
     canvas.addEventListener('pointerdown', (event) => {
+      this.transition = undefined;
       this.dragging = true;
       this.lastPointer = { x: event.clientX, y: event.clientY };
       canvas.setPointerCapture(event.pointerId);
@@ -436,6 +519,7 @@ export class StudioViewport {
       'wheel',
       (event) => {
         event.preventDefault();
+        this.transition = undefined;
         this.orbit.distance = Math.min(80, Math.max(0.25, this.orbit.distance * Math.exp(event.deltaY * 0.0015)));
       },
       { passive: false },
@@ -454,6 +538,8 @@ export class StudioViewport {
 
   private render({ device, canvasContext, width, height }: AnimationProps): void {
     if (this.disposed) return;
+
+    this.stepTransition(performance.now());
 
     const { eye, target } = this.eye();
     const viewMatrix = new Matrix4().lookAt({ eye, center: target, up: [0, 1, 0] });

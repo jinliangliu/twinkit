@@ -22,6 +22,8 @@ authored offsets and their mesh indices; a part can be added individually or the
 - *Scene tree* — the parent/child structure, with a joint badge (`rev` / `pris`) and a `bind` badge
   where a telemetry signal is attached.
 - *Viewport* — luma.gl render of the drafted parts, orbit and zoom, framed from the asset bounds.
+  Seven standard views on `1`–`7` (isometric, front, back, left, right, top, bottom) and `Home` to
+  frame everything; the moves are animated and cancel the moment you take the mouse.
   Draco-compressed GLBs decode with a decoder served from `public/draco/` (see
   `render/draco.ts`), not from a CDN: this app is expected to run on a plant network.
   **Click a part to select it** (hover turns the cursor into a pointer); click empty space to clear.

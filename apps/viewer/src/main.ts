@@ -13,7 +13,7 @@
  */
 import { parseAssemblyDefinition, type AssemblyDefinition, type AssetManifest } from '@twinkit/protocol';
 
-import { ViewerScene } from './scene';
+import { ViewerScene, type StandardView } from './scene';
 import { ViewerTree } from './tree';
 
 import './styles.css';
@@ -88,14 +88,36 @@ async function main(): Promise<void> {
 
   const workspace = el('div', 'workspace');
   const stage = el('div', 'stage');
-  const hint = el('div', 'hint', 'Click a part · drag to orbit · wheel to zoom');
+  const hint = el('div', 'hint', 'Click a part · drag to orbit · 1–7 views · Home fits');
 
   const selectionLine = el('div', 'stage-hud');
   selectionLine.hidden = true;
 
+  const viewBar = el('div', 'view-bar');
+  const VIEW_BUTTONS: { view: StandardView; label: string; key: string }[] = [
+    { view: 'iso', label: 'Iso', key: '1' },
+    { view: 'front', label: 'Front', key: '2' },
+    { view: 'back', label: 'Back', key: '3' },
+    { view: 'left', label: 'Left', key: '4' },
+    { view: 'right', label: 'Right', key: '5' },
+    { view: 'top', label: 'Top', key: '6' },
+    { view: 'bottom', label: 'Bottom', key: '7' },
+  ];
+  for (const item of VIEW_BUTTONS) {
+    const element = el('button', 'view-button', item.label);
+    element.type = 'button';
+    element.dataset.view = item.view;
+    element.title = `${item.label} view (${item.key})`;
+    viewBar.append(element);
+  }
+  const fitButton = el('button', 'view-button is-fit', 'Fit');
+  fitButton.type = 'button';
+  fitButton.title = 'Frame every visible part (Home)';
+  viewBar.append(fitButton);
+
   mount.append(header, workspace);
   workspace.append(stage);
-  stage.append(hint, selectionLine);
+  stage.append(hint, selectionLine, viewBar);
 
   let definition: AssemblyDefinition | undefined;
   let selectedId: string | undefined;
@@ -161,6 +183,23 @@ async function main(): Promise<void> {
     refresh();
   }
 
+  scene.onViewChange = (view) => {
+    for (const element of viewBar.querySelectorAll<HTMLButtonElement>('button[data-view]')) {
+      element.classList.toggle('is-active', element.dataset.view === view);
+    }
+  };
+
+  viewBar.addEventListener('click', (event) => {
+    const target = (event.target as HTMLElement).closest<HTMLButtonElement>('button');
+    if (!target) return;
+    if (target === fitButton) scene.fit();
+    else if (target.dataset.view) scene.setView(target.dataset.view as StandardView);
+  });
+
+  const VIEW_KEYS: Record<string, StandardView> = {
+    '1': 'iso', '2': 'front', '3': 'back', '4': 'left', '5': 'right', '6': 'top', '7': 'bottom',
+  };
+
   actions.addEventListener('click', (event) => {
     const target = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-action]');
     if (target) act(target.dataset.action ?? '');
@@ -179,6 +218,12 @@ async function main(): Promise<void> {
       event.preventDefault();
     } else if (event.key === 'f' || event.key === 'F') {
       act('focus');
+      event.preventDefault();
+    } else if (event.key === 'Home' || event.key === '0') {
+      scene.fit();
+      event.preventDefault();
+    } else if (VIEW_KEYS[event.key]) {
+      scene.setView(VIEW_KEYS[event.key]!);
       event.preventDefault();
     } else if (event.key === 'Escape') {
       if (scene.isolated) scene.clearIsolation();

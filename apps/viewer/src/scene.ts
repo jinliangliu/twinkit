@@ -53,6 +53,27 @@ interface Orbit {
   distance: number;
 }
 
+/** Named camera directions. `iso` is the true isometric angle (35.264° / 45°). */
+export type StandardView = 'iso' | 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom';
+
+const VIEW_ANGLES: Record<StandardView, { yaw: number; pitch: number }> = {
+  iso: { yaw: 45, pitch: 35.264 },
+  front: { yaw: 0, pitch: 0 },
+  back: { yaw: 180, pitch: 0 },
+  right: { yaw: 90, pitch: 0 },
+  left: { yaw: -90, pitch: 0 },
+  // Straight down/up makes the up vector degenerate, so stop a tenth of a degree short.
+  top: { yaw: 0, pitch: 89.9 },
+  bottom: { yaw: 0, pitch: -89.9 },
+};
+
+interface Transition {
+  from: Orbit;
+  to: Orbit;
+  startedAt: number;
+  duration: number;
+}
+
 export class ViewerScene {
   readonly element: HTMLDivElement;
 
@@ -74,7 +95,9 @@ export class ViewerScene {
   private hiddenIds = new Set<string>();
   private isolatedId: string | undefined;
 
-  private orbit: Orbit = { target: [0, 0.4, 0], yaw: 38, pitch: 20, distance: 3.4 };
+  private orbit: Orbit = { target: [0, 0.4, 0], yaw: 45, pitch: 35.264, distance: 3.4 };
+  private transition: Transition | undefined;
+  private currentView: StandardView | undefined;
   private dragging = false;
   private lastPointer = { x: 0, y: 0 };
   /** Where the pointer went down, to tell an orbit drag from a click. */
@@ -83,6 +106,8 @@ export class ViewerScene {
 
   /** Called when the viewport itself changes the selection. */
   onSelect: ((nodeId: string | undefined) => void) | undefined;
+  /** Called when a named view is entered, or left by taking over the camera. */
+  onViewChange: ((view: StandardView | undefined) => void) | undefined;
 
   private constructor(host: HTMLDivElement, device: Device) {
     this.device = device;
@@ -261,11 +286,6 @@ export class ViewerScene {
     return [...this.groups.keys()];
   }
 
-  /** Camera state, for tests and diagnostics. */
-  get camera(): { target: Vec3; distance: number; yaw: number; pitch: number } {
-    return { target: [...this.orbit.target] as Vec3, distance: this.orbit.distance, yaw: this.orbit.yaw, pitch: this.orbit.pitch };
-  }
-
   /** Select a node, or clear with `undefined`. An unknown id is ignored. */
   select(nodeId: string | undefined): void {
     const next = nodeId && this.groups.has(nodeId) ? nodeId : undefined;
@@ -437,14 +457,112 @@ export class ViewerScene {
     this.overlay.style.height = `${Math.max(12, maxY - minY + pad * 2)}px`;
   }
 
+  /** Frame every visible part. Animated, so it reads as a camera move. */
+  fit(animate = true): void {
+    const target = this.fitOrbit();
+    if (!target) return;
+    this.moveTo({ ...this.orbit, target: target.target, distance: target.distance }, animate);
+  }
+
+  /** Jump to a named direction, keeping the current framing distance. */
+  setView(view: StandardView, animate = true): void {
+    const angle = VIEW_ANGLES[view];
+    this.currentView = view;
+    this.onViewChange?.(view);
+    this.moveTo({ ...this.orbit, yaw: angle.yaw, pitch: angle.pitch }, animate);
+  }
+
+  /** The named view currently in effect, if the camera has not been moved since. */
+  get view(): StandardView | undefined {
+    return this.currentView;
+  }
+
+  /** Any manual camera move leaves the named view behind. */
+  private releaseView(): void {
+    if (!this.currentView) return;
+    this.currentView = undefined;
+    this.onViewChange?.(undefined);
+  }
+
+  /** Current orbit, for tests and the HUD. */
+  get camera(): { target: Vec3; distance: number; yaw: number; pitch: number } {
+    return { target: [...this.orbit.target] as Vec3, distance: this.orbit.distance, yaw: this.orbit.yaw, pitch: this.orbit.pitch };
+  }
+
+  /** Non-animated fit, for the first frame after a definition loads. */
   frameAll(): void {
-    const bounds = assetsBounds([...this.assets.values()].map((asset) => asset.manifest));
-    if (!bounds) {
-      this.orbit = { target: [0, 0.4, 0], yaw: 38, pitch: 20, distance: 3.4 };
+    this.fit(false);
+  }
+
+  /** Union of the visible parts' boxes, as target + distance. */
+  private fitOrbit(): { target: Vec3; distance: number } | undefined {
+    let min: Vec3 = [Infinity, Infinity, Infinity];
+    let max: Vec3 = [-Infinity, -Infinity, -Infinity];
+    let found = false;
+
+    for (const nodeId of this.groups.keys()) {
+      if (this.hiddenIds.has(nodeId)) continue;
+      const box = this.worldBox(nodeId);
+      if (!box) continue;
+      min = [Math.min(min[0], box.min[0]), Math.min(min[1], box.min[1]), Math.min(min[2], box.min[2])];
+      max = [Math.max(max[0], box.max[0]), Math.max(max[1], box.max[1]), Math.max(max[2], box.max[2])];
+      found = true;
+    }
+
+    if (!found) {
+      // Nothing visible (everything hidden): keep the model in frame using the assets.
+      const bounds = assetsBounds([...this.assets.values()].map((asset) => asset.manifest));
+      if (!bounds) return undefined;
+      return {
+        target: boundsCenter(bounds),
+        distance: (boundsRadius(bounds) / Math.tan(FOV / 2)) * 1.25,
+      };
+    }
+
+    const center: Vec3 = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
+    const radius = Math.max(0.05, 0.5 * Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]));
+    return { target: center, distance: (radius / Math.tan(FOV / 2)) * 1.35 };
+  }
+
+  /**
+   * Animate to an orbit. Yaw takes the short way round, so a move from 350° to
+   * 10° turns 20° instead of 340°.
+   */
+  private moveTo(to: Orbit, animate: boolean): void {
+    const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const from = { ...this.orbit, target: [...this.orbit.target] as Vec3 };
+    const yawDelta = ((to.yaw - from.yaw + 540) % 360) - 180;
+    const goal: Orbit = { ...to, yaw: from.yaw + yawDelta };
+
+    if (!animate || reduced) {
+      this.orbit = goal;
+      this.transition = undefined;
       return;
     }
-    this.orbit.target = boundsCenter(bounds);
-    this.orbit.distance = (boundsRadius(bounds) / Math.tan(FOV / 2)) * 1.25;
+    this.transition = { from, to: goal, startedAt: performance.now(), duration: 320 };
+  }
+
+  /** Advance an in-flight camera move. Called once per frame. */
+  private stepTransition(now: number): void {
+    const transition = this.transition;
+    if (!transition) return;
+
+    const t = Math.min(1, (now - transition.startedAt) / transition.duration);
+    const eased = t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2;
+    const { from, to } = transition;
+
+    this.orbit = {
+      yaw: from.yaw + (to.yaw - from.yaw) * eased,
+      pitch: from.pitch + (to.pitch - from.pitch) * eased,
+      distance: from.distance + (to.distance - from.distance) * eased,
+      target: [
+        from.target[0] + (to.target[0] - from.target[0]) * eased,
+        from.target[1] + (to.target[1] - from.target[1]) * eased,
+        from.target[2] + (to.target[2] - from.target[2]) * eased,
+      ],
+    };
+
+    if (t >= 1) this.transition = undefined;
   }
 
   destroy(): void {
@@ -486,6 +604,8 @@ export class ViewerScene {
 
   private render({ device, canvasContext, width, height }: AnimationProps): void {
     if (this.disposed) return;
+
+    this.stepTransition(performance.now());
 
     const { eye, viewProjection } = this.cameraMatrices(width, height);
 
@@ -538,6 +658,10 @@ export class ViewerScene {
     if (!(canvas instanceof HTMLCanvasElement)) return;
 
     canvas.addEventListener('pointerdown', (event) => {
+      // Taking over the camera mid-flight is what an operator expects; the
+      // transition must not fight the pointer.
+      this.transition = undefined;
+      this.releaseView();
       this.dragging = true;
       this.lastPointer = { x: event.clientX, y: event.clientY };
       this.pressAt = { x: event.clientX, y: event.clientY };
@@ -585,6 +709,8 @@ export class ViewerScene {
       'wheel',
       (event) => {
         event.preventDefault();
+        this.transition = undefined;
+        this.releaseView();
         this.orbit.distance = Math.min(80, Math.max(0.25, this.orbit.distance * Math.exp(event.deltaY * 0.0015)));
       },
       { passive: false },
