@@ -2,11 +2,11 @@
 
 **Assemble, bind, and control your industrial assets in the browser. Powered by WebGPU.**
 
-> **Status: Phase 1 alpha.** The P0 loop is closed and Studio now authors it: STEP converts to a Draco GLB plus a validated asset manifest, Studio assembles those parts into a versioned `Assembly_Definition.json`, the example renders it with luma.gl, and joints follow either the `JointController` or a live WebSocket telemetry stream with reconnect and staleness detection. CesiumJS integration, WebGPU production rendering and 3D snapping are not implemented. Do not use it for production control.
+> **Status: Phase 1 alpha.** The P0 loop is closed and Studio now authors it: STEP converts to a Draco GLB plus a validated asset manifest, Studio assembles those parts into a versioned `Assembly_Definition.json`, the example renders it with luma.gl, and joints follow either the `JointController` or a live WebSocket telemetry stream with reconnect and staleness detection. Assemblies are versioned in a registry, run by a twin service and watched in a read-only viewer; parts are picked by clicking and snapped onto manifest anchors (derived from bounds unless the export supplies real ones). CesiumJS integration and WebGPU production rendering are not implemented. Do not use it for production control.
 
 TwinKit is an Apache-2.0 open-source toolkit for building industrial digital twins. It turns CAD-derived assets into semantically assembled, data-driven 3D scenes, and connects macro GIS views with micro equipment views through one versioned definition file.
 
-[Architecture](./ARCHITECTURE.md) · [中文说明](./README.zh-CN.md) · [Studio](./apps/studio/README.md) · [MCP server](./packages/mcp/README.md) · [Live telemetry](./docs/guide/telemetry.md) · [Assembly example](./examples/valve-assembly/Assembly_Definition.json) · [Joint animation smoke test](./examples/joint-animation/README.md)
+[Architecture](./ARCHITECTURE.md) · [中文说明](./README.zh-CN.md) · [Studio](./apps/studio/README.md) · [MCP server](./packages/mcp/README.md) · [Live telemetry](./docs/guide/telemetry.md) · [Assembly example](./examples/valve-assembly/Assembly_Definition.json) · [Joint animation smoke test](./examples/joint-animation/README.md) · [Lessons](./LESSON.md)
 
 ## The problem it solves
 

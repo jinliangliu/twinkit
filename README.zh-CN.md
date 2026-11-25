@@ -2,11 +2,11 @@
 
 **在浏览器中组装、绑定并控制工业资产。由 WebGPU 驱动。**
 
-> 当前处于 **Phase 1 alpha**：P0 闭环已打通，并已由 Studio 接管创作侧——STEP 可转出 Draco GLB 与受校验的资产清单，Studio 把这些零件组装成带版本的 `Assembly_Definition.json`，示例用 luma.gl 渲染，关节既能由 `JointController` 驱动，也能跟随 WebSocket 实时遥测（含断线重连与陈旧检测）。CesiumJS 融合、WebGPU 生产渲染与三维吸附尚未实现，不可用于生产控制链路。
+> 当前处于 **Phase 1 alpha**：P0 闭环已打通，并已由 Studio 接管创作侧——STEP 可转出 Draco GLB 与受校验的资产清单，Studio 把这些零件组装成带版本的 `Assembly_Definition.json`，示例用 luma.gl 渲染，关节既能由 `JointController` 驱动，也能跟随 WebSocket 实时遥测（含断线重连与陈旧检测）。装配可发布进版本库、由运行态服务加载、在只读查看端观察；零件可点选，并按清单锚点吸附（锚点默认由包围盒派生，导出可提供真实配合面）。CesiumJS 融合与 WebGPU 生产渲染尚未实现，不可用于生产控制链路。
 
 TwinKit 是一套 Apache-2.0 开源工业数字孪生套件。它把 CAD 衍生的资产变成可语义化组装、可被实时信号驱动的三维场景，并通过同一份版本化定义文件打通宏观 GIS 视图与微观设备视图。
 
-[架构说明（英文）](./ARCHITECTURE.md) · [Studio](./apps/studio/README.md) · [实时遥测](./docs/guide/telemetry.md) · [装配示例](./examples/valve-assembly/Assembly_Definition.json)
+[架构说明（英文）](./ARCHITECTURE.md) · [Studio](./apps/studio/README.md) · [实时遥测](./docs/guide/telemetry.md) · [部署](./docs/guide/deployment.md) · [装配示例](./examples/valve-assembly/Assembly_Definition.json) · [教训](./LESSON.md)
 
 ## 解决的问题
 
