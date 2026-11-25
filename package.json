@@ -12,7 +12,7 @@
   "scripts": {
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm --filter \"./packages/*\" build && node --test packages/*/test/*.test.mjs scripts/test/*.test.mjs",
+    "test": "pnpm --filter \"./packages/*\" --filter \"./apps/*\" build && node --test packages/*/test/*.test.mjs apps/*/test/*.test.mjs scripts/test/*.test.mjs",
     "convert": "node scripts/convert.js",
     "asset": "node scripts/asset.js",
     "mcp": "node packages/mcp/dist/cli.js --workspace .",
@@ -21,7 +21,11 @@
     "mcp:http": "node packages/mcp/dist/cli.js --workspace . --http 7788",
     "demo:glb": "node scripts/make-demo-glb.js",
     "demo:asset": "node scripts/make-demo-asset.js",
-    "studio:build": "pnpm --filter @twinkit/studio build"
+    "studio:build": "pnpm --filter @twinkit/studio build",
+    "registry": "node apps/registry/dist/main.js",
+    "twin": "node apps/twin/dist/main.js",
+    "registry:migrate": "node apps/registry/dist/main.js --migrate",
+    "registry:smoke": "node packages/registry/scripts/smoke.mjs"
   },
   "devDependencies": {
     "@gltf-transform/core": "^4.5.1",

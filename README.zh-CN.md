@@ -29,15 +29,19 @@ TwinKit 将**设计态**与**运行态**彻底隔离：Studio 产出轻量的 `A
 twinkit/
 ├── packages/
 │   ├── core/          # 渲染引擎：场景图、约束、动画（luma.gl / WebGPU）
-│   ├── runtime/       # 生产运行态：CesiumJS 与微观场景切换
-│   ├── authoring/     # 设计态模型：草稿节点、资产目录、发布预检
+│   ├── runtime/       # 定义加载、数据绑定、遥测链路
+│   ├── registry/      # 版本库：内存 + PostgreSQL 两种存储、HTTP API
+│   ├── authoring/     # 设计态模型：草稿节点、资产目录、撤销历史、发布预检
 │   ├── mcp/           # 面向智能体的 Model Context Protocol 服务
 │   └── protocol/      # 共享类型、JSON Schema、WebSocket 载荷契约
-├── apps/studio/       # 可视化组装操作间（Vite + luma.gl）
+├── apps/
+│   ├── studio/        # 可视化组装操作间（Vite + luma.gl）
+│   ├── registry/      # 版本库服务（发布 / 激活 / 回滚）
+│   └── twin/          # 运行态服务：提供版本、接收遥测、推送状态
 ├── scripts/           # STEP 转换管线、模拟遥测网关
 ├── examples/          # 参考装配示例
 ├── docs/              # VitePress 文档站
-├── docker-compose.yml # 本地 PostgreSQL + Redis
+├── docker-compose.yml # 版本库用的本地 PostgreSQL（含 Redis）
 └── README.md
 ```
 
@@ -78,7 +82,7 @@ pnpm --filter @twinkit/example-joint-animation dev
 
 ## Studio
 
-`apps/studio` 是产出上面这份契约的编辑器：资产库、由草稿驱动的三维视口、约束与绑定检查器，以及一个跑运行时同款校验的发布面板。
+`apps/studio` 是产出上面这份契约的编辑器：资产库、由草稿驱动且可点选的三维视口、约束与绑定检查器，以及一个跑运行时同款校验的发布面板。
 
 ```bash
 pnpm studio        # http://127.0.0.1:5180
@@ -93,6 +97,25 @@ pnpm studio        # http://127.0.0.1:5180
 每一次编辑都可撤销（`Ctrl+Z` / `Ctrl+Shift+Z`），一个标签页里也能同时装多个装配：每个文档有自己的撤销栈与未保存标记，撤销永远作用在眼前这一份上。历史是 `@twinkit/authoring` 里的快照栈而不是命令日志，因此不可能和模型对不上；它不跨会话保存，跨会话保存的是文档本身。
 
 资产库是数据：`pnpm asset part.stp` 把 STEP 转成 `assets/<name>/` 下的产物，`scripts/build-studio-library.js` 再把每个已转换的清单装进 `apps/studio/public/library/` 并生成 `catalog.json`——新增零件是一条命令，不是改代码。Studio 只读这些文件并下载一份 JSON，没有 socket，也没有控制通道。详见 [apps/studio](./apps/studio/README.md) 与 [指南](./docs/guide/studio.md)。
+
+## 部署
+
+两个服务把"发布出来的文档"变成"跑得起来的东西"：
+
+```bash
+pnpm build
+pnpm registry -- --port 8790 --store memory        # 或：DATABASE_URL=… pnpm registry -- --migrate
+pnpm twin -- --port 8791 --registry http://127.0.0.1:8790 \
+  --library apps/studio/public/library/catalog.json
+```
+
+Studio 的 **Registry** 面板把当前文档发布过去、列出它的版本、也能把旧版本重新激活。让它安全的规则只有三条：
+
+- **版本不可变。** 重复发布 `assemblyId@version` 返回 `409`；要改就升版本号。
+- **发布不等于生效。** 一个装配的第一个版本自动生效，之后的版本默认待命，只有显式激活才切换——半成品不会变成现场正在跑的东西。
+- **回滚只是移动指针。** `assemblies.active_version` 改一行，不重建、不重发。
+
+运行态服务加载生效版本，接收遥测（`POST /telemetry`）、给出推导后的位姿（`GET /state`），并通过 SSE（`GET /events`）推送；`POST /reload` 跟随新的激活，且是原子的——校验失败的文档不会动到正在跑的那份。它不渲染，也没有控制通道：遥测进，位姿出。详见 [部署指南](./docs/guide/deployment.md)。
 
 无头 Edge 实测（生产构建）：预置的参考装配可渲染，2 个关节与 2 条绑定在往返中保持；导出得到 4 节点文档并再次通过校验，重新导入后得到同一棵树；把手轮从阀杆换父到阀体后世界坐标仍为 `0.000, 0.900, 0.000`；预览滑块把零件转到 45° 再回到单位旋转；把关节改成移动副后，零件按米沿轴平移而不再旋转。
 
@@ -133,8 +156,9 @@ pnpm studio        # http://127.0.0.1:5180
 - **P0 核心闭环（已完成）**：STEP → glTF 轻量化；资产清单与绑定解析；luma.gl 场景树与旋转动画；受保护的控制回调。
 - **P1 智能体接入（已完成）**：MCP 服务暴露校验、绑定解析、关节与遥测模拟、控制草案。
 - **P1 数据驱动（已完成）**：WebSocket 遥测驱动阀门，含帧校验、乱序丢弃、断线重连与陈旧判定。
-- **P1 Studio alpha（已完成）**：资产库、草稿驱动视口、约束与绑定检查器、发布预检、定义导入导出，旋转与平移关节均可预览。
-- **P1 平台化**：Studio 的三维拾取与锚点吸附、基于 PostgreSQL 的版本管理、生产运行态。
+- **P1 Studio alpha（已完成）**：资产库、草稿驱动视口、约束与绑定检查器、发布预检、定义导入导出，旋转与平移关节均可预览，撤销/重做与多文档。
+- **P1 版本管理与运行态（已完成）**：`@twinkit/registry` 的版本库（内存 / PostgreSQL 两种存储）、`apps/twin` 的运行态服务、Studio 内发布与激活。
+- **P1 平台化**：Studio 的三维拾取与锚点吸附（前提是 STEP 管线抽取 socket）。
 - **P2 GIS 与计算增强**：CesiumJS 宏微观穿透；WebGPU Compute Shader 处理压力云图与流场渲染。
 
 ## 协议

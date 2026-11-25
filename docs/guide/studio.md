@@ -16,10 +16,12 @@ on its own or the whole asset tree can be imported; imported children are grafte
 parents, so an import arrives in the same shape as the source CAD.
 
 **Assembly workspace** is a scene tree, a viewport and an inspector over the same draft object. The
-tree shows parent/child structure and badges for joints and bindings. The inspector edits the parent,
-position, authored rotation, joint type, axis, travel limits and telemetry signal. Selecting a joint
-also reveals a preview slider that poses the part without touching the document: a revolute joint
-turns by degrees, a prismatic joint slides by metres.
+tree shows parent/child structure and badges for joints and bindings. In the viewport, clicking a part
+selects it and hovering marks it as clickable; the test is a ray against each part's world bounding
+box, which is enough to pick a part and not enough to measure one. Clicking empty space clears the
+selection. The inspector edits the parent, position, authored rotation, joint type, axis, travel
+limits and telemetry signal. Selecting a joint also reveals a preview slider that poses the part
+without touching the document: a revolute joint turns by degrees, a prismatic joint slides by metres.
 
 **Undo/redo** covers every draft edit — adding and removing parts, reparenting, numeric fields, joint
 settings, and opening a document. `Ctrl+Z` steps back, `Ctrl+Shift+Z` (or `Ctrl+Y`) steps forward, and

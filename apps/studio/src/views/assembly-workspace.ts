@@ -26,6 +26,46 @@ const AXES: { value: 'x' | 'y' | 'z'; label: string; vector: Vec3 }[] = [
   { value: 'z', label: 'Z', vector: [0, 0, 1] },
 ];
 
+/** Registry connection, kept in the browser: it is a deployment detail. */
+const REGISTRY_STORAGE = 'twinkit.studio.registry.v1';
+
+interface RegistryConfig {
+  url: string;
+  token: string;
+}
+
+interface RegistryVersion {
+  version: string;
+  seq: number;
+  publishedAt: string;
+  note?: string;
+  active: boolean;
+}
+
+function readRegistryConfig(): RegistryConfig {
+  try {
+    const raw = localStorage.getItem(REGISTRY_STORAGE);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<RegistryConfig>;
+      return {
+        url: typeof parsed.url === 'string' ? parsed.url : '',
+        token: typeof parsed.token === 'string' ? parsed.token : '',
+      };
+    }
+  } catch {
+    // A malformed entry must not stop the editor from opening.
+  }
+  return { url: '', token: '' };
+}
+
+function writeRegistryConfig(config: RegistryConfig): void {
+  try {
+    localStorage.setItem(REGISTRY_STORAGE, JSON.stringify(config));
+  } catch {
+    // Storage full: the connection still works for this session.
+  }
+}
+
 export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () => void {
   const { store } = app;
   /** Design-time joint angles. Deliberately not part of the draft: they must
@@ -34,7 +74,6 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
   let viewport: StudioViewport | undefined;
   let viewportError: string | undefined;
-
   const treeBody = el('div', { class: 'tree-body' });
   const stage = el('div', { class: 'stage' });
   const overlay = el('div', { class: 'stage-toolbar' });
@@ -69,11 +108,45 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       applyScene();
       created.frameAll();
       renderOverlay();
+      wirePicking(created);
     })
     .catch((error: Error) => {
       viewportError = error.message;
       renderOverlay();
     });
+
+  /**
+   * Click to select, hover to show that a part is clickable.
+   *
+   * A pointerup that moved more than a few pixels is an orbit drag, not a
+   * click — without that check every camera move would also change the
+   * selection.
+   */
+  function wirePicking(target: StudioViewport): void {
+    let pressed: { x: number; y: number } | undefined;
+
+    target.element.addEventListener('pointerdown', (event) => {
+      pressed = { x: event.clientX, y: event.clientY };
+    });
+
+    target.element.addEventListener('pointermove', (event) => {
+      if (pressed) return; // dragging the camera
+      const over = target.pick(event.clientX, event.clientY);
+      target.element.classList.toggle('is-over-part', over !== undefined);
+    });
+
+    target.element.addEventListener('pointerup', (event) => {
+      const start = pressed;
+      pressed = undefined;
+      if (!start) return;
+      if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return;
+      store.select(target.pick(event.clientX, event.clientY));
+    });
+
+    target.element.addEventListener('pointerleave', () => {
+      target.element.classList.remove('is-over-part');
+    });
+  }
 
   function applyScene(): void {
     viewport?.setScene(store.state.draft.nodes, Object.fromEntries(previews));
@@ -458,8 +531,147 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     return section('Publish', ...items);
   }
 
-  function exportDocument(): void {
+  // --------------------------------------------------------------- registry
+  //
+  // Publishing is optional: without a URL, Export JSON is still the whole
+  // story. With one, the panel becomes the version list a runtime reads.
+
+  const registryConfig = readRegistryConfig();
+  let registryView: { versions: RegistryVersion[]; error?: string; busy?: boolean } = { versions: [] };
+
+  function registryBase(): string {
+    return registryConfig.url.replace(/\/+$/, '');
+  }
+
+  async function registryFetch(path: string, init: RequestInit = {}): Promise<Record<string, unknown>> {
+    const base = registryBase();
+    if (!base) throw new Error('Set the registry URL first.');
+
+    const headers: Record<string, string> = {};
+    if (init.body) headers['content-type'] = 'application/json';
+    if (registryConfig.token) headers.authorization = `Bearer ${registryConfig.token}`;
+
+    const response = await fetch(`${base}${path}`, { ...init, headers });
+    const text = await response.text();
+    const body = (text ? JSON.parse(text) : undefined) as Record<string, unknown> | undefined;
+    if (!response.ok) {
+      const detail = (body?.error as { message?: string } | undefined)?.message;
+      throw new Error(detail ?? `${response.status} ${response.statusText}`);
+    }
+    return body ?? {};
+  }
+
+  async function refreshRegistry(): Promise<void> {
+    if (!registryBase()) {
+      registryView = { versions: [] };
+      renderInspector();
+      return;
+    }
+    try {
+      const payload = await registryFetch(
+        `/assemblies/${encodeURIComponent(store.state.draft.assemblyId)}/versions`,
+      );
+      registryView = { versions: (payload.versions as RegistryVersion[]) ?? [] };
+    } catch (error) {
+      // "Not found" is the normal state for a document that was never
+      // published; showing it as an error would be noise on first open.
+      const message = (error as Error).message;
+      registryView = { versions: [], ...(/(404|Unknown assembly)/.test(message) ? {} : { error: message }) };
+    }
+    renderInspector();
+  }
+
+  async function publishToRegistry(): Promise<void> {
     const result = store.preflight();
+    if (!result.ok) {
+      app.toast('Fix the validation issues before publishing — the registry checks the same contract.', 'warn');
+      return;
+    }
+
+    try {
+      const payload = await registryFetch('/assemblies', {
+        method: 'POST',
+        body: JSON.stringify({ definition: result.definition }),
+      });
+      const record = payload.assembly as { version: string; active: boolean };
+      app.toast(
+        `Published v${record.version}${record.active ? ' (live)' : ' (dormant — activate it when ready)'}`,
+      );
+      await refreshRegistry();
+    } catch (error) {
+      app.toast(`Publish failed — ${(error as Error).message}`, 'error');
+    }
+  }
+
+  async function activateVersion(version: string): Promise<void> {
+    try {
+      await registryFetch(`/assemblies/${encodeURIComponent(store.state.draft.assemblyId)}/activate`, {
+        method: 'POST',
+        body: JSON.stringify({ version }),
+      });
+      app.toast(`Activated v${version} — a runtime picks it up on reload`);
+      await refreshRegistry();
+    } catch (error) {
+      app.toast(`Activation failed — ${(error as Error).message}`, 'error');
+    }
+  }
+
+  function registrySection(): HTMLElement {
+    const urlInput = el('input', {
+      class: 'input',
+      type: 'text',
+      placeholder: 'http://127.0.0.1:8790',
+      value: registryConfig.url,
+    });
+    const tokenInput = el('input', {
+      class: 'input',
+      type: 'password',
+      placeholder: 'optional bearer token',
+      value: registryConfig.token,
+    });
+
+    const apply = (): void => {
+      registryConfig.url = urlInput.value.trim();
+      registryConfig.token = tokenInput.value.trim();
+      writeRegistryConfig(registryConfig);
+      void refreshRegistry();
+    };
+    urlInput.addEventListener('change', apply);
+    tokenInput.addEventListener('change', apply);
+
+    const rows = registryView.versions.map((item) =>
+      el(
+        'div',
+        { class: 'version-row' },
+        el('code', { text: `v${item.version}` }),
+        el('span', { class: 'muted', text: new Date(item.publishedAt).toLocaleString() }),
+        item.active ? badge('live', 'ok') : button('Activate', () => void activateVersion(item.version), 'ghost'),
+      ),
+    );
+
+    return section(
+      'Registry',
+      field('URL', urlInput),
+      field('Token', tokenInput),
+      el(
+        'div',
+        { class: 'button-row' },
+        button('Publish', () => void publishToRegistry(), registryBase() ? 'primary' : 'ghost'),
+        el('span', {
+          class: 'muted note',
+          text: registryBase()
+            ? `${registryView.versions.length} version(s)`
+            : 'Optional. Publishing makes this version loadable by a twin.',
+        }),
+      ),
+      ...(rows.length > 0 ? [el('div', { class: 'version-list' }, ...rows)] : []),
+      ...(registryView.error
+        ? [el('p', { class: 'issue', text: `Registry — ${registryView.error}` })]
+        : []),
+    );
+  }
+
+  function exportDocument(): void {    const result = store.preflight();
     if (!result.ok) app.toast('Exporting a document the runtime will reject — see the issues above.', 'warn');
     const blob = new Blob([serializeDefinition(result.definition)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -518,7 +730,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   function renderInspector(): void {
     const scroll = inspector.scrollTop;
     clear(inspector);
-    inspector.append(assemblySection(), nodeSection(), publishSection());
+    inspector.append(assemblySection(), nodeSection(), publishSection(), registrySection());
     inspector.scrollTop = scroll;
   }
 
@@ -569,6 +781,10 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   renderAll();
 
   const unsubscribe = store.subscribe(renderAll);
+
+  // Fetch the version list once per visit when a registry is configured; the
+  // inspector renders immediately with what it has.
+  if (registryBase()) void refreshRegistry();
 
   return () => {
     unsubscribe();

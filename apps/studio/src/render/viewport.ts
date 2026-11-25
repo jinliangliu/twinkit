@@ -170,6 +170,80 @@ export class StudioViewport {
     return [...this.skipped];
   }
 
+  /**
+   * Which draft node is under the pointer, if any.
+   *
+   * A ray against each part's **world bounding box**, not its triangles: this
+   * is a selection tool for an assembly editor, and reading geometry back from
+   * the GPU would cost a framebuffer and a stall to answer a question the
+   * bounds already answer. Nearest hit wins, so a part in front of another is
+   * selected rather than the one behind it.
+   */
+  pick(clientX: number, clientY: number): string | undefined {
+    const canvas = this.device.canvasContext?.canvas;
+    if (!(canvas instanceof HTMLCanvasElement)) return undefined;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return undefined;
+
+    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ndcY = 1 - ((clientY - rect.top) / rect.height) * 2;
+
+    const { eye, target } = this.eye();
+    // `lookAt` replaces the matrix it is called on, so the projection is built
+    // first and the view is multiplied into it — never chained.
+    const viewProjection = new Matrix4()
+      .perspective({
+        fovy: FOV,
+        aspect: rect.width / Math.max(1, rect.height),
+        near: Math.max(0.01, this.orbit.distance / 500),
+        far: this.orbit.distance * 200 + 100,
+      })
+      .multiplyRight(new Matrix4().lookAt({ eye, center: target, up: [0, 1, 0] }));
+    const inverse = viewProjection.invert();
+
+    const nearPoint = unproject(inverse, ndcX, ndcY, -1);
+    const farPoint = unproject(inverse, ndcX, ndcY, 1);
+    if (!nearPoint || !farPoint) return undefined;
+
+    const direction = normalize([
+      farPoint[0] - nearPoint[0],
+      farPoint[1] - nearPoint[1],
+      farPoint[2] - nearPoint[2],
+    ]);
+
+    // World matrices are refreshed by the render loop; composes them from the
+    // draft instead so a pick right after a scene rebuild is still correct.
+    let best: { id: string; distance: number } | undefined;
+    for (const node of this.nodes) {
+      const bounds = this.assets.get(node.assetId)?.manifest.bounds;
+      if (!bounds) continue;
+
+      const box = worldBounds(this.worldMatrixOf(node).toArray(), bounds);
+      const distance = rayBox(nearPoint, direction, box.min, box.max);
+      if (distance === undefined) continue;
+      if (!best || distance < best.distance) best = { id: node.id, distance };
+    }
+    return best?.id;
+  }
+
+  /** Local matrices composed down the draft's own parent chain. */
+  private worldMatrixOf(node: DraftNode): Matrix4 {
+    const chain: DraftNode[] = [];
+    let current: DraftNode | undefined = node;
+    while (current) {
+      chain.unshift(current);
+      const parent: string | undefined = current.parentId;
+      current = parent ? this.nodes.find((item) => item.id === parent) : undefined;
+    }
+
+    const matrix = new Matrix4();
+    for (const item of chain) {
+      const group = this.groups.get(item.id);
+      if (group) matrix.multiplyRight(group.matrix);
+    }
+    return matrix;
+  }
+
   frameAll(): void {
     this.frameAssets();
   }
@@ -406,4 +480,79 @@ export class StudioViewport {
     });
     renderPass.end();
   }
+}
+
+// --------------------------------------------------------------- picking math
+
+/** Unproject a clip-space point through the inverse view-projection. */
+function unproject(inverse: Matrix4, x: number, y: number, z: number): Vec3 | undefined {
+  const m = inverse.toArray();
+  const w = m[3]! * x + m[7]! * y + m[11]! * z + m[15]!;
+  if (!Number.isFinite(w) || Math.abs(w) < 1e-9) return undefined;
+  return [
+    (m[0]! * x + m[4]! * y + m[8]! * z + m[12]!) / w,
+    (m[1]! * x + m[5]! * y + m[9]! * z + m[13]!) / w,
+    (m[2]! * x + m[6]! * y + m[10]! * z + m[14]!) / w,
+  ];
+}
+
+function normalize(vector: Vec3): Vec3 {
+  const length = Math.hypot(vector[0], vector[1], vector[2]) || 1;
+  return [vector[0] / length, vector[1] / length, vector[2] / length];
+}
+
+/** The eight corners of an asset-space AABB, transformed into world space. */
+function worldBounds(matrix: ArrayLike<number>, bounds: AssetBounds): { min: Vec3; max: Vec3 } {
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+
+  for (const x of [bounds.min[0], bounds.max[0]]) {
+    for (const y of [bounds.min[1], bounds.max[1]]) {
+      for (const z of [bounds.min[2], bounds.max[2]]) {
+        // Column-major 4x4, as produced by `composeLocalMatrix`.
+        const px = matrix[0]! * x + matrix[4]! * y + matrix[8]! * z + matrix[12]!;
+        const py = matrix[1]! * x + matrix[5]! * y + matrix[9]! * z + matrix[13]!;
+        const pz = matrix[2]! * x + matrix[6]! * y + matrix[10]! * z + matrix[14]!;
+
+        if (px < minX) minX = px;
+        if (py < minY) minY = py;
+        if (pz < minZ) minZ = pz;
+        if (px > maxX) maxX = px;
+        if (py > maxY) maxY = py;
+        if (pz > maxZ) maxZ = pz;
+      }
+    }
+  }
+  return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] };
+}
+
+/** Slab test. Returns the entry distance, or `undefined` when the ray misses. */
+function rayBox(origin: Vec3, direction: Vec3, min: Vec3, max: Vec3): number | undefined {
+  const axes: [number, number, number, number][] = [
+    [origin[0], direction[0], min[0], max[0]],
+    [origin[1], direction[1], min[1], max[1]],
+    [origin[2], direction[2], min[2], max[2]],
+  ];
+
+  let enter = -Infinity;
+  let exit = Infinity;
+
+  for (const [o, d, lo, hi] of axes) {
+    if (Math.abs(d) < 1e-9) {
+      if (o < lo || o > hi) return undefined;
+      continue;
+    }
+    const t1 = (lo - o) / d;
+    const t2 = (hi - o) / d;
+    enter = Math.max(enter, Math.min(t1, t2));
+    exit = Math.min(exit, Math.max(t1, t2));
+    if (enter > exit) return undefined;
+  }
+
+  if (exit < 0) return undefined;
+  return enter >= 0 ? enter : 0;
 }

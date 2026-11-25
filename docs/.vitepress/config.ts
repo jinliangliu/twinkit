@@ -20,6 +20,7 @@ export default defineConfig({
           { text: 'Studio', link: '/guide/studio' },
           { text: 'Asset pipeline', link: '/guide/asset-pipeline' },
           { text: 'Live telemetry', link: '/guide/telemetry' },
+          { text: 'Deployment', link: '/guide/deployment' },
           { text: 'Agent access (MCP)', link: '/guide/mcp' },
           { text: 'Architecture', link: '/guide/architecture' },
         ],

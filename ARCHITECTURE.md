@@ -153,12 +153,28 @@ The protocol package also defines the WebSocket boundary:
 
 `nonce` is required for server-side idempotency. The runtime treats telemetry as read-only state and control as a request, never as a direct write to equipment.
 
-## 7. Publishing and versioning
+## 7. Publishing, versioning and the runtime
 
-- Definitions are immutable once published; a change creates a new semantic version.
-- Binary assets are content-addressed and referenced by ID + version.
-- PostgreSQL stores definition metadata, versions and binding rules; Redis caches the active definition and recent telemetry snapshots.
-- Rollback means pointing a runtime at an older definition version. No model conversion is involved.
+- Definitions are immutable once published; a change creates a new semantic version. Republishing an
+  existing `assemblyId@version` is a conflict, never an overwrite — "roll back" only means something
+  if the bytes behind a version cannot change.
+- `packages/registry` implements the rule twice: `MemoryRegistryStore` (tests, single-tenant demos)
+  and `PostgresRegistryStore` (production, see `sql/schema.sql`). The memory store is the reference;
+  when the two disagree, it is right.
+- `assemblies.active_version` is a pointer, nullable by design. Until something is activated, the
+  **first** published version is live, resolved on read. That keeps "publish" a single INSERT with no
+  transaction around a two-table invariant — the failure mode where a crash leaves a version nothing
+  points at does not exist.
+- Activating an older version is a rollback; no model conversion is involved.
+- Assets are not copied into the registry. A definition references asset ids and versions; the
+  deployment serves the GLBs separately (the Studio library, a CDN, an object store). The registry
+  stores documents, not binaries.
+
+The runtime side is `apps/twin`: it loads the active version, accepts telemetry over `POST
+/telemetry`, exposes derived poses on `GET /state`, pushes them over SSE on `GET /events`, and takes
+`POST /reload` to follow a new activation. Reload is atomic — the new definition is built into a fresh
+`TwinRuntime` and swapped only after validation, so a bad publish cannot blind a running twin.
+Telemetry is a sink: the twin computes joint poses and never writes to equipment.
 
 ## 8. Design time (Studio)
 
@@ -192,6 +208,13 @@ few hundred nodes of numbers; the memory a copy costs is negligible next to a si
 global stack would let undo in assembly B restore a draft from assembly A. `dirty` is derived from the
 same idea — the current definition is compared with the one last loaded or exported, so undoing back
 to that point clears the marker instead of leaving a claim the operator cannot act on.
+
+**Picking is a ray, not a readback.** Clicking in the viewport casts a ray from the camera against
+each draft part's world bounding box — composed from the draft's parent chain, never from last frame's
+matrices — and selects the nearest hit. GPU picking would give per-triangle precision at the cost of a
+second render target and a pipeline stall to answer "which part did the operator mean". Bounding boxes
+answer that question, and only that question; socket snapping still waits for real sockets in the
+manifest rather than inventing corners.
 
 **The library is data.** `pnpm asset part.stp` converts a source into `assets/<name>/`;
 `scripts/build-studio-library.js` stages every `assets/*/asset.manifest.json` plus the shipped

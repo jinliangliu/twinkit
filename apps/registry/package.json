@@ -1,0 +1,19 @@
+{
+  "name": "@twinkit/registry-app",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TwinKit registry service: publish, list and activate assembly versions",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "@twinkit/registry": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.3"
+  }
+}

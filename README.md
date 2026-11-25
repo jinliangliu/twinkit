@@ -39,18 +39,21 @@ flowchart LR
 twinkit/
 ├── packages/
 │   ├── core/          # rendering engine: scene graph, constraints, animation (luma.gl / WebGPU)
-│   ├── runtime/       # production runtime: CesiumJS + micro scene switching
-│   ├── authoring/     # design-time model: draft nodes, catalog, publish preflight
+│   ├── runtime/       # definition loading, data binding, telemetry link
+│   ├── registry/      # published versions: memory + PostgreSQL stores, HTTP API
+│   ├── authoring/     # design-time model: draft nodes, catalog, history, publish preflight
 │   ├── mcp/           # Model Context Protocol server for agents
 │   └── protocol/      # shared types, JSON Schema, WebSocket payload contracts
 ├── apps/
-│   └── studio/        # visual assembly workspace (Vite + luma.gl)
+│   ├── studio/        # visual assembly workspace (Vite + luma.gl)
+│   ├── registry/      # registry service (publish / activate / rollback)
+│   └── twin/          # twin service: serves a version, ingests telemetry, pushes state
 ├── examples/
 │   ├── valve-assembly/   # reference definition
 │   └── joint-animation/  # luma.gl + GLTFLoader smoke test
 ├── scripts/           # STEP -> Draco GLB pipeline, mock telemetry gateway
 ├── docs/              # VitePress documentation site
-├── docker-compose.yml # local PostgreSQL + Redis
+├── docker-compose.yml # local PostgreSQL (+ Redis) for the registry
 └── README.md
 ```
 
@@ -90,14 +93,16 @@ Verified in headless Chromium against the production build: a real WebSocket fee
 | `@twinkit/protocol` | Assembly definition and asset manifest contracts, guards, telemetry/command payloads | Schema + `parseAssemblyDefinition` / `parseAssetManifest` available |
 | `@twinkit/core` | Scene graph, constraint math, asset binding, WebGPU rendering primitives | Graph helpers, `resolveAssets`, bounds and `JointController` available; renderer pending |
 | `@twinkit/runtime` | Definition + asset loading, data binding, GIS/micro camera handoff | Validated loading, asset resolution, `poseNode`, `TelemetryLink` over WebSocket and a guarded control transport available; GIS pending |
-| `@twinkit/authoring` | Design-time draft model: catalog, world-preserving reparenting, publish preflight | Draft, catalog, preflight and versioning available |
+| `@twinkit/registry` | Published versions, one active per assembly | Memory and PostgreSQL stores, HTTP API, rollback as a pointer move |
+| `@twinkit/authoring` | Design-time draft model: catalog, world-preserving reparenting, publish preflight | Draft, catalog, history, documents, preflight and versioning available |
 | `@twinkit/mcp` | Model Context Protocol server: workspace inspection, validation, joint and telemetry simulation | 10 tools, 6 resources, 2 prompts over stdio or Streamable HTTP |
-| `apps/studio` | Asset library, 3D assembly viewport, constraint and binding inspector, publish | Working: author, preview, validate, export |
+| `apps/studio` | Asset library, 3D assembly viewport, constraint and binding inspector, publish | Working: author, preview, validate, export, publish |
+| `apps/twin` | Twin service: serve one version, ingest telemetry, expose state | Working: `/definition`, `/telemetry`, `/state`, `/events`, atomic reload |
 
 ## Studio
 
 `apps/studio` is the editor that produces the contract above: asset library, draft-driven 3D
-viewport, constraint and binding inspector, and a publish panel that runs the runtime's own checks.
+viewport with click-to-select, constraint and binding inspector, and a publish panel that runs the runtime's own checks.
 
 ```bash
 pnpm studio        # http://127.0.0.1:5180
@@ -129,6 +134,30 @@ Verified in headless Edge against the production build: the seeded reference ass
 validation and imports back to the same tree, reparenting the handwheel keeps its world position at
 `0.000, 0.900, 0.000`, the preview slider rotates the part to 45° and back to identity, and a
 prismatic joint slides by metres instead of turning.
+
+## Deploy
+
+Two services turn a published document into something that runs.
+
+```bash
+pnpm build
+pnpm registry -- --port 8790 --store memory        # or: DATABASE_URL=… pnpm registry -- --migrate
+pnpm twin -- --port 8791 --registry http://127.0.0.1:8790 \
+  --library apps/studio/public/library/catalog.json
+```
+
+Studio's **Registry** panel publishes the open document to it, lists its versions and can activate an
+older one. The rules that make that safe are small:
+
+- **Versions are immutable.** Republishing `assemblyId@version` is `409`; a change means a new version.
+- **Publishing is not activation.** The first version of an assembly goes live; later ones are dormant
+  until activated, so a work in progress cannot become what a plant runs.
+- **Rollback is a pointer.** `assemblies.active_version` moves; nothing is rebuilt.
+
+The twin loads the live version, applies telemetry frames (`POST /telemetry`), answers derived poses
+(`GET /state`) and pushes them over SSE (`GET /events`). `POST /reload` follows a new activation and is
+atomic — a document that fails validation leaves the running twin untouched. It renders nothing and
+has no control path: telemetry in, pose out. See the [deployment guide](./docs/guide/deployment.md).
 
 ## Agent access (MCP)
 
@@ -197,8 +226,9 @@ Both contracts are guarded at runtime: duplicate node ids, dangling `parentId`, 
 ## Roadmap
 
 - **P0 — Core loop (PoC):** done. STEP-to-glTF pipeline, luma.gl scene tree, joint animation and a WebSocket-driven valve demo with reconnect and staleness handling.
-- **P1 — Studio (alpha):** done. Asset library, draft-driven viewport, constraint/binding inspector, publish preflight, definition import/export, and previews for both revolute and prismatic joints.
-- **P1 — Platform:** socket snapping and 3D picking in Studio, PostgreSQL-backed definition versioning, production runtime.
+- **P1 — Studio (alpha):** done. Asset library, draft-driven viewport, constraint/binding inspector, publish preflight, definition import/export, undo/redo, multiple documents, and previews for both revolute and prismatic joints.
+- **P1 — Versioning and runtime:** done. `@twinkit/registry` (memory and PostgreSQL stores), `apps/twin` (serve a version, ingest telemetry, push state), publish and activate from Studio.
+- **P1 — Remaining platform work:** socket snapping and 3D picking in Studio, which needs sockets extracted from the STEP pipeline first.
 - **P2 — GIS and compute:** CesiumJS macro/micro handoff, WebGPU compute shaders for pressure fields and flow rendering.
 
 ## License

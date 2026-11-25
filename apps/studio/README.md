@@ -22,8 +22,11 @@ authored offsets and their mesh indices; a part can be added individually or the
 - *Scene tree* — the parent/child structure, with a joint badge (`rev` / `pris`) and a `bind` badge
   where a telemetry signal is attached.
 - *Viewport* — luma.gl render of the drafted parts, orbit and zoom, framed from the asset bounds.
-  The scene graph is rebuilt from the draft rather than from the GLB hierarchy, so the picture always
-  matches the document being edited. Reparenting a part moves it in the tree, not across the scene.
+  **Click a part to select it** (hover turns the cursor into a pointer); click empty space to clear.
+  Picking is a ray against each part's world bounding box, so it selects parts rather than surfaces —
+  enough to pick a valve body, not to measure one. The scene graph is rebuilt from the draft rather
+  than from the GLB hierarchy, so the picture always matches the document being edited. Reparenting a
+  part moves it in the tree, not across the scene.
 - *Inspector* — parent, numeric position, authored rotation (axis + degrees, with a world position
   readout), joint type, joint axis, travel limits and telemetry signal. A revolute or prismatic joint
   also gets a **preview slider**: it poses the part in the viewport — rotating in degrees, sliding in
@@ -89,13 +92,14 @@ visit — including an empty one, which is what deleting everything leaves behin
 
 ## Deliberately not here yet
 
-- **3D picking and socket snapping.** Selection happens through the tree, placement is numeric.
-  Snapping needs sockets in the asset manifest, which the pipeline does not extract yet.
+- **Socket snapping.** Clicking selects a part, but placing one at a socket needs sockets in the
+  asset manifest, and the STEP pipeline does not extract them yet. Bounding-box corners would look
+  precise and be wrong, so placement stays numeric until the pipeline can name a real mating face.
 - **History across reloads.** Undo works within a session; the draft is what persists. A command log
   that survives a reload is worth doing once multi-document editing exists, not before.
 - **Instancing one GLB node twice.** Two draft nodes pointing at the same asset part publish fine but
   render as one; Studio warns instead of pretending.
-- **Multi-user editing.** Publishing downloads a file; server-side versioning is P1.
+- **Multi-user editing.** Publishing downloads a file; the registry in this repo is the server half.
 
 ## Verified
 
@@ -117,3 +121,8 @@ switcher entry with a bullet and the header dot, switching back restores 4 nodes
 history, switching forward restores the edited document *with* its history, an undo there leaves the
 other document untouched, Delete removes only that document and activates its neighbour, and a reload
 brings back both documents with the same active one.
+
+Picking was checked against the production build: clicking a part selects it and the inspector
+follows, hovering marks the canvas as clickable, an orbit drag leaves the selection alone, clicking a
+point the ray reports as empty clears it, and picking still works after the scene was rebuilt by a
+delete.
