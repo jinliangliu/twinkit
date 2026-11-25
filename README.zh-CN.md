@@ -6,7 +6,7 @@
 
 TwinKit 是一套 Apache-2.0 开源工业数字孪生套件。它把 CAD 衍生的资产变成可语义化组装、可被实时信号驱动的三维场景，并通过同一份版本化定义文件打通宏观 GIS 视图与微观设备视图。
 
-[架构说明（英文）](./ARCHITECTURE.md) · [Studio](./apps/studio/README.md) · [实时遥测](./docs/guide/telemetry.md) · [部署](./docs/guide/deployment.md) · [装配示例](./examples/valve-assembly/Assembly_Definition.json) · [教训](./LESSON.md)
+[架构说明（英文）](./ARCHITECTURE.md) · [Studio](./apps/studio/README.md) · [实时遥测](./docs/guide/telemetry.md) · [部署](./docs/guide/deployment.md) · [装配示例](./examples/valve-assembly/Assembly_Definition.json) · [教训](./LESSONS.md)
 
 ## 解决的问题
 
