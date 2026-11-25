@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { isAssemblyDefinition, isAssetManifest, parseAssetManifest } from '../src/index.ts';
+import { isAssemblyDefinition, isAssetManifest, parseAssetManifest } from '../dist/index.js';
 
 const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 

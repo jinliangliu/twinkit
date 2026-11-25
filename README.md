@@ -6,7 +6,7 @@
 
 TwinKit is an Apache-2.0 open-source toolkit for building industrial digital twins. It turns CAD-derived assets into semantically assembled, data-driven 3D scenes, and connects macro GIS views with micro equipment views through one versioned definition file.
 
-[Architecture](./ARCHITECTURE.md) · [中文说明](./README.zh-CN.md) · [Assembly example](./examples/valve-assembly/Assembly_Definition.json) · [Joint animation smoke test](./examples/joint-animation/README.md)
+[Architecture](./ARCHITECTURE.md) · [中文说明](./README.zh-CN.md) · [MCP server](./packages/mcp/README.md) · [Assembly example](./examples/valve-assembly/Assembly_Definition.json) · [Joint animation smoke test](./examples/joint-animation/README.md)
 
 ## The problem it solves
 
@@ -40,6 +40,7 @@ twinkit/
 ├── packages/
 │   ├── core/          # rendering engine: scene graph, constraints, animation (luma.gl / WebGPU)
 │   ├── runtime/       # production runtime: CesiumJS + micro scene switching
+│   ├── mcp/           # Model Context Protocol server for agents
 │   └── protocol/      # shared types, JSON Schema, WebSocket payload contracts
 ├── apps/
 │   └── studio/        # visual assembly workspace (planned)
@@ -64,6 +65,9 @@ pnpm convert -- -i path/to/valve.stp -o assets/valve --asset-id lib_valve_v1 --d
 
 # 2. Run the browser smoke test
 pnpm --filter @twinkit/example-joint-animation dev
+
+# 3. Expose the workspace to an agent over MCP (stdio)
+pnpm mcp
 ```
 
 Verified on a real CAx-IF AP214 part: `sg1-c5-214.stp` 23,354 B → `model.glb` 4,128 B (1,952 triangles, −82.3%), with the STEP tree preserved in the manifest. See [asset pipeline](./docs/guide/asset-pipeline.md).
@@ -75,7 +79,41 @@ Verified on a real CAx-IF AP214 part: `sg1-c5-214.stp` 23,354 B → `model.glb` 
 | `@twinkit/protocol` | Assembly definition and asset manifest contracts, guards, telemetry/command payloads | Schema + `parseAssemblyDefinition` / `parseAssetManifest` available |
 | `@twinkit/core` | Scene graph, constraint math, asset binding, WebGPU rendering primitives | Graph helpers, `resolveAssets`, bounds and `JointController` available; renderer pending |
 | `@twinkit/runtime` | Definition + asset loading, data binding, GIS/micro camera handoff | Validated loading, asset resolution, telemetry binding and guarded control transport available; GIS pending |
+| `@twinkit/mcp` | Model Context Protocol server: workspace inspection, validation, joint and telemetry simulation | 10 tools, 6 resources, 2 prompts over stdio or Streamable HTTP |
 | `apps/studio` | Asset library, 3D assembly viewport, binding inspector | Planned |
+
+## Agent access (MCP)
+
+`@twinkit/mcp` exposes a workspace to any MCP-capable agent. The server computes; the model decides;
+the human approves.
+
+```json
+{
+  "mcpServers": {
+    "twinkit": {
+      "command": "node",
+      "args": ["packages/mcp/dist/cli.js", "--workspace", "."]
+    }
+  }
+}
+```
+
+```text
+twinkit_workspace_summary   twinkit_open_assembly        twinkit_set_joint
+twinkit_list_assets         twinkit_read_joints          twinkit_simulate_telemetry
+twinkit_inspect_asset       twinkit_validate_definition  twinkit_draft_control_request
+twinkit_compute_joint_rotation                           twinkit_convert_step (opt-out)
+```
+
+Every tool is deterministic: validation returns issues with JSON paths, `twinkit_set_joint` derives
+the pose from the authored transform so it is idempotent, and `twinkit_open_assembly` reports
+unresolved bindings instead of rendering an empty scene.
+
+**It cannot move equipment.** There is no PLC/OPC-UA/gateway client in the package.
+`twinkit_draft_control_request` returns a payload with `transmitted: false` for a backend or human to
+approve; the `twinkit://safety` resource exposes that posture as JSON. File access is confined to the
+workspace root, including through symlinks. See [packages/mcp](./packages/mcp/README.md) and the
+[guide](./docs/guide/mcp.md).
 
 ## Asset contract
 

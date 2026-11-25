@@ -30,6 +30,7 @@ twinkit/
 ├── packages/
 │   ├── core/          # 渲染引擎：场景图、约束、动画（luma.gl / WebGPU）
 │   ├── runtime/       # 生产运行态：CesiumJS 与微观场景切换
+│   ├── mcp/           # 面向智能体的 Model Context Protocol 服务
 │   └── protocol/      # 共享类型、JSON Schema、WebSocket 载荷契约
 ├── apps/studio/       # 可视化组装操作间（规划中）
 ├── examples/          # 参考装配示例
@@ -56,9 +57,38 @@ pnpm convert -- -i path/to/valve.stp -o assets/valve --asset-id lib_valve_v1
 
 # 2. 跑浏览器冒烟测试
 pnpm --filter @twinkit/example-joint-animation dev
+
+# 3. 以 MCP 方式把工作区暴露给智能体（stdio）
+pnpm mcp
 ```
 
 真实 AP214 零件实测：`sg1-c5-214.stp` 23,354 B → `model.glb` 4,128 B（1,952 三角形，体积 −82.3%），装配树完整保留。详见 [资产管线](./docs/guide/asset-pipeline.md)。
+
+## 智能体接入（MCP）
+
+`@twinkit/mcp` 让任意支持 MCP 的智能体直接操作同一套确定性能力：**服务端负责计算，模型负责决策，人负责批准**。
+
+```json
+{
+  "mcpServers": {
+    "twinkit": {
+      "command": "node",
+      "args": ["packages/mcp/dist/cli.js", "--workspace", "."]
+    }
+  }
+}
+```
+
+提供 10 个工具（工作区摘要、资产检视、定义校验、打开装配、读写关节、遥测模拟、控制草案、四元数计算、STEP 转换）、6 个资源（工作区摘要、安全模型、两份 Schema、装配与资产原文）和 2 个提示词（按真实资产清单撰写定义、按未解析绑定诊断装配）。
+
+关键设计：
+
+- **错误可定位**：校验返回带 JSON 路径的问题（`nodes[1].transform.rotation`），而不是布尔值或空场景。
+- **姿态幂等**：`twinkit_set_joint` 从设计态旋转推导姿态，重复调用不会累积旋转。
+- **绝不执行控制**：包内没有任何 PLC / OPC UA / 网关客户端；`twinkit_draft_control_request` 只产出 `transmitted: false` 的载荷，交由后端或人工批准。安全姿态同时以 `twinkit://safety` 资源对外声明。
+- **文件沙箱**：读写限定在工作区根目录内，`..` 与指向外部的符号链接都会被拒绝；HTTP 模式强制 Bearer Token。
+
+详见 [packages/mcp/README.md](./packages/mcp/README.md) 与 [接入指南](./docs/guide/mcp.md)。
 
 ## 安全红线
 
@@ -69,6 +99,7 @@ pnpm --filter @twinkit/example-joint-animation dev
 ## 路线图
 
 - **P0 核心闭环（已完成）**：STEP → glTF 轻量化；资产清单与绑定解析；luma.gl 场景树与旋转动画；受保护的控制回调。
+- **P1 智能体接入（已完成）**：MCP 服务暴露校验、绑定解析、关节与遥测模拟、控制草案。
 - **P1 数据驱动**：WebSocket 模拟遥测驱动阀门；Studio 资产库与装配视图。
 - **P1 平台落地**：Studio 锚点吸附与资产库；PostgreSQL 装配版本管理；生产运行态。
 - **P2 GIS 与计算增强**：CesiumJS 宏微观穿透；WebGPU Compute Shader 处理压力云图与流场渲染。

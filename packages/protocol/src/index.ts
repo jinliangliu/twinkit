@@ -4,6 +4,14 @@
  * These types mirror schemas/assembly-definition.schema.json. The runtime must
  * validate untrusted definitions before they reach the scene graph.
  */
+import {
+  formatValidationIssues,
+  validateAssemblyDefinition,
+  validateAssetManifest,
+} from './validate.js';
+
+export type { ValidationIssue, ValidationReport } from './validate.js';
+export { validateAssemblyDefinition, validateAssetManifest, formatValidationIssues };
 
 export type Vec3 = [number, number, number];
 export type Quat = [number, number, number, number];
@@ -108,86 +116,20 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 const isNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value);
 
-const isVec3 = (value: unknown): value is Vec3 =>
-  Array.isArray(value) && value.length === 3 && value.every(isNumber);
-
-const isQuat = (value: unknown): value is Quat =>
-  Array.isArray(value) && value.length === 4 && value.every(isNumber);
-
-const isTransform = (value: unknown): value is Transform =>
-  isObject(value) && isVec3(value['position']) && isQuat(value['rotation']);
-
-const isConstraint = (value: unknown): value is Constraint => {
-  if (!isObject(value)) return false;
-  if (value['type'] !== 'fixed' && value['type'] !== 'revolute' && value['type'] !== 'prismatic') {
-    return false;
-  }
-  if (!isVec3(value['axis'])) return false;
-
-  const limits = value['limits'];
-  if (limits !== undefined) {
-    if (!Array.isArray(limits) || limits.length !== 2 || !limits.every(isNumber)) return false;
-  }
-
-  const binding = value['dataBinding'];
-  if (binding !== undefined && (typeof binding !== 'string' || binding.length === 0)) return false;
-
-  return true;
-};
-
-const isAssemblyNode = (value: unknown): value is AssemblyNode => {
-  if (!isObject(value)) return false;
-  if (typeof value['id'] !== 'string' || value['id'].length === 0) return false;
-  if (typeof value['assetId'] !== 'string' || value['assetId'].length === 0) return false;
-  if (value['assetNodeId'] !== undefined && (typeof value['assetNodeId'] !== 'string' || value['assetNodeId'].length === 0)) {
-    return false;
-  }
-  if (value['parentId'] !== undefined && typeof value['parentId'] !== 'string') return false;
-  if (!isTransform(value['transform'])) return false;
-
-  const constraints = value['constraints'];
-  if (constraints !== undefined) {
-    if (!Array.isArray(constraints) || !constraints.every(isConstraint)) return false;
-  }
-
-  return true;
-};
-
+/**
+ * Boolean guard used by callers that only need yes/no. The detailed rules live
+ * in `validate.ts`; never duplicate them here.
+ */
 export function isAssemblyDefinition(value: unknown): value is AssemblyDefinition {
-  if (!isObject(value)) return false;
-  if (typeof value['assemblyId'] !== 'string' || value['assemblyId'].length === 0) return false;
-  if (typeof value['version'] !== 'string' || !/^[0-9]+[.][0-9]+[.][0-9]+$/.test(value['version'])) {
-    return false;
-  }
-  if (!Array.isArray(value['nodes']) || !value['nodes'].every(isAssemblyNode)) return false;
-
-  const ids = new Set<string>();
-  for (const node of value['nodes'] as AssemblyNode[]) {
-    if (ids.has(node.id)) return false;
-    ids.add(node.id);
-  }
-  for (const node of value['nodes'] as AssemblyNode[]) {
-    if (node.parentId !== undefined && !ids.has(node.parentId)) return false;
-  }
-  // Reject self-references and cycles: a runtime walk would never terminate.
-  for (const node of value['nodes'] as AssemblyNode[]) {
-    const seen = new Set<string>([node.id]);
-    let parentId = node.parentId;
-    while (parentId !== undefined) {
-      if (seen.has(parentId)) return false;
-      seen.add(parentId);
-      const parent = (value['nodes'] as AssemblyNode[]).find((candidate) => candidate.id === parentId);
-      parentId = parent?.parentId;
-    }
-  }
-  return true;
+  return validateAssemblyDefinition(value).ok;
 }
 
 export function parseAssemblyDefinition(value: unknown): AssemblyDefinition {
-  if (!isAssemblyDefinition(value)) {
-    throw new TypeError('Invalid Assembly_Definition.json: it does not match the protocol contract.');
+  const report = validateAssemblyDefinition(value);
+  if (!report.ok) {
+    throw new TypeError(formatValidationIssues('Invalid Assembly_Definition.json', report));
   }
-  return value;
+  return value as AssemblyDefinition;
 }
 
 export function isTelemetryPayload(value: unknown): value is TelemetryPayload {
@@ -218,65 +160,18 @@ export function isSocketPayload(value: unknown): value is SocketPayload {
   return isTelemetryPayload(value) || isControlRequestPayload(value);
 }
 
-const isAssetManifestNode = (value: unknown): value is AssetManifestNode => {
-  if (!isObject(value)) return false;
-  if (typeof value['id'] !== 'string' || value['id'].length === 0) return false;
-  if (value['name'] !== undefined && typeof value['name'] !== 'string') return false;
-  if (value['parentId'] !== undefined && typeof value['parentId'] !== 'string') return false;
-  if (value['kind'] !== 'assembly' && value['kind'] !== 'part') return false;
-  if (value['meshIndex'] !== null && !Number.isInteger(value['meshIndex'])) return false;
-  const transform = value['transform'];
-  return Array.isArray(transform) && transform.length === 16 && transform.every(isNumber);
-};
-
-const isAssetBounds = (value: unknown): value is AssetBounds =>
-  isObject(value) && isVec3(value['min']) && isVec3(value['max']);
-
 /**
  * Asset manifests arrive from the conversion pipeline, not from the CAD file,
  * so they must be validated before the runtime uses node names or bounds.
  */
 export function isAssetManifest(value: unknown): value is AssetManifest {
-  if (!isObject(value)) return false;
-  if (value['schemaVersion'] !== 1) return false;
-  if (typeof value['assetId'] !== 'string' || value['assetId'].length === 0) return false;
-  if (typeof value['version'] !== 'string' || !/^[0-9]+[.][0-9]+[.][0-9]+$/.test(value['version'])) {
-    return false;
-  }
-  if (value['displayName'] !== undefined && typeof value['displayName'] !== 'string') return false;
-  if (value['units'] !== 'm') return false;
-  if (typeof value['rootId'] !== 'string' || value['rootId'].length === 0) return false;
-  if (!Number.isInteger(value['triangleCount']) || (value['triangleCount'] as number) < 0) return false;
-
-  const glb = value['glb'];
-  if (!isObject(glb)) return false;
-  if (typeof glb['uri'] !== 'string' || glb['uri'].length === 0) return false;
-  if (!Number.isInteger(glb['bytes']) || (glb['bytes'] as number) < 1) return false;
-
-  const source = value['source'];
-  if (!isObject(source)) return false;
-  if (source['type'] !== 'step' && source['type'] !== 'gltf') return false;
-  if (typeof source['name'] !== 'string' || source['name'].length === 0) return false;
-
-  if (value['bounds'] !== undefined && !isAssetBounds(value['bounds'])) return false;
-
-  const nodes = value['nodes'];
-  if (!Array.isArray(nodes) || nodes.length === 0 || !nodes.every(isAssetManifestNode)) return false;
-
-  const ids = new Set<string>();
-  for (const node of nodes as AssetManifestNode[]) {
-    if (ids.has(node.id)) return false;
-    ids.add(node.id);
-  }
-  for (const node of nodes as AssetManifestNode[]) {
-    if (node.parentId !== undefined && !ids.has(node.parentId)) return false;
-  }
-  return true;
+  return validateAssetManifest(value).ok;
 }
 
 export function parseAssetManifest(value: unknown): AssetManifest {
-  if (!isAssetManifest(value)) {
-    throw new TypeError('Invalid asset manifest: it does not match the protocol contract.');
+  const report = validateAssetManifest(value);
+  if (!report.ok) {
+    throw new TypeError(formatValidationIssues('Invalid asset manifest', report));
   }
-  return value;
+  return value as AssetManifest;
 }

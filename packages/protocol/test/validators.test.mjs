@@ -8,7 +8,7 @@ import {
   isControlRequestPayload,
   isTelemetryPayload,
   parseAssemblyDefinition,
-} from '../src/index.ts';
+} from '../dist/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const example = JSON.parse(

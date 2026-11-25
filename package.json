@@ -14,6 +14,8 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm --filter \"./packages/*\" build && node --test packages/*/test/*.test.mjs scripts/test/*.test.mjs",
     "convert": "node scripts/convert.js",
+    "mcp": "node packages/mcp/dist/cli.js --workspace .",
+    "mcp:http": "node packages/mcp/dist/cli.js --workspace . --http 7788",
     "demo:glb": "node scripts/make-demo-glb.js",
     "demo:asset": "node scripts/make-demo-asset.js"
   },

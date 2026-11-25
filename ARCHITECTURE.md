@@ -41,6 +41,7 @@ twinkit/
 ├── packages/
 │   ├── core/          # luma.gl/WebGPU engine: scene graph, constraints, animation
 │   ├── runtime/       # production runtime: definition loading, binding, GIS handoff
+│   ├── mcp/           # Model Context Protocol server for agents
 │   └── protocol/      # types, JSON Schema, WebSocket payload contracts
 ├── apps/
 │   └── studio/        # asset library + 3D assembly workspace
@@ -50,7 +51,7 @@ twinkit/
 └── README.md
 ```
 
-The workspace uses pnpm workspaces. Dependency direction is strictly `apps → runtime → core → protocol`. `protocol` must not import any rendering or storage package.
+The workspace uses pnpm workspaces. Dependency direction is strictly `apps → runtime → core → protocol`, and `mcp → runtime → core → protocol`. `protocol` must not import any rendering, storage or transport package.
 
 ## 3. Rendering foundation
 
@@ -157,12 +158,51 @@ The protocol package also defines the WebSocket boundary:
 - PostgreSQL stores definition metadata, versions and binding rules; Redis caches the active definition and recent telemetry snapshots.
 - Rollback means pointing a runtime at an older definition version. No model conversion is involved.
 
-## 8. Industrial safety boundary
+## 8. Agent surface (MCP)
+
+The same contracts serve a fourth consumer: an autonomous or semi-autonomous agent. `@twinkit/mcp`
+wraps `protocol`, `core` and `runtime` in a Model Context Protocol server rather than inventing a
+second API.
+
+**Division of labour.** Validation, binding resolution, quaternion/matrix math and bounds are
+computed by the server; the model chooses what to build and which joint to move; a human or backend
+approves anything that would reach equipment. The server never calls a renderer, so a tool result is
+reproducible without a GPU.
+
+**State model.** The workspace indexes definitions and manifests once at start-up. `open_assembly`
+builds a `TwinRuntime` and stores it as a session; joint and telemetry tools mutate that in-memory
+scene graph. Sessions are derived state and are rebuilt from the contracts, so process restart is
+always safe. Joint poses are computed from the *authored* rotation rather than the previous frame,
+which makes `set_joint` idempotent — the opposite trade-off from `JointController`, which accumulates
+for animation.
+
+**Failure design.** Two failure modes matter more than any feature:
+
+1. A stale index. Conversion output appears after start-up, so `twinkit_convert_step` registers the
+   new manifest at runtime instead of asking the operator to restart.
+2. A silently empty scene. `open_assembly` returns `ready: false` plus the exact unresolved entries
+   (`missing-asset` versus `missing-asset-node`) instead of throwing on the first one.
+
+Validation reports carry a JSON path and a stable code (`nodes[1].transform.rotation`,
+`invalid-quaternion`), because a model cannot fix what it cannot locate.
+
+**Safety posture.** The package contains no PLC, OPC-UA, MQTT or gateway client and no outbound
+network code. `draft_control_request` produces a protocol-valid payload with `transmitted: false`;
+the `twinkit://safety` resource publishes this posture as data so a client can verify it. File access
+is confined to the workspace root, including through symlinks, and the STEP converter is registered
+only when explicitly enabled.
+
+**Transports.** stdio for local agents; Streamable HTTP behind a mandatory bearer token for remote
+ones. HTTP is stateless at the transport layer (one server per request) but shares one workspace, so
+concurrent clients share the active assembly — acceptable for a single-operator tool, documented as a
+limitation rather than hidden.
+
+## 9. Industrial safety boundary
 
 1. **Zero-trust control chain.** A browser click never reaches a PLC directly. Backend validates token, permissions and business state; an industrial gateway (e.g. OPC UA) performs the actuation.
 2. **Throttling and idempotency.** Client throttles continuous input; backend deduplicates by `nonce` and rejects stale or out-of-order commands.
 3. **Model confidentiality.** Open-source distribution ships generic test models. Real CAD assets stay in private storage with signed, time-limited URLs.
 
-## 9. Local infrastructure
+## 10. Local infrastructure
 
 `docker-compose.yml` starts development-only PostgreSQL 16 and Redis 7. Default credentials are for local development and must not be reused in any deployed environment.
