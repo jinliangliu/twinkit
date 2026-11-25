@@ -64,15 +64,33 @@ export class ViewerScene {
   private readonly groups = new Map<string, GroupNode>();
   private readonly mounted = new Map<string, ScenegraphNode>();
   private readonly skipped: string[] = [];
+  /** definition node id -> parent id, for composing world matrices without a render pass. */
+  private readonly parentIdOf = new Map<string, string | undefined>();
+  /** every scenegraph node -> the definition node that owns it, for visibility. */
+  private readonly ownerOf = new Map<ScenegraphNode, string>();
+  private readonly overlay: HTMLDivElement;
+
+  private selected: string | undefined;
+  private hiddenIds = new Set<string>();
+  private isolatedId: string | undefined;
 
   private orbit: Orbit = { target: [0, 0.4, 0], yaw: 38, pitch: 20, distance: 3.4 };
   private dragging = false;
   private lastPointer = { x: 0, y: 0 };
+  /** Where the pointer went down, to tell an orbit drag from a click. */
+  private pressAt: { x: number; y: number } | undefined;
   private disposed = false;
+
+  /** Called when the viewport itself changes the selection. */
+  onSelect: ((nodeId: string | undefined) => void) | undefined;
 
   private constructor(host: HTMLDivElement, device: Device) {
     this.device = device;
     this.element = host;
+    this.overlay = document.createElement('div');
+    this.overlay.className = 'selection-box';
+    this.overlay.hidden = true;
+    host.append(this.overlay);
     this.attachInput();
 
     this.resizeObserver = new ResizeObserver(() => this.syncDrawingBuffer());
@@ -154,6 +172,10 @@ export class ViewerScene {
 
   setDefinition(definition: AssemblyDefinition): void {
     this.release();
+    this.parentIdOf.clear();
+    this.hiddenIds.clear();
+    this.isolatedId = undefined;
+    this.selected = undefined;
 
     const claimed = new Set<ScenegraphNode>();
     for (const node of definition.nodes) {
@@ -180,11 +202,18 @@ export class ViewerScene {
       source.setMatrix(new Matrix4());
       group.add(source);
 
+      const claim = (current: ScenegraphNode): void => {
+        this.ownerOf.set(current, node.id);
+        if (current instanceof GroupNode) for (const child of current.children) claim(child);
+      };
+      claim(source);
+
       this.groups.set(node.id, group);
       this.mounted.set(node.id, source);
     }
 
     for (const node of definition.nodes) {
+      this.parentIdOf.set(node.id, node.parentId);
       const group = this.groups.get(node.id);
       if (!group) continue;
       const parent = node.parentId ? this.groups.get(node.parentId) : undefined;
@@ -206,6 +235,206 @@ export class ViewerScene {
   nodeMatrix(nodeId: string): number[] | undefined {
     const group = this.groups.get(nodeId);
     return group ? [...group.matrix.toArray()] : undefined;
+  }
+
+  // ------------------------------------------------------------- selection --
+
+  get selectedId(): string | undefined {
+    return this.selected;
+  }
+
+  get isolated(): string | undefined {
+    return this.isolatedId;
+  }
+
+  get hiddenCount(): number {
+    return this.hiddenIds.size;
+  }
+
+  /** Node ids currently suppressed. Read-only view for the tree. */
+  get hidden(): ReadonlySet<string> {
+    return this.hiddenIds;
+  }
+
+  /** Mounted nodes, in definition order. */
+  get nodeIds(): string[] {
+    return [...this.groups.keys()];
+  }
+
+  /** Camera state, for tests and diagnostics. */
+  get camera(): { target: Vec3; distance: number; yaw: number; pitch: number } {
+    return { target: [...this.orbit.target] as Vec3, distance: this.orbit.distance, yaw: this.orbit.yaw, pitch: this.orbit.pitch };
+  }
+
+  /** Select a node, or clear with `undefined`. An unknown id is ignored. */
+  select(nodeId: string | undefined): void {
+    const next = nodeId && this.groups.has(nodeId) ? nodeId : undefined;
+    if (next === this.selected) return;
+    this.selected = next;
+    this.renderSelectionBox();
+  }
+
+  /** Hide one node. The selection stays, so Show all can bring it back. */
+  hide(nodeId: string): void {
+    if (!this.groups.has(nodeId)) return;
+    this.hiddenIds.add(nodeId);
+    this.renderSelectionBox();
+  }
+
+  showAll(): void {
+    this.hiddenIds.clear();
+    this.isolatedId = undefined;
+    this.renderSelectionBox();
+  }
+
+  /** Hide everything except `nodeId`. */
+  isolate(nodeId: string): void {
+    if (!this.groups.has(nodeId)) return;
+    this.isolatedId = nodeId;
+    this.hiddenIds = new Set(this.nodeIds.filter((id) => id !== nodeId));
+    this.select(nodeId);
+    this.renderSelectionBox();
+  }
+
+  /** Drop an isolation without touching individual hides. */
+  clearIsolation(): void {
+    if (!this.isolatedId) return;
+    this.hiddenIds.clear();
+    this.isolatedId = undefined;
+    this.renderSelectionBox();
+  }
+
+  /** Point the camera at one node and frame it. */
+  focus(nodeId: string): void {
+    const box = this.worldBox(nodeId);
+    if (!box) return;
+    const center: Vec3 = [
+      (box.min[0] + box.max[0]) / 2,
+      (box.min[1] + box.max[1]) / 2,
+      (box.min[2] + box.max[2]) / 2,
+    ];
+    const radius = Math.max(
+      0.05,
+      0.5 * Math.hypot(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]),
+    );
+    this.orbit.target = center;
+    this.orbit.distance = (radius / Math.tan(FOV / 2)) * 1.9;
+  }
+
+  /** Axis-aligned world box of one node, from its own geometry. */
+  worldBox(nodeId: string): { min: Vec3; max: Vec3 } | undefined {
+    const source = this.mounted.get(nodeId);
+    if (!source) return undefined;
+    const local = subtreeBounds(source);
+    if (!local) return undefined;
+    return transformBox(this.worldMatrixOf(nodeId), local);
+  }
+
+  /**
+   * Ray pick against each visible node's world box. Returns the nearest hit.
+   * Boxes are computed from the parts themselves, not from the asset manifest:
+   * one manifest box per asset would select the whole valve wherever you click.
+   */
+  pick(clientX: number, clientY: number): string | undefined {
+    const canvas = this.device.canvasContext?.canvas;
+    if (!(canvas instanceof HTMLCanvasElement)) return undefined;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) return undefined;
+
+    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ndcY = 1 - ((clientY - rect.top) / rect.height) * 2;
+    const inverse = this.cameraMatrices(rect.width, rect.height).viewProjection.invert();
+    const near = unproject(inverse, ndcX, ndcY, -1);
+    const far = unproject(inverse, ndcX, ndcY, 1);
+    if (!near || !far) return undefined;
+
+    const direction: Vec3 = [far[0] - near[0], far[1] - near[1], far[2] - near[2]];
+    const length = Math.hypot(...direction) || 1;
+    const unit: Vec3 = [direction[0] / length, direction[1] / length, direction[2] / length];
+
+    let best: { id: string; distance: number } | undefined;
+    for (const nodeId of this.groups.keys()) {
+      if (this.hiddenIds.has(nodeId)) continue;
+      const box = this.worldBox(nodeId);
+      if (!box) continue;
+      const distance = rayBox(near, unit, box.min, box.max);
+      if (distance === undefined) continue;
+      if (!best || distance < best.distance) best = { id: nodeId, distance };
+    }
+    return best?.id;
+  }
+
+  /** Compose the world matrix of a draft node from the definition's parent chain. */
+  private worldMatrixOf(nodeId: string): Matrix4 {
+    const chain: Matrix4[] = [];
+    let current: string | undefined = nodeId;
+    const guard = new Set<string>();
+    while (current && !guard.has(current)) {
+      guard.add(current);
+      const group = this.groups.get(current);
+      if (!group) break;
+      chain.unshift(group.matrix);
+      current = this.parentIdOf.get(current);
+    }
+    const matrix = new Matrix4();
+    for (const local of chain) matrix.multiplyRight(local);
+    return matrix;
+  }
+
+  private cameraMatrices(width: number, height: number): { eye: Vec3; viewProjection: Matrix4 } {
+    const { eye, target } = this.eye();
+    const view = new Matrix4().lookAt({ eye, center: target, up: [0, 1, 0] });
+    const projection = new Matrix4().perspective({
+      fovy: FOV,
+      aspect: width / Math.max(1, height),
+      near: Math.max(0.01, this.orbit.distance / 500),
+      far: this.orbit.distance * 200 + 100,
+    });
+    return { eye, viewProjection: projection.multiplyRight(view) };
+  }
+
+  /**
+   * Screen-space selection brackets. A world-space wireframe would need its own
+   * shader and a uniform per frame; projecting the box is a few multiplies and
+   * stays visible when the part is behind something else.
+   */
+  private renderSelectionBox(): void {
+    const nodeId = this.selected;
+    if (!nodeId || this.hiddenIds.has(nodeId)) {
+      this.overlay.hidden = true;
+      return;
+    }
+    const box = this.worldBox(nodeId);
+    if (!box) {
+      this.overlay.hidden = true;
+      return;
+    }
+
+    const canvas = this.device.canvasContext?.canvas;
+    if (!(canvas instanceof HTMLCanvasElement)) return;
+    const rect = canvas.getBoundingClientRect();
+    const { viewProjection } = this.cameraMatrices(rect.width, rect.height);
+
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let corner = 0; corner < 8; corner += 1) {
+      const point: Vec3 = [
+        corner & 1 ? box.max[0] : box.min[0],
+        corner & 2 ? box.max[1] : box.min[1],
+        corner & 4 ? box.max[2] : box.min[2],
+      ];
+      const [x, y] = projectPoint(viewProjection, point, rect.width, rect.height);
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+    }
+
+    const pad = 6;
+    this.overlay.hidden = false;
+    this.overlay.style.left = `${minX - pad}px`;
+    this.overlay.style.top = `${minY - pad}px`;
+    this.overlay.style.width = `${Math.max(12, maxX - minX + pad * 2)}px`;
+    this.overlay.style.height = `${Math.max(12, maxY - minY + pad * 2)}px`;
   }
 
   frameAll(): void {
@@ -234,6 +463,7 @@ export class ViewerScene {
       source.setMatrix(new Matrix4());
     }
     this.mounted.clear();
+    this.ownerOf.clear();
     this.groups.clear();
     this.root.removeAll();
     this.skipped.length = 0;
@@ -257,18 +487,11 @@ export class ViewerScene {
   private render({ device, canvasContext, width, height }: AnimationProps): void {
     if (this.disposed) return;
 
-    const { eye, target } = this.eye();
-    const viewMatrix = new Matrix4().lookAt({ eye, center: target, up: [0, 1, 0] });
-    const projectionMatrix = new Matrix4().perspective({
-      fovy: FOV,
-      aspect: width / Math.max(1, height),
-      near: Math.max(0.01, this.orbit.distance / 500),
-      far: this.orbit.distance * 200 + 100,
-    });
-    const viewProjection = projectionMatrix.clone().multiplyRight(viewMatrix);
+    const { eye, viewProjection } = this.cameraMatrices(width, height);
 
     this.root.traverse((node, { worldMatrix }) => {
       if (!(node instanceof ModelNode)) return;
+      if (this.isHidden(node)) return;
       const normalMatrix = worldMatrix.clone().invert().transpose().toArray();
       normalMatrix[12] = 0;
       normalMatrix[13] = 0;
@@ -287,9 +510,17 @@ export class ViewerScene {
     const framebuffer = canvasContext.getCurrentFramebuffer({ depthStencilFormat: 'depth24plus' });
     const renderPass = device.beginRenderPass({ framebuffer, clearColor: [0.043, 0.055, 0.071, 1] });
     this.root.traverse((node) => {
-      if (node instanceof ModelNode) node.draw(renderPass);
+      if (node instanceof ModelNode && !this.isHidden(node)) node.draw(renderPass);
     });
     renderPass.end();
+
+    // Cheap enough per frame, and it keeps the brackets glued while orbiting.
+    this.renderSelectionBox();
+  }
+
+  private isHidden(node: ScenegraphNode): boolean {
+    const owner = this.ownerOf.get(node);
+    return owner !== undefined && this.hiddenIds.has(owner);
   }
 
   private syncDrawingBuffer(): void {
@@ -309,12 +540,17 @@ export class ViewerScene {
     canvas.addEventListener('pointerdown', (event) => {
       this.dragging = true;
       this.lastPointer = { x: event.clientX, y: event.clientY };
+      this.pressAt = { x: event.clientX, y: event.clientY };
       canvas.setPointerCapture(event.pointerId);
       canvas.classList.add('is-dragging');
     });
 
     canvas.addEventListener('pointermove', (event) => {
-      if (!this.dragging) return;
+      if (!this.dragging) {
+        // Hover feedback: a part under the pointer is clickable.
+        canvas.classList.toggle('is-over-part', this.pick(event.clientX, event.clientY) !== undefined);
+        return;
+      }
       const dx = event.clientX - this.lastPointer.x;
       const dy = event.clientY - this.lastPointer.y;
       this.lastPointer = { x: event.clientX, y: event.clientY };
@@ -326,9 +562,24 @@ export class ViewerScene {
       this.dragging = false;
       canvas.classList.remove('is-dragging');
       if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+
+      // An orbit ends with the pointer far from where it started; a click does not.
+      const press = this.pressAt;
+      this.pressAt = undefined;
+      if (!press || Math.hypot(event.clientX - press.x, event.clientY - press.y) > 4) return;
+
+      const hit = this.pick(event.clientX, event.clientY);
+      this.select(hit);
+      this.onSelect?.(hit);
     };
     canvas.addEventListener('pointerup', endDrag);
-    canvas.addEventListener('pointercancel', endDrag);
+    canvas.addEventListener('pointercancel', (event) => {
+      this.dragging = false;
+      this.pressAt = undefined;
+      canvas.classList.remove('is-dragging');
+      if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+    });
+    canvas.addEventListener('pointerleave', () => canvas.classList.remove('is-over-part'));
 
     canvas.addEventListener(
       'wheel',
@@ -339,4 +590,93 @@ export class ViewerScene {
       { passive: false },
     );
   }
+}
+
+/** Union of every model bound under `node`, expressed in `node`'s own space. */
+function subtreeBounds(node: ScenegraphNode): { min: Vec3; max: Vec3 } | undefined {
+  let min: Vec3 = [Infinity, Infinity, Infinity];
+  let max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  let found = false;
+
+  const visit = (current: ScenegraphNode, matrix: Matrix4): void => {
+    const world = matrix.clone().multiplyRight(current.matrix);
+    if (current instanceof ModelNode) {
+      const bounds = current.getBounds();
+      if (bounds) {
+        const box = transformBox(world, { min: bounds[0] as Vec3, max: bounds[1] as Vec3 });
+        min = [
+          Math.min(min[0], box.min[0]),
+          Math.min(min[1], box.min[1]),
+          Math.min(min[2], box.min[2]),
+        ];
+        max = [
+          Math.max(max[0], box.max[0]),
+          Math.max(max[1], box.max[1]),
+          Math.max(max[2], box.max[2]),
+        ];
+        found = true;
+      }
+    }
+    if (current instanceof GroupNode) {
+      for (const child of current.children) visit(child, world);
+    }
+  };
+
+  visit(node, new Matrix4());
+  return found ? { min, max } : undefined;
+}
+
+/** The eight corners of an AABB, transformed. */
+function transformBox(matrix: Matrix4, box: { min: Vec3; max: Vec3 }): { min: Vec3; max: Vec3 } {
+  let min: Vec3 = [Infinity, Infinity, Infinity];
+  let max: Vec3 = [-Infinity, -Infinity, -Infinity];
+
+  for (const x of [box.min[0], box.max[0]]) {
+    for (const y of [box.min[1], box.max[1]]) {
+      for (const z of [box.min[2], box.max[2]]) {
+        const [px, py, pz] = matrix.transformAsPoint([x, y, z]) as [number, number, number];
+        min = [Math.min(min[0], px), Math.min(min[1], py), Math.min(min[2], pz)];
+        max = [Math.max(max[0], px), Math.max(max[1], py), Math.max(max[2], pz)];
+      }
+    }
+  }
+  return { min, max };
+}
+
+/** NDC -> pixels, relative to the canvas. */
+function projectPoint(viewProjection: Matrix4, point: Vec3, width: number, height: number): [number, number] {
+  const [x, y] = viewProjection.transformAsPoint(point) as [number, number, number];
+  return [(x * 0.5 + 0.5) * width, (0.5 - y * 0.5) * height];
+}
+
+/** Screen ray -> world point, or `undefined` when the matrix is degenerate. */
+function unproject(inverse: Matrix4, x: number, y: number, z: number): Vec3 | undefined {
+  const [px, py, pz] = inverse.transformAsPoint([x, y, z]) as [number, number, number];
+  if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return undefined;
+  return [px, py, pz];
+}
+
+/** Slab test. Returns the entry distance, or `undefined` when the ray misses. */
+function rayBox(origin: Vec3, direction: Vec3, min: Vec3, max: Vec3): number | undefined {
+  let enter = -Infinity;
+  let exit = Infinity;
+
+  for (const axis of [0, 1, 2] as const) {
+    const d = direction[axis]!;
+    const o = origin[axis]!;
+    const lo = min[axis]!;
+    const hi = max[axis]!;
+    if (Math.abs(d) < 1e-9) {
+      if (o < lo || o > hi) return undefined;
+      continue;
+    }
+    const t1 = (lo - o) / d;
+    const t2 = (hi - o) / d;
+    enter = Math.max(enter, Math.min(t1, t2));
+    exit = Math.min(exit, Math.max(t1, t2));
+    if (enter > exit) return undefined;
+  }
+
+  if (exit < 0) return undefined;
+  return enter >= 0 ? enter : 0;
 }

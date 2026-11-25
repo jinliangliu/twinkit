@@ -2,14 +2,19 @@
  * TwinKit viewer.
  *
  * Opens a twin service and shows what it is running: the definition, the assets
- * and the pose after each telemetry frame. It computes nothing — the twin sends
- * a local matrix per node and this renders it.
+ * and the pose after each telemetry frame. It computes no joint maths — the twin
+ * sends a local matrix per node and this renders it.
+ *
+ * What it does own is *looking*: an assembly tree, click-to-select, hide /
+ * isolate / focus. All of that is presentation state; nothing here edits the
+ * document or travels back to the twin.
  *
  *   http://127.0.0.1:5182/?twin=http://127.0.0.1:8791
  */
 import { parseAssemblyDefinition, type AssemblyDefinition, type AssetManifest } from '@twinkit/protocol';
 
 import { ViewerScene } from './scene';
+import { ViewerTree } from './tree';
 
 import './styles.css';
 
@@ -60,6 +65,14 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
+function button(label: string, action: string, title: string): HTMLButtonElement {
+  const element = el('button', 'tree-action', label);
+  element.type = 'button';
+  element.dataset.action = action;
+  element.title = title;
+  return element;
+}
+
 async function main(): Promise<void> {
   const label = el('span', 'hud-label', 'connecting…');
   const status = el('span', 'hud-status', 'connecting');
@@ -73,13 +86,106 @@ async function main(): Promise<void> {
   meta.append(counter, status);
   header.append(title, meta);
 
+  const workspace = el('div', 'workspace');
   const stage = el('div', 'stage');
-  mount.append(header, stage);
+  const hint = el('div', 'hint', 'Click a part · drag to orbit · wheel to zoom');
 
-  const hint = el('div', 'hint', 'Drag to orbit · wheel to zoom');
-  stage.append(hint);
+  const selectionLine = el('div', 'stage-hud');
+  selectionLine.hidden = true;
+
+  mount.append(header, workspace);
+  workspace.append(stage);
+  stage.append(hint, selectionLine);
+
+  let definition: AssemblyDefinition | undefined;
+  let selectedId: string | undefined;
+
+  const tree = new ViewerTree({
+    onSelect: (nodeId) => select(nodeId),
+    onFocus: (nodeId) => {
+      select(nodeId);
+      scene.focus(nodeId);
+    },
+  });
+  workspace.prepend(tree.element);
+
+  const actions = el('div', 'tree-actions');
+  const hideButton = button('Hide', 'hide', 'Hide the selected part (H)');
+  const isolateButton = button('Isolate', 'isolate', 'Hide everything else (I)');
+  const showButton = button('Show all', 'show-all', 'Show every part (Shift+H)');
+  const focusButton = button('Focus', 'focus', 'Frame the selected part (F)');
+  actions.append(hideButton, isolateButton, showButton, focusButton);
+  tree.element.append(actions);
 
   const scene = await ViewerScene.create(stage);
+
+  function refresh(): void {
+    const skipped = new Set(scene.skippedNodes);
+    tree.setState({
+      ...(selectedId === undefined ? {} : { selectedId }),
+      hidden: scene.hidden,
+      skipped,
+    });
+
+    const hasSelection = selectedId !== undefined && !skipped.has(selectedId);
+    for (const element of [hideButton, isolateButton, focusButton]) element.disabled = !hasSelection;
+    showButton.disabled = scene.hiddenCount === 0;
+
+    if (selectedId === undefined) {
+      selectionLine.hidden = true;
+    } else {
+      const hidden = scene.hiddenCount;
+      selectionLine.hidden = false;
+      selectionLine.textContent =
+        `${selectedId}${hidden > 0 ? ` · ${hidden} hidden${scene.isolated ? ' (isolated)' : ''}` : ''}`;
+    }
+    tree.element.classList.toggle('has-isolation', scene.isolated !== undefined);
+  }
+
+  function select(nodeId: string | undefined): void {
+    selectedId = nodeId;
+    scene.select(nodeId);
+    refresh();
+  }
+
+  scene.onSelect = (nodeId) => {
+    selectedId = nodeId;
+    refresh();
+  };
+
+  function act(action: string): void {
+    if (action === 'hide' && selectedId) scene.hide(selectedId);
+    else if (action === 'isolate' && selectedId) scene.isolate(selectedId);
+    else if (action === 'show-all') scene.showAll();
+    else if (action === 'focus' && selectedId) scene.focus(selectedId);
+    refresh();
+  }
+
+  actions.addEventListener('click', (event) => {
+    const target = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-action]');
+    if (target) act(target.dataset.action ?? '');
+  });
+
+  window.addEventListener('keydown', (event) => {
+    const focused = document.activeElement;
+    if (focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement) return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+
+    if (event.key === 'h' || event.key === 'H') {
+      act(event.shiftKey ? 'show-all' : 'hide');
+      event.preventDefault();
+    } else if (event.key === 'i' || event.key === 'I') {
+      act('isolate');
+      event.preventDefault();
+    } else if (event.key === 'f' || event.key === 'F') {
+      act('focus');
+      event.preventDefault();
+    } else if (event.key === 'Escape') {
+      if (scene.isolated) scene.clearIsolation();
+      else select(undefined);
+      refresh();
+    }
+  });
 
   try {
     const [definitionPayload, catalog] = await Promise.all([
@@ -87,7 +193,7 @@ async function main(): Promise<void> {
       fetchJson<AssetManifest[]>(`${twinUrl}/catalog.json`),
     ]);
 
-    const definition: AssemblyDefinition = parseAssemblyDefinition(definitionPayload.definition);
+    definition = parseAssemblyDefinition(definitionPayload.definition);
     const assets = catalog.map((manifest) => ({
       assetId: manifest.assetId,
       glbUrl: new URL(manifest.glb.uri, `${twinUrl}/`).href,
@@ -101,7 +207,9 @@ async function main(): Promise<void> {
     }
 
     scene.setDefinition(definition);
+    tree.render(definition);
     label.textContent = `${definition.assemblyId} v${definition.version}`;
+    refresh();
 
     const state = await fetchJson<TwinState>(`${twinUrl}/state`);
     scene.applyPose(state.joints);
@@ -127,6 +235,10 @@ async function main(): Promise<void> {
       state: () => state,
       nodeMatrix: (nodeId: string) => scene.nodeMatrix(nodeId),
       skipped: () => scene.skippedNodes,
+      rows: () => tree.order,
+      selected: () => selectedId,
+      hidden: () => scene.hiddenCount,
+      isolated: () => scene.isolated,
     };
   } catch (error) {
     label.textContent = `twin ${twinUrl}`;

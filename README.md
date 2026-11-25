@@ -2,7 +2,7 @@
 
 **Assemble, bind, and control your industrial assets in the browser. Powered by WebGPU.**
 
-> **Status: Phase 1 alpha.** The P0 loop is closed and Studio now authors it: STEP converts to a Draco GLB plus a validated asset manifest, Studio assembles those parts into a versioned `Assembly_Definition.json`, the example renders it with luma.gl, and joints follow either the `JointController` or a live WebSocket telemetry stream with reconnect and staleness detection. Assemblies are versioned in a registry, run by a twin service and watched in a read-only viewer; parts are picked by clicking and snapped onto manifest anchors (derived from bounds unless the export supplies real ones). CesiumJS integration and WebGPU production rendering are not implemented. Do not use it for production control.
+> **Status: Phase 1 alpha.** The P0 loop is closed and Studio now authors it: STEP converts to a Draco GLB plus a validated asset manifest, Studio assembles those parts into a versioned `Assembly_Definition.json`, the example renders it with luma.gl, and joints follow either the `JointController` or a live WebSocket telemetry stream with reconnect and staleness detection. Assemblies are versioned in a registry, run by a twin service and inspected in a read-only viewer (tree, click-to-select, isolate, focus); parts are picked by clicking and snapped onto manifest anchors (derived from bounds unless the export supplies real ones). CesiumJS integration and WebGPU production rendering are not implemented. Do not use it for production control.
 
 TwinKit is an Apache-2.0 open-source toolkit for building industrial digital twins. It turns CAD-derived assets into semantically assembled, data-driven 3D scenes, and connects macro GIS views with micro equipment views through one versioned definition file.
 
@@ -48,7 +48,7 @@ twinkit/
 │   ├── studio/        # visual assembly workspace (Vite + luma.gl)
 │   ├── registry/      # registry service (publish / activate / rollback)
 │   ├── twin/          # twin service: serves a version, ingests telemetry, pushes state
-│   └── viewer/        # read-only renderer for a twin (definition + SSE poses)
+│   └── viewer/        # read-only inspector for a twin: tree, isolate/focus, SSE poses
 ├── examples/
 │   ├── valve-assembly/   # reference definition
 │   └── joint-animation/  # luma.gl + GLTFLoader smoke test
@@ -111,7 +111,7 @@ Verified in headless Chromium against the production build: a real WebSocket fee
 | `apps/studio` | Asset library, 3D assembly viewport, constraint and binding inspector, publish | Working: pick, snap, undo, multi-document, validate, export, publish |
 | `apps/registry` | The registry process: store selection, schema migration, token, CORS | Working: `--store memory\|postgres`, `--migrate`, `--seed` |
 | `apps/twin` | Twin service: serve one version, ingest telemetry, expose state | Working: `/definition`, `/catalog.json`, `/telemetry`, `/state`, `/events`, atomic reload |
-| `apps/viewer` | Read-only client: definition, GLBs and SSE poses from one twin | Working: orbit, live pose, version label |
+| `apps/viewer` | Read-only inspector: definition, GLBs and SSE poses from one twin | Working: assembly tree, click-to-select, hide / isolate / focus, live pose |
 
 ## Studio
 

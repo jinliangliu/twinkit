@@ -217,12 +217,18 @@ export class StudioViewport {
 
     // World matrices are refreshed by the render loop; composes them from the
     // draft instead so a pick right after a scene rebuild is still correct.
+    // Per-part bounds, not the asset's: a manifest box covers the whole GLB, so
+    // picking with it selects whichever part happens to be nearest, regardless of
+    // what the pointer is over. `ModelNode.getBounds()` is the part itself.
     let best: { id: string; distance: number } | undefined;
     for (const node of this.nodes) {
-      const bounds = this.assets.get(node.assetId)?.manifest.bounds;
-      if (!bounds) continue;
+      const source = this.mounted.get(node.id)?.source;
+      if (!source) continue;
 
-      const box = worldBounds(this.worldMatrixOf(node).toArray(), bounds);
+      const local = subtreeBounds(source);
+      if (!local) continue;
+
+      const box = transformBox(this.worldMatrixOf(node), local);
       const distance = rayBox(nearPoint, direction, box.min, box.max);
       if (distance === undefined) continue;
       if (!best || distance < best.distance) best = { id: node.id, distance };
@@ -505,33 +511,45 @@ function normalize(vector: Vec3): Vec3 {
   return [vector[0] / length, vector[1] / length, vector[2] / length];
 }
 
-/** The eight corners of an asset-space AABB, transformed into world space. */
-function worldBounds(matrix: ArrayLike<number>, bounds: AssetBounds): { min: Vec3; max: Vec3 } {
-  let minX = Infinity;
-  let minY = Infinity;
-  let minZ = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  let maxZ = -Infinity;
+/** Union of every model bound under `node`, in `node`'s own space. */
+function subtreeBounds(node: ScenegraphNode): { min: Vec3; max: Vec3 } | undefined {
+  let min: Vec3 = [Infinity, Infinity, Infinity];
+  let max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  let found = false;
 
-  for (const x of [bounds.min[0], bounds.max[0]]) {
-    for (const y of [bounds.min[1], bounds.max[1]]) {
-      for (const z of [bounds.min[2], bounds.max[2]]) {
-        // Column-major 4x4, as produced by `composeLocalMatrix`.
-        const px = matrix[0]! * x + matrix[4]! * y + matrix[8]! * z + matrix[12]!;
-        const py = matrix[1]! * x + matrix[5]! * y + matrix[9]! * z + matrix[13]!;
-        const pz = matrix[2]! * x + matrix[6]! * y + matrix[10]! * z + matrix[14]!;
+  const visit = (current: ScenegraphNode, matrix: Matrix4): void => {
+    const world = matrix.clone().multiplyRight(current.matrix);
+    if (current instanceof ModelNode) {
+      const bounds = current.getBounds();
+      if (bounds) {
+        const box = transformBox(world, { min: bounds[0] as Vec3, max: bounds[1] as Vec3 });
+        min = [Math.min(min[0], box.min[0]), Math.min(min[1], box.min[1]), Math.min(min[2], box.min[2])];
+        max = [Math.max(max[0], box.max[0]), Math.max(max[1], box.max[1]), Math.max(max[2], box.max[2])];
+        found = true;
+      }
+    }
+    if (current instanceof GroupNode) for (const child of current.children) visit(child, world);
+  };
 
-        if (px < minX) minX = px;
-        if (py < minY) minY = py;
-        if (pz < minZ) minZ = pz;
-        if (px > maxX) maxX = px;
-        if (py > maxY) maxY = py;
-        if (pz > maxZ) maxZ = pz;
+  visit(node, new Matrix4());
+  return found ? { min, max } : undefined;
+}
+
+/** The eight corners of an AABB, transformed. */
+function transformBox(matrix: Matrix4, box: { min: Vec3; max: Vec3 }): { min: Vec3; max: Vec3 } {
+  let min: Vec3 = [Infinity, Infinity, Infinity];
+  let max: Vec3 = [-Infinity, -Infinity, -Infinity];
+
+  for (const x of [box.min[0], box.max[0]]) {
+    for (const y of [box.min[1], box.max[1]]) {
+      for (const z of [box.min[2], box.max[2]]) {
+        const [px, py, pz] = matrix.transformAsPoint([x, y, z]) as [number, number, number];
+        min = [Math.min(min[0], px), Math.min(min[1], py), Math.min(min[2], pz)];
+        max = [Math.max(max[0], px), Math.max(max[1], py), Math.max(max[2], pz)];
       }
     }
   }
-  return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] };
+  return { min, max };
 }
 
 /** Slab test. Returns the entry distance, or `undefined` when the ray misses. */
