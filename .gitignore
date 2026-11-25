@@ -2,10 +2,10 @@ node_modules/
 dist/
 coverage/
 .turbo/
-.vitepress/cache/
-.vitepress/dist/
-.vitepress/.temp/
-.vitepress/*.timestamp-*.mjs
+**/.vitepress/cache/
+**/.vitepress/dist/
+**/.vitepress/.temp/
+**/.vitepress/*.timestamp-*.mjs
 *.tsbuildinfo
 *.log
 .env
