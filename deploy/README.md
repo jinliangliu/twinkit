@@ -95,6 +95,28 @@ registry's list endpoint does — the panel holds the token for both.
 Rotate it by editing the file and restarting both units (`twin` reads the same
 variable to fetch definitions).
 
+## Testing from a workstation without a GPU
+
+The server renders nothing, so the browser has to run somewhere else. The nginx
+block listens on `127.0.0.1:8088` as well as `:80`; that second listener is the
+only server on its port, so any `Host` header matches it, which is exactly what
+an SSH tunnel needs — the app keeps deriving same-origin API paths and they
+resolve through the same connection.
+
+```bash
+ssh -N -L 8088:127.0.0.1:8088 root@<host>
+# then open http://127.0.0.1:8088/twinkit/
+```
+
+No CORS, no config, no rebuilt bundle: the tunnel forwards page, JS, REST and
+SSE together. `127.0.0.1:8088` is not reachable from the network — port 8088 is
+bound to loopback on the server, so the tunnel is the only way in.
+
+This is also why the frontends derive their API URL from the page's own location
+rather than from a hostname check: on `127.0.0.1` a "is this localhost?" test
+would wrongly assume the Vite dev server and point at a port that does not
+exist. Only `import.meta.env.DEV` means dev; everything else is same-origin.
+
 ## Operating it
 
 ```bash

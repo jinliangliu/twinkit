@@ -9,6 +9,11 @@ set -euo pipefail
 
 cd /opt/twinkit
 
+# Paths are resolved from this script, not from a hardcoded flat layout: the
+# repository keeps units under systemd/ and the site under nginx/, and a copy
+# that guessed wrong would silently install an older file.
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
 say() { printf '\n== %s\n' "$1"; }
 
 # --- 1. secrets -------------------------------------------------------------
@@ -79,8 +84,8 @@ fi
 
 # --- 4. services ------------------------------------------------------------
 say "installing systemd units"
-install -m 644 /opt/twinkit/deploy/twinkit-registry.service /etc/systemd/system/
-install -m 644 /opt/twinkit/deploy/twinkit-twin.service /etc/systemd/system/
+install -m 644 "$HERE/systemd/twinkit-registry.service" /etc/systemd/system/
+install -m 644 "$HERE/systemd/twinkit-twin.service" /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable twinkit-registry.service >/dev/null 2>&1 || true
 systemctl enable twinkit-twin.service >/dev/null 2>&1 || true
@@ -102,7 +107,7 @@ sleep 2
 
 # --- 5. gateway -------------------------------------------------------------
 say "installing nginx site"
-install -m 644 /opt/twinkit/deploy/twinkit.conf /etc/nginx/sites-available/twinkit
+install -m 644 "$HERE/nginx/twinkit.conf" /etc/nginx/sites-available/twinkit
 ln -sfn /etc/nginx/sites-available/twinkit /etc/nginx/sites-enabled/twinkit
 nginx -t
 systemctl reload nginx

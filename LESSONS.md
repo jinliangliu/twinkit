@@ -154,6 +154,20 @@ GPU readback 能到三角形精度，但要额外 framebuffer 和一次管线停
 - **不可变的语义会让测试不自幂。** 版本不可重复发布、帧计数器单调递增，所以
   "再跑一遍"必然失败：要么每轮生成新版本号，要么等"值变了"而不是等"等于 1"。
   测试脚本本身也要当成有状态系统来设计。
+- **`localhost` 不等于"开发环境"。** 我按 `hostname === '127.0.0.1'` 判断该连本机
+  8790/8791，结果 SSH 隧道（服务器没显卡，浏览器必须在本机）正好也是 127.0.0.1，
+  前端于是去连一个不存在的端口。正确的判据是 `import.meta.env.DEV`（只有 `vite dev`
+  为真），其余一律**用相对 URL 从页面自身位置推导**：`new URL('./', location.href)`。
+- **相对路径的层级要数清楚。** Studio 在 `/twinkit/`，API 是它的子路径 `api/registry`；
+  查看端在 `/twinkit/viewer/`，API 在**上一级**的 `../api/twin`。同一个"同源兄弟"写法，
+  少一层就 404，而且只在真浏览器里看得出来。
+- **Python 的 `write_text` 在 Windows 会写成 CRLF。** 改完 `install.sh` 上传后报
+  `set: pipefail: invalid option name`，看起来像脚本写坏了，其实是行尾。写要交给
+  Linux 执行的文件时显式 `newline='\n'`，或改完 `read_bytes().replace(b'\r\n', b'\n')`。
+- **安装脚本必须按自身目录定位配置文件。** 我上传了仓库结构（`deploy/nginx/`、
+  `deploy/systemd/`），但 `install.sh` 里写的是扁平路径 `/opt/twinkit/deploy/twinkit.conf`，
+  于是它安静地装上了上一轮留下的旧文件——配置改了却"没生效"。用
+  `HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)`，并删掉旧副本。
 
 ---
 

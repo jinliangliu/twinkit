@@ -16,17 +16,16 @@ import './styles.css';
 const params = new URLSearchParams(window.location.search);
 
 /**
- * Which twin to show. `?twin=` wins, then a build-time URL, then a sibling path
- * on the same origin — a viewer and the twin it watches are usually deployed
- * together, and guessing `localhost:8791` in production is just a broken page.
+ * Which twin to show. `?twin=` wins, then a build-time URL, then the twin that
+ * sits beside the viewer's parent — the viewer is deployed one level under the
+ * app root (`/twinkit/viewer/`) and the twin at `/twinkit/api/twin`, so the
+ * sibling is `../api/twin`. The local port is only for the Vite dev server.
  */
 function defaultTwinUrl(): string {
   const configured = import.meta.env.VITE_TWIN_URL;
   if (typeof configured === 'string' && configured.length > 0) return configured;
-
-  const { protocol, hostname, host } = window.location;
-  if (hostname === 'localhost' || hostname === '127.0.0.1') return 'http://127.0.0.1:8791';
-  return new URL('api/twin', `${protocol}//${host}/twinkit/`).href;
+  if (import.meta.env.DEV) return 'http://127.0.0.1:8791';
+  return new URL('../api/twin', new URL('./', window.location.href)).href;
 }
 
 const twinUrl = (params.get('twin') ?? defaultTwinUrl()).replace(/\/+$/, '');

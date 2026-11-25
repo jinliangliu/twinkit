@@ -52,18 +52,17 @@ interface RegistryVersion {
 /**
  * Where a registry lives when the operator has not picked one.
  *
- * A hosted Studio and its registry share an origin, so the default is a sibling
- * path rather than a hardcoded host name; `VITE_REGISTRY_URL` overrides it for
- * deployments that split the two. Leaving it empty is still a valid state —
- * Export JSON needs no server.
+ * A hosted Studio and its registry share an origin, so the default is the
+ * sibling path of whatever page is being served — that also holds behind a path
+ * prefix and behind an SSH tunnel, where the host is 127.0.0.1 but the registry
+ * is on the far end of the tunnel. Only the Vite dev server gets the local
+ * port, because there is no registry next to it.
  */
 function defaultRegistryUrl(): string {
   const configured = import.meta.env.VITE_REGISTRY_URL;
   if (typeof configured === 'string' && configured.length > 0) return configured;
-
-  const { protocol, hostname, host } = window.location;
-  if (hostname === 'localhost' || hostname === '127.0.0.1') return 'http://127.0.0.1:8790';
-  return new URL('api/registry', `${protocol}//${host}/twinkit/`).href;
+  if (import.meta.env.DEV) return 'http://127.0.0.1:8790';
+  return new URL('api/registry', new URL('./', window.location.href)).href;
 }
 
 function readRegistryConfig(): RegistryConfig {
