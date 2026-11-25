@@ -1,4 +1,11 @@
-import type { AssemblyDefinition, AssetBounds, AssetManifest, AssetManifestNode, Vec3 } from '@twinkit/protocol';
+import type {
+  AssemblyDefinition,
+  AssetBounds,
+  AssetManifest,
+  AssetManifestAnchor,
+  AssetManifestNode,
+  Vec3,
+} from '@twinkit/protocol';
 
 /** A definition node resolved against the asset library. */
 export interface AssetBinding {
@@ -37,6 +44,20 @@ export function findAssetNode(manifest: AssetManifest, key: string): AssetManife
   const byId = manifest.nodes.find((node) => node.id === key);
   if (byId) return byId;
   return manifest.nodes.find((node) => node.name === key);
+}
+
+/** An anchor by id, scoped to the node it belongs to. */
+export function findAnchor(
+  manifest: AssetManifest,
+  nodeId: string,
+  anchorId: string,
+): AssetManifestAnchor | undefined {
+  return manifest.anchors?.find((anchor) => anchor.nodeId === nodeId && anchor.id === anchorId);
+}
+
+/** Every anchor of one node, in declaration order. */
+export function anchorsOfNode(manifest: AssetManifest, nodeId: string): AssetManifestAnchor[] {
+  return (manifest.anchors ?? []).filter((anchor) => anchor.nodeId === nodeId);
 }
 
 function unionBounds(current: AssetBounds | undefined, next: AssetBounds | undefined): AssetBounds | undefined {

@@ -19,7 +19,8 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { computeGlbBounds, readGlbJson, roundBounds } from './lib/glb.js';
+import { deriveAnchorsForNodes, mergeAnchors, normalizeAnchors } from './lib/anchors.js';
+import { computeGlbBounds, computeNodeBounds, readGlbJson, roundBounds } from './lib/glb.js';
 
 const execFileAsync = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -34,6 +35,7 @@ Options:
       --display-name <s>   Human readable asset name shown in Studio
       --preset <name>      step2glb preset: web (default) or high
       --mapping <path>     Optional step2glb occurrence mapping JSON
+      --anchors <path>     Optional anchor JSON; overrides derived anchors by id
       --baseline <path>    Optional uncompressed GLB used to report size reduction
   -h, --help               Show this help
 `;
@@ -74,6 +76,7 @@ export function toAssetManifest({
   preset = 'web',
   baselineBytes,
   bounds,
+  anchors,
 }) {
   if (!manifest || !Array.isArray(manifest.occurrences)) {
     throw new TypeError('Invalid step2glb manifest: occurrences must be an array.');
@@ -108,6 +111,7 @@ export function toAssetManifest({
       ...(manifest.source_sha256 ? { sha256: manifest.source_sha256 } : {}),
     },
     ...(bounds ? { bounds } : {}),
+    ...(anchors && anchors.length > 0 ? { anchors } : {}),
     nodes: manifest.occurrences.map((occurrence) => ({
       id: occurrence.id,
       ...(occurrence.source_name ? { name: occurrence.source_name } : {}),
@@ -151,6 +155,7 @@ export async function convert({
   preset = 'web',
   mapping,
   baselinePath,
+  anchorsPath,
   assetId,
   assetVersion = '1.0.0',
   displayName,
@@ -174,6 +179,12 @@ export async function convert({
   const glbBuffer = await readFile(glbPath);
   const baselineBytes = baselinePath ? (await stat(baselinePath)).size : undefined;
 
+  const glbJson = readGlbJson(glbBuffer);
+  const bounds = roundBounds(computeGlbBounds(glbJson));
+  const authored = anchorsPath
+    ? normalizeAnchors(JSON.parse(await readFile(anchorsPath, 'utf8')), path.basename(anchorsPath))
+    : [];
+
   const document = toAssetManifest({
     manifest,
     assetId: assetId ?? defaultAssetId(sourceName),
@@ -186,8 +197,13 @@ export async function convert({
     glbSha256: sha256(glbBuffer),
     preset,
     baselineBytes,
-    bounds: roundBounds(computeGlbBounds(readGlbJson(glbBuffer))),
+    bounds,
   });
+
+  // Anchors are derived from each part's own bounds, in the same root frame the
+  // draft uses; authored ones replace a derived anchor with the same id.
+  const anchors = mergeAnchors(deriveAnchorsForNodes(computeNodeBounds(glbJson), document.nodes), authored);
+  if (anchors.length > 0) document.anchors = anchors;
 
   await writeFile(
     path.join(outDir, 'asset.manifest.json'),
@@ -212,6 +228,7 @@ function main() {
       preset: { type: 'string', default: 'web' },
       mapping: { type: 'string' },
       baseline: { type: 'string' },
+      anchors: { type: 'string' },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
@@ -232,6 +249,7 @@ function main() {
     preset: values.preset,
     mapping: values.mapping,
     baselinePath: values.baseline,
+    anchorsPath: values.anchors,
     assetId: values['asset-id'],
     assetVersion: values['asset-version'],
     displayName: values['display-name'],

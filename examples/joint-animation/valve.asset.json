@@ -131,5 +131,483 @@
   "compression": {
     "preset": "none",
     "glbBytes": 5968
-  }
+  },
+  "anchors": [
+    {
+      "id": "occ_valve_body_01/face_x_min",
+      "name": "Left (-X)",
+      "kind": "mount",
+      "position": [
+        -0.5,
+        0,
+        0
+      ],
+      "axis": [
+        -1,
+        0,
+        0
+      ],
+      "derived": true,
+      "nodeId": "occ_valve_body_01"
+    },
+    {
+      "id": "occ_valve_body_01/face_x_max",
+      "name": "Right (+X)",
+      "kind": "mount",
+      "position": [
+        0.5,
+        0,
+        0
+      ],
+      "axis": [
+        1,
+        0,
+        0
+      ],
+      "derived": true,
+      "nodeId": "occ_valve_body_01"
+    },
+    {
+      "id": "occ_valve_body_01/face_y_min",
+      "name": "Bottom (-Y)",
+      "kind": "mount",
+      "position": [
+        0,
+        -0.1,
+        0
+      ],
+      "axis": [
+        0,
+        -1,
+        0
+      ],
+      "derived": true,
+      "nodeId": "occ_valve_body_01"
+    },
+    {
+      "id": "occ_valve_body_01/face_y_max",
+      "name": "Top (+Y)",
+      "kind": "mount",
+      "position": [
+        0,
+        0.1,
+        0
+      ],
+      "axis": [
+        0,
+        1,
+        0
+      ],
+      "derived": true,
+      "nodeId": "occ_valve_body_01"
+    },
+    {
+      "id": "occ_valve_body_01/face_z_min",
+      "name": "Back (-Z)",
+      "kind": "mount",
+      "position": [
+        0,
+        0,
+        -0.5
+      ],
+      "axis": [
+        0,
+        0,
+        -1
+      ],
+      "derived": true,
+      "nodeId": "occ_valve_body_01"
+    },
+    {
+      "id": "occ_valve_body_01/face_z_max",
+      "name": "Front (+Z)",
+      "kind": "mount",
+      "position": [
+        0,
+        0,
+        0.5
+      ],
+      "axis": [
+        0,
+        0,
+        1
+      ],
+      "derived": true,
+      "nodeId": "occ_valve_body_01"
+    },
+    {
+      "id": "occ_valve_body_01/center",
+      "name": "Centre",
+      "kind": "center",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "axis": [
+        0,
+        1,
+        0
+      ],
+      "derived": true,
+      "nodeId": "occ_valve_body_01"
+    },
+    {
+      "id": "occ_valve_stem_01/face_x_min",
+      "name": "Left (-X)",
+      "kind": "mount",
+      "position": [
+        -0.06,
+        0,
+        0
+      ],
+      "axis": [
+        -1,
+        0,
+        0
+      ],
+      "derived": true,
+      "nodeId": "occ_valve_stem_01"
+    },
+    {
+      "id": "occ_valve_stem_01/face_x_max",
+      "name": "Right (+X)",
+      "kind": "mount",
+      "position": [
+        0.06,
+        0,
+        0
+      ],
+      "axis": [
+        1,
+        0,
+        0
+      ],
+      "derived": true,
+      "nodeId": "occ_valve_stem_01"
+    },
+    {
+      "id": "occ_valve_stem_01/face_y_min",
+      "name": "Bottom (-Y)",
+      "kind": "mount",
+      "position": [
+        0,
+        -0.4,
+        0
+      ],
+      "axis": [
+        0,
+        -1,
+        0
+      ],
+      "derived": true,
+      "nodeId": "occ_valve_stem_01"
+    },
+    {
+      "id": "occ_valve_stem_01/face_y_max",
+      "name": "Top (+Y)",
+      "kind": "mount",
+      "position": [
+        0,
+        0.4,
+        0
+      ],
+      "axis": [
+        0,
+        1,
+        0
+      ],
+      "derived": true,
+      "nodeId": "occ_valve_stem_01"
+    },
+    {
+      "id": "occ_valve_stem_01/face_z_min",
+      "name": "Back (-Z)",
+      "kind": "mount",
+      "position": [
+        0,
+        0,
+        -0.06
+      ],
+      "axis": [
+        0,
+        0,
+        -1
+      ],
+      "derived": true,
+      "nodeId": "occ_valve_stem_01"
+    },
+    {
+      "id": "occ_valve_stem_01/face_z_max",
+      "name": "Front (+Z)",
+      "kind": "mount",
+      "position": [
+        0,
+        0,
+        0.06
+      ],
+      "axis": [
+        0,
+        0,
+        1
+      ],
+      "derived": true,
+      "nodeId": "occ_valve_stem_01"
+    },
+    {
+      "id": "occ_valve_stem_01/center",
+      "name": "Centre",
+      "kind": "center",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "axis": [
+        0,
+        1,
+        0
+      ],
+      "derived": true,
+      "nodeId": "occ_valve_stem_01"
+    },
+    {
+      "id": "occ_valve_handwheel_01/face_x_min",
+      "name": "Left (-X)",
+      "kind": "mount",
+      "position": [
+        -0.35,
+        0,
+        0
+      ],
+      "axis": [
+        -1,
+        0,
+        0
+      ],
+      "derived": true,
+      "nodeId": "occ_valve_handwheel_01"
+    },
+    {
+      "id": "occ_valve_handwheel_01/face_x_max",
+      "name": "Right (+X)",
+      "kind": "mount",
+      "position": [
+        0.35,
+        0,
+        0
+      ],
+      "axis": [
+        1,
+        0,
+        0
+      ],
+      "derived": true,
+      "nodeId": "occ_valve_handwheel_01"
+    },
+    {
+      "id": "occ_valve_handwheel_01/face_y_min",
+      "name": "Bottom (-Y)",
+      "kind": "mount",
+      "position": [
+        0,
+        -0.04,
+        0
+      ],
+      "axis": [
+        0,
+        -1,
+        0
+      ],
+      "derived": true,
+      "nodeId": "occ_valve_handwheel_01"
+    },
+    {
+      "id": "occ_valve_handwheel_01/face_y_max",
+      "name": "Top (+Y)",
+      "kind": "mount",
+      "position": [
+        0,
+        0.04,
+        0
+      ],
+      "axis": [
+        0,
+        1,
+        0
+      ],
+      "derived": true,
+      "nodeId": "occ_valve_handwheel_01"
+    },
+    {
+      "id": "occ_valve_handwheel_01/face_z_min",
+      "name": "Back (-Z)",
+      "kind": "mount",
+      "position": [
+        0,
+        0,
+        -0.35
+      ],
+      "axis": [
+        0,
+        0,
+        -1
+      ],
+      "derived": true,
+      "nodeId": "occ_valve_handwheel_01"
+    },
+    {
+      "id": "occ_valve_handwheel_01/face_z_max",
+      "name": "Front (+Z)",
+      "kind": "mount",
+      "position": [
+        0,
+        0,
+        0.35
+      ],
+      "axis": [
+        0,
+        0,
+        1
+      ],
+      "derived": true,
+      "nodeId": "occ_valve_handwheel_01"
+    },
+    {
+      "id": "occ_valve_handwheel_01/center",
+      "name": "Centre",
+      "kind": "center",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "axis": [
+        0,
+        1,
+        0
+      ],
+      "derived": true,
+      "nodeId": "occ_valve_handwheel_01"
+    },
+    {
+      "id": "occ_pressure_sensor_01/face_x_min",
+      "name": "Left (-X)",
+      "kind": "mount",
+      "position": [
+        -0.12,
+        0,
+        0
+      ],
+      "axis": [
+        -1,
+        0,
+        0
+      ],
+      "derived": true,
+      "nodeId": "occ_pressure_sensor_01"
+    },
+    {
+      "id": "occ_pressure_sensor_01/face_x_max",
+      "name": "Right (+X)",
+      "kind": "mount",
+      "position": [
+        0.12,
+        0,
+        0
+      ],
+      "axis": [
+        1,
+        0,
+        0
+      ],
+      "derived": true,
+      "nodeId": "occ_pressure_sensor_01"
+    },
+    {
+      "id": "occ_pressure_sensor_01/face_y_min",
+      "name": "Bottom (-Y)",
+      "kind": "mount",
+      "position": [
+        0,
+        -0.12,
+        0
+      ],
+      "axis": [
+        0,
+        -1,
+        0
+      ],
+      "derived": true,
+      "nodeId": "occ_pressure_sensor_01"
+    },
+    {
+      "id": "occ_pressure_sensor_01/face_y_max",
+      "name": "Top (+Y)",
+      "kind": "mount",
+      "position": [
+        0,
+        0.12,
+        0
+      ],
+      "axis": [
+        0,
+        1,
+        0
+      ],
+      "derived": true,
+      "nodeId": "occ_pressure_sensor_01"
+    },
+    {
+      "id": "occ_pressure_sensor_01/face_z_min",
+      "name": "Back (-Z)",
+      "kind": "mount",
+      "position": [
+        0,
+        0,
+        -0.12
+      ],
+      "axis": [
+        0,
+        0,
+        -1
+      ],
+      "derived": true,
+      "nodeId": "occ_pressure_sensor_01"
+    },
+    {
+      "id": "occ_pressure_sensor_01/face_z_max",
+      "name": "Front (+Z)",
+      "kind": "mount",
+      "position": [
+        0,
+        0,
+        0.12
+      ],
+      "axis": [
+        0,
+        0,
+        1
+      ],
+      "derived": true,
+      "nodeId": "occ_pressure_sensor_01"
+    },
+    {
+      "id": "occ_pressure_sensor_01/center",
+      "name": "Centre",
+      "kind": "center",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "axis": [
+        0,
+        1,
+        0
+      ],
+      "derived": true,
+      "nodeId": "occ_pressure_sensor_01"
+    }
+  ]
 }

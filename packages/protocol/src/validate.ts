@@ -334,6 +334,8 @@ export function validateAssetManifest(value: unknown): ValidationReport {
     }
   }
 
+  validateAnchors(value['anchors'], out);
+
   const nodes = value['nodes'];
   if (!Array.isArray(nodes) || nodes.length === 0) {
     out.add('nodes', 'empty-nodes', 'nodes must contain at least the root node.');
@@ -403,7 +405,76 @@ export function validateAssetManifest(value: unknown): ValidationReport {
     out.add('rootId', 'unknown-root', `rootId "${rootId}" does not match any node id.`);
   }
 
+  // An anchor attached to a node that does not exist is unreachable, which is
+  // worse than a missing anchor: it looks like the part has a mount point.
+  const anchors = value['anchors'];
+  if (Array.isArray(anchors)) {
+    for (const [index, anchor] of anchors.entries()) {
+      if (!isObject(anchor)) continue;
+      const nodeId = anchor['nodeId'];
+      if (isNonEmptyString(nodeId) && !ids.has(nodeId)) {
+        out.add(
+          `anchors[${index}].nodeId`,
+          'unknown-node',
+          `nodeId "${nodeId}" does not match any node id.`,
+        );
+      }
+    }
+  }
+
   return out.report();
+}
+
+/**
+ * Anchors are optional; when present they are what snapping places a part
+ * against. A zero axis is rejected because it means the exporter wrote a
+ * placeholder, and a duplicate id would make `snap to face_+y` ambiguous.
+ */
+function validateAnchors(value: unknown, out: IssueCollector): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) {
+    out.add('anchors', 'expected-array', 'anchors must be an array when present.');
+    return;
+  }
+
+  const ids = new Set<string>();
+  for (const [index, anchor] of value.entries()) {
+    const path = `anchors[${index}]`;
+    if (!isObject(anchor)) {
+      out.add(path, 'expected-object', 'Each anchor must be a JSON object.');
+      continue;
+    }
+    if (!isNonEmptyString(anchor['id'])) {
+      out.add(`${path}.id`, 'missing-string', 'id must be a stable non-empty string.');
+    } else if (ids.has(anchor['id'])) {
+      out.add(`${path}.id`, 'duplicate-anchor-id', `Anchor id "${anchor['id']}" is declared more than once.`);
+    } else {
+      ids.add(anchor['id']);
+    }
+    if (!isNonEmptyString(anchor['nodeId'])) {
+      out.add(`${path}.nodeId`, 'missing-string', 'nodeId must name the manifest node the anchor belongs to.');
+    }
+    if (anchor['kind'] !== 'mount' && anchor['kind'] !== 'center') {
+      out.add(`${path}.kind`, 'invalid-kind', 'kind must be "mount" or "center".');
+    }
+    if (!isVec3(anchor['position'])) {
+      out.add(`${path}.position`, 'invalid-vec3', 'position must be three finite numbers.');
+    }
+    if (!isVec3(anchor['axis'])) {
+      out.add(`${path}.axis`, 'invalid-vec3', 'axis must be three finite numbers.');
+    } else {
+      const [x, y, z] = anchor['axis'] as number[];
+      if (Math.hypot(x ?? 0, y ?? 0, z ?? 0) < 1e-6) {
+        out.add(`${path}.axis`, 'zero-axis', 'axis must not be the zero vector.');
+      }
+    }
+    if (anchor['derived'] !== undefined && typeof anchor['derived'] !== 'boolean') {
+      out.add(`${path}.derived`, 'invalid-boolean', 'derived must be a boolean when present.');
+    }
+    if (anchor['name'] !== undefined && typeof anchor['name'] !== 'string') {
+      out.add(`${path}.name`, 'invalid-string', 'name must be a string when present.');
+    }
+  }
 }
 
 /** One-line-per-issue summary used by thrown errors and CLI output. */

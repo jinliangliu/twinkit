@@ -56,6 +56,10 @@
         "max": { "$ref": "#/$defs/vec3" }
       }
     },
+    "anchors": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/anchor" }
+    },
     "nodes": {
       "type": "array",
       "minItems": 1,
@@ -79,6 +83,20 @@
       "items": { "type": "number" },
       "minItems": 3,
       "maxItems": 3
+    },
+    "anchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "nodeId", "kind", "position", "axis"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "nodeId": { "type": "string", "minLength": 1 },
+        "name": { "type": "string" },
+        "kind": { "enum": ["mount", "center"] },
+        "position": { "$ref": "#/$defs/vec3" },
+        "axis": { "$ref": "#/$defs/vec3" },
+        "derived": { "type": "boolean" }
+      }
     },
     "assetNode": {
       "type": "object",

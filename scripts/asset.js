@@ -37,6 +37,7 @@ Options:
       --out <dir>          Output folder (default: assets/<file>)
       --preset <name>      step2glb preset: web (default) or high
       --mapping <path>     step2glb occurrence mapping JSON (rename parts)
+      --anchors <path>     Anchor JSON; overrides the derived face anchors by id
       --no-build           Convert only; leave the library untouched
   -h, --help               Show this help
 `;
@@ -127,6 +128,7 @@ async function addAsset(values, positionals) {
     outDir,
     preset: values.preset,
     mapping: values.mapping ? path.resolve(values.mapping) : undefined,
+    anchorsPath: values.anchors ? path.resolve(values.anchors) : undefined,
     assetId,
     assetVersion: version,
     displayName: values['display-name'] ?? existing?.displayName,
@@ -176,6 +178,7 @@ function main() {
       out: { type: 'string' },
       preset: { type: 'string', default: 'web' },
       mapping: { type: 'string' },
+      anchors: { type: 'string' },
       'no-build': { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },

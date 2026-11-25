@@ -86,6 +86,29 @@ A twin is headless. It renders nothing and never writes to equipment: telemetry 
 come out. A viewer is a separate client that fetches `/definition` and the GLBs from wherever the
 deployment serves them.
 
+## Watching it
+
+```bash
+pnpm viewer        # http://127.0.0.1:5182, ?twin= to point elsewhere
+```
+
+The twin can serve the whole set itself when it is started with `--library`:
+
+| Route | Purpose |
+| --- | --- |
+| `GET /catalog.json` | the asset manifests, with each `glb.uri` rewritten to `/assets/<file>` |
+| `GET /assets/<file>` | the GLB bytes, resolved against the library folder |
+
+That gives a viewer one origin to talk to. `apps/viewer` uses it: it fetches the definition, the
+catalog and the GLBs, then subscribes to `/events` and applies the `localMatrix` the twin sends for
+each node. It does no joint maths of its own, so the picture is exactly what the twin decided.
+
+```text
+viewer ──GET /definition, /catalog.json, /assets/*──► twin ──GET /assemblies/:id──► registry
+   ▲                                                     │
+   └────────────── SSE /events (pose per frame) ─────────┘
+```
+
 Rollout therefore looks like this: publish, activate, then `POST /reload` on each twin — or restart
 them. Nothing else changes, because the document is the only thing that versioned.
 

@@ -85,6 +85,31 @@ export interface AssetManifestNode {
   transform: number[];
 }
 
+/**
+ * A point on a part that another part can be placed against.
+ *
+ * `nodeId` names the manifest node the anchor belongs to: a manifest can hold
+ * several parts, and the handwheel's top face is not the valve body's.
+ *
+ * `derived: true` marks an anchor computed from geometry (the part's bounding
+ * box) rather than authored in CAD. The distinction is not cosmetic: a derived
+ * face is a good guess for a box-shaped part and a bad one for a casting, and
+ * Studio shows it so nobody mistakes a guess for a mating face.
+ */
+export interface AssetManifestAnchor {
+  /** Unique within the asset, e.g. `valve_handwheel_01/face_y_max`. */
+  id: string;
+  /** Manifest node this anchor belongs to. */
+  nodeId: string;
+  name?: string;
+  kind: 'mount' | 'center';
+  /** Position in the part's own frame, metres. */
+  position: Vec3;
+  /** Outward direction in the part's own frame; unused by position-only snapping. */
+  axis: Vec3;
+  derived?: boolean;
+}
+
 export interface AssetBounds {
   min: Vec3;
   max: Vec3;
@@ -101,6 +126,7 @@ export interface AssetManifest {
   glb: { uri: string; bytes: number; sha256?: string };
   source: { type: 'step' | 'gltf'; name: string; sha256?: string };
   bounds?: AssetBounds;
+  anchors?: AssetManifestAnchor[];
   nodes: AssetManifestNode[];
   compression?: {
     preset: string;

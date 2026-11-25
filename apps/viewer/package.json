@@ -1,0 +1,28 @@
+{
+  "name": "@twinkit/viewer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Read-only viewer for a TwinKit twin service",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@twinkit/core": "workspace:*",
+    "@twinkit/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@loaders.gl/core": "^4.5.5",
+    "@loaders.gl/gltf": "^4.5.5",
+    "@luma.gl/core": "^9.4.2",
+    "@luma.gl/engine": "^9.4.2",
+    "@luma.gl/gltf": "^9.4.2",
+    "@luma.gl/webgl": "^9.4.2",
+    "@math.gl/core": "^4.1.1",
+    "typescript": "^5.7.3",
+    "vite": "^5.4.11"
+  }
+}

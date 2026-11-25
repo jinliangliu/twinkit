@@ -13,7 +13,9 @@
  *   from the authored transforms, so replaying a frame cannot accumulate.
  */
 import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import path from 'node:path';
 
 import { isTelemetryPayload, type AssemblyDefinition, type TelemetryPayload } from '@twinkit/protocol';
 import { TwinRuntime } from '@twinkit/runtime';
@@ -32,6 +34,13 @@ export interface TwinOptions {
   allowOrigin?: string;
   /** Heartbeat for open SSE streams. Defaults to 15s. */
   heartbeatMs?: number;
+  /**
+   * Folder the asset manifests' `glb.uri` values resolve against. When set, the
+   * twin also serves `/catalog.json` and `/assets/*`, so a viewer has one origin
+   * to talk to instead of stitching a definition from here and GLBs from
+   * somewhere else.
+   */
+  libraryDir?: string;
 }
 
 export interface TwinState {
@@ -77,6 +86,8 @@ export class TwinService {
   private frames = 0;
   private lastFrameAt: string | null = null;
   private readonly streams = new Set<ServerResponse>();
+  /** basename -> absolute path, resolved once so a request cannot walk out of the folder. */
+  private readonly assetFiles = new Map<string, string>();
   private readonly timer: NodeJS.Timeout;
   private readonly origin: string;
 
@@ -87,6 +98,7 @@ export class TwinService {
     this.runtime = new TwinRuntime(initial);
     this.label = initial.label ?? `${this.runtime.definition.assemblyId}@${this.runtime.definition.version}`;
     this.origin = options.allowOrigin ?? '*';
+    this.refreshAssetFiles();
     this.timer = setInterval(() => this.heartbeat(), options.heartbeatMs ?? 15_000);
     this.timer.unref();
   }
@@ -135,9 +147,41 @@ export class TwinService {
           nodes: this.runtime.definition.nodes.length,
           assets: this.runtime.assets.size,
           unresolvedAssets: this.runtime.assetResolution.unresolved.length,
+          servedAssets: this.assetFiles.size,
           frames: this.frames,
           lastFrameAt: this.lastFrameAt,
         });
+        return;
+      }
+
+      if (method === 'GET' && url.pathname === '/catalog.json') {
+        const catalog = [...this.runtime.assets.values()].map((manifest) => ({
+          ...manifest,
+          glb: { ...manifest.glb, uri: `/assets/${encodeURIComponent(path.basename(manifest.glb.uri))}` },
+        }));
+        res.setHeader('cache-control', 'no-cache');
+        sendJson(res, 200, catalog);
+        return;
+      }
+
+      if (method === 'GET' && url.pathname.startsWith('/assets/')) {
+        const name = decodeURIComponent(url.pathname.slice('/assets/'.length));
+        const file = this.assetFiles.get(name);
+        if (!file) {
+          sendJson(res, 404, { error: { code: 'not_found', message: `Unknown asset: ${name}` } });
+          return;
+        }
+        try {
+          const body = await readFile(file);
+          res.writeHead(200, {
+            'content-type': 'model/gltf-binary',
+            'content-length': String(body.length),
+            'cache-control': 'public, max-age=300',
+          });
+          res.end(body);
+        } catch {
+          sendJson(res, 404, { error: { code: 'not_found', message: `Asset file missing: ${name}` } });
+        }
         return;
       }
 
@@ -223,6 +267,15 @@ export class TwinService {
     this.label = next.label ?? `${runtime.definition.assemblyId}@${runtime.definition.version}`;
     this.frames = 0;
     this.lastFrameAt = null;
+    this.refreshAssetFiles();
+  }
+
+  private refreshAssetFiles(): void {
+    this.assetFiles.clear();
+    if (!this.options.libraryDir) return;
+    for (const manifest of this.runtime.assets.values()) {
+      this.assetFiles.set(path.basename(manifest.glb.uri), path.resolve(this.options.libraryDir, manifest.glb.uri));
+    }
   }
 
   private openStream(req: IncomingMessage, res: ServerResponse): void {

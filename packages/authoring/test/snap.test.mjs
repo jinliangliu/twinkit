@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  anchorWorldPosition,
+  createDraft,
+  setWorldPosition,
+  snapAnchor,
+  worldPose,
+} from '../dist/index.js';
+
+const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+
+const manifest = {
+  schemaVersion: 1,
+  assetId: 'lib_demo_v1',
+  version: '1.0.0',
+  units: 'm',
+  rootId: 'root',
+  triangleCount: 12,
+  glb: { uri: 'demo.glb', bytes: 1 },
+  source: { type: 'gltf', name: 'demo.glb' },
+  anchors: [
+    { id: 'center', nodeId: 'root', kind: 'center', position: [0, 0, 0], axis: [0, 1, 0] },
+    { id: 'face_+y', nodeId: 'root', name: 'Top', kind: 'mount', position: [0, 1, 0], axis: [0, 1, 0], derived: true },
+    { id: 'face_-y', nodeId: 'root', name: 'Bottom', kind: 'mount', position: [0, -1, 0], axis: [0, -1, 0], derived: true },
+    { id: 'face_+x', nodeId: 'root', name: 'Right', kind: 'mount', position: [1, 0, 0], axis: [1, 0, 0], derived: true },
+  ],
+  nodes: [{ id: 'root', kind: 'assembly', meshIndex: null, transform: identity }],
+};
+const manifests = [manifest];
+
+function draftWith(nodes) {
+  const draft = createDraft({ assemblyId: 'snap_demo' });
+  for (const node of nodes) {
+    draft.nodes.push({
+      assetId: 'lib_demo_v1',
+      rotation: [0, 0, 0, 1],
+      constraint: 'fixed',
+      axis: [0, 1, 0],
+      ...node,
+    });
+  }
+  return draft;
+}
+
+const near = (a, b, tolerance = 1e-6) => Math.abs(a - b) <= tolerance;
+const assertPoint = (actual, expected, message, tolerance = 1e-6) => {
+  assert.ok(
+    near(actual[0], expected[0], tolerance) &&
+      near(actual[1], expected[1], tolerance) &&
+      near(actual[2], expected[2], tolerance),
+    `${message}: expected ${expected.join(', ')}, got ${actual.join(', ')}`,
+  );
+};
+
+test('an anchor is placed through the whole parent chain', () => {
+  const draft = draftWith([
+    { id: 'stem', position: [0, 0.5, 0], rotation: [0, Math.SQRT1_2, 0, Math.SQRT1_2] },
+    { id: 'wheel', parentId: 'stem', position: [0, 0.4, 0] },
+  ]);
+
+  // The stem is rotated 90° about Y, so its child's local +X points at world -Z.
+  assertPoint(
+    anchorWorldPosition(draft, manifests, 'wheel', 'face_+x'),
+    [0, 0.9, -1],
+    'rotated parent',
+  );
+  assertPoint(anchorWorldPosition(draft, manifests, 'wheel', 'center'), [0, 0.9, 0], 'center');
+});
+
+test('snapping makes the two anchor points coincide without turning the part', () => {
+  const draft = draftWith([
+    { id: 'body', position: [0, 0, 0] },
+    { id: 'wheel', position: [1.2, 0.3, 0.4], rotation: [0, 0, Math.SQRT1_2, Math.SQRT1_2] },
+  ]);
+  const rotationBefore = [...draft.nodes[1].rotation];
+
+  const result = snapAnchor(
+    draft,
+    manifests,
+    { nodeId: 'wheel', anchorId: 'face_-y' },
+    { nodeId: 'body', anchorId: 'face_+y' },
+  );
+
+  const landed = anchorWorldPosition(draft, manifests, 'wheel', 'face_-y');
+  assertPoint(landed, result.to, 'snapped anchor');
+  assertPoint(landed, [0, 1, 0], 'body top');
+  assert.deepEqual(draft.nodes[1].rotation, rotationBefore, 'rotation is untouched');
+});
+
+test('snapping under a rotated parent writes a local offset, not a world one', () => {
+  const draft = draftWith([
+    { id: 'body', position: [0, 0, 0] },
+    { id: 'arm', position: [0, 1, 0], rotation: [0, Math.SQRT1_2, 0, Math.SQRT1_2] },
+    { id: 'wheel', parentId: 'arm', position: [0, 0.2, 0] },
+  ]);
+
+  snapAnchor(
+    draft,
+    manifests,
+    { nodeId: 'wheel', anchorId: 'center' },
+    { nodeId: 'body', anchorId: 'face_+y' },
+  );
+
+  // The body's top is at (0, 1, 0). The arm sits at (0, 1, 0) too, rotated 90°
+  // about Y, so a local offset of (0,0,0) already lands there.
+  assertPoint(worldPose(draft, 'wheel').position, [0, 1, 0], 'world position');
+  assertPoint(draft.nodes[2].position, [0, 0, 0], 'local position');
+});
+
+test('setWorldPosition is the inverse of worldPose for any parent rotation', () => {
+  const draft = draftWith([
+    { id: 'arm', position: [1, 2, 3], rotation: [0, 0, Math.SQRT1_2, Math.SQRT1_2] },
+    { id: 'part', parentId: 'arm', position: [0, 0, 0] },
+  ]);
+
+  setWorldPosition(draft, 'part', [4, -1, 0.5]);
+  // Local writes are rounded to 1e-6, so a round trip lands within a few
+  // micrometres — far below any CAD tolerance.
+  assertPoint(worldPose(draft, 'part').position, [4, -1, 0.5], 'round trip', 1e-5);
+});
+
+test('snapping refuses the cases that would silently do nothing', () => {
+  const draft = draftWith([
+    { id: 'body', position: [0, 0, 0] },
+    { id: 'wheel', position: [1, 0, 0] },
+  ]);
+
+  assert.throws(
+    () => snapAnchor(draft, manifests, { nodeId: 'wheel', anchorId: 'center' }, { nodeId: 'wheel', anchorId: 'face_+y' }),
+    /cannot snap to itself/,
+  );
+  assert.throws(
+    () => snapAnchor(draft, manifests, { nodeId: 'wheel', anchorId: 'nope' }, { nodeId: 'body', anchorId: 'center' }),
+    /no anchor "nope"/,
+  );
+  assert.throws(
+    () => snapAnchor(draft, [{ ...manifest, assetId: 'other' }], { nodeId: 'wheel', anchorId: 'center' }, { nodeId: 'body', anchorId: 'center' }),
+    /No asset manifest/,
+  );
+});
+
+test('a manifest without anchors is reported with what it does have', () => {
+  const draft = draftWith([{ id: 'wheel' }]);
+  const bare = [{ ...manifest, anchors: undefined }];
+  assert.throws(
+    () => anchorWorldPosition(draft, bare, 'wheel', 'center'),
+    /available: none/,
+  );
+});

@@ -27,6 +27,7 @@ pnpm convert -- -i valve.stp -o out --mapping mapping.json \
 
 - `--mapping` renames occurrences and assigns semantic roles before export. Update `Assembly_Definition.json` to reference the mapped names.
 - `--baseline` is an optional uncompressed GLB. The manifest then reports `compression.baselineBytes` and `compression.reductionPercent`. Do **not** claim a 70% reduction without a real baseline from the same source model.
+- `--anchors` supplies mating points. Without it, every part gets seven anchors derived from its own bounds (six faces plus the centre), marked `derived: true`. The file is an array of `{ id, nodeId, kind: "mount"|"center", position, axis, name? }` in the part's local frame; entries replace derived anchors with the same id.
 
 ### Structure-only assemblies
 

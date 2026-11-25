@@ -85,3 +85,34 @@ test('assembly definitions reject dangling parents and cycles', () => {
   badAssetNodeId.nodes[1].assetNodeId = '';
   assert.equal(isAssemblyDefinition(badAssetNodeId), false);
 });
+
+test('anchors are optional and validated when present', () => {
+  const withAnchors = clone(manifest);
+  withAnchors.anchors = [
+    { id: 'root/center', nodeId: 'root', kind: 'center', position: [0, 0.7, 0], axis: [0, 1, 0] },
+    { id: 'root/face_+y', nodeId: 'root', name: 'Top face', kind: 'mount', position: [0, 1.5, 0], axis: [0, 1, 0], derived: true },
+  ];
+  const parsed = parseAssetManifest(withAnchors);
+  assert.equal(parsed.anchors.length, 2);
+  assert.equal(parsed.anchors[1].derived, true);
+
+  const zeroAxis = clone(withAnchors);
+  zeroAxis.anchors[0].axis = [0, 0, 0];
+  assert.throws(() => parseAssetManifest(zeroAxis), /zero vector/);
+
+  const orphan = clone(withAnchors);
+  orphan.anchors[0].nodeId = 'ghost';
+  assert.throws(() => parseAssetManifest(orphan), /does not match any node id/);
+
+  const duplicate = clone(withAnchors);
+  duplicate.anchors[1].id = 'root/center';
+  assert.throws(() => parseAssetManifest(duplicate), /more than once/);
+
+  const badKind = clone(withAnchors);
+  badKind.anchors[0].kind = 'socket';
+  assert.throws(() => parseAssetManifest(badKind), /mount.*center/);
+
+  const badPosition = clone(withAnchors);
+  badPosition.anchors[0].position = [0, 'up', 0];
+  assert.throws(() => parseAssetManifest(badPosition), TypeError);
+});

@@ -136,7 +136,9 @@ async function main(): Promise<void> {
     process.stdout.write(`serving ${assemblyId} from ${registry}\n`);
   }
 
-  const twin = await TwinService.create({ load });
+  // The library folder is what makes the twin a one-stop origin for a viewer:/n  // it serves the manifests and the GLBs next to the definition.
+  const libraryDir = libraryPath ? path.dirname(path.resolve(libraryPath)) : undefined;
+  const twin = await TwinService.create({ load, ...(libraryDir ? { libraryDir } : {}) });
   const port = Number(values.port ?? process.env.PORT ?? 8791);
   const host = values.host ?? process.env.HOST ?? '127.0.0.1';
 

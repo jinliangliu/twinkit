@@ -44,6 +44,7 @@ document the runtime accepts — the same code path, not a second opinion.
 | `worldPose`, `authoredAxisAngle` | Readouts for an inspector. |
 | `preflight`, `bumpVersion`, `serializeDefinition` | Publish gate, versioning and stable JSON. |
 | `DraftHistory` | Snapshot undo/redo: `record(label, before)`, `undo(current)`, `redo(current)`, `canUndo` / `canRedo` / `undoLabel`. |
+| `snapAnchor`, `anchorsOf` | Move a part so two manifest anchors coincide; list the anchors a node offers. |
 | `Workspace` | A set of documents with one active, each with its own history and export baseline; `toJSON` / `fromJSON` for storage. |
 
 `DraftHistory` stores whole drafts rather than inverse commands. A draft is a few hundred nodes of

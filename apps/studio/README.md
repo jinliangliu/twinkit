@@ -30,7 +30,9 @@ authored offsets and their mesh indices; a part can be added individually or the
 - *Inspector* — parent, numeric position, authored rotation (axis + degrees, with a world position
   readout), joint type, joint axis, travel limits and telemetry signal. A revolute or prismatic joint
   also gets a **preview slider**: it poses the part in the viewport — rotating in degrees, sliding in
-  metres — and is never written into the published document.
+  metres — and is never written into the published document. Below it, **Snap** places the selected
+  part so one of its anchors meets an anchor on another part; the moved part keeps its rotation, and
+  anchors computed from geometry are marked `≈`.
 
 **Publish** — runs `validateAssemblyDefinition` and `resolveAssets` before offering a file, which are
 the same checks the runtime runs on load. Editor-only findings stay warnings: a joint with no signal,
@@ -92,9 +94,12 @@ visit — including an empty one, which is what deleting everything leaves behin
 
 ## Deliberately not here yet
 
-- **Socket snapping.** Clicking selects a part, but placing one at a socket needs sockets in the
-  asset manifest, and the STEP pipeline does not extract them yet. Bounding-box corners would look
-  precise and be wrong, so placement stays numeric until the pipeline can name a real mating face.
+- **CAD-authored sockets.** Snapping exists and uses manifest anchors, but those anchors are derived
+  from each part's bounds (six faces plus the centre) unless the export supplies its own with
+  `pnpm asset --anchors`. Studio marks derived ones with `≈`; extracting real mating faces from a STEP
+  file needs a CAD kernel the pipeline does not have.
+- **Axis alignment on snap.** Snapping moves a part so two anchor points coincide and keeps its
+  rotation. Lining axes up means choosing a direction and a flip, which is a UI of its own.
 - **History across reloads.** Undo works within a session; the draft is what persists. A command log
   that survives a reload is worth doing once multi-document editing exists, not before.
 - **Instancing one GLB node twice.** Two draft nodes pointing at the same asset part publish fine but
@@ -126,3 +131,8 @@ Picking was checked against the production build: clicking a part selects it and
 follows, hovering marks the canvas as clickable, an orbit drag leaves the selection alone, clicking a
 point the ray reports as empty clears it, and picking still works after the scene was rebuilt by a
 delete.
+
+Snapping was checked the same way: selecting the handwheel offers its seven anchors, choosing
+`Bottom (-Y)` and `valve_stem_01 · Top (+Y)` writes the same local position an independent calculation
+produces (`0, 0.44, 0`), which puts the handwheel's bottom face on the stem top, and `Ctrl+Z` puts it
+back.

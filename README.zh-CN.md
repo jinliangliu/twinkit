@@ -37,7 +37,8 @@ twinkit/
 ├── apps/
 │   ├── studio/        # 可视化组装操作间（Vite + luma.gl）
 │   ├── registry/      # 版本库服务（发布 / 激活 / 回滚）
-│   └── twin/          # 运行态服务：提供版本、接收遥测、推送状态
+│   ├── twin/          # 运行态服务：提供版本、接收遥测、推送状态
+│   └── viewer/        # 只读查看端：加载定义并跟随 SSE 位姿
 ├── scripts/           # STEP 转换管线、模拟遥测网关
 ├── examples/          # 参考装配示例
 ├── docs/              # VitePress 文档站
@@ -94,7 +95,7 @@ pnpm studio        # http://127.0.0.1:5180
 - **树操作保持世界位姿。** 换父与删除都按设计态旋转重写局部变换（`局部 = 父⁻¹ ∘ 世界`），旋转父节点下的子节点仍落在原处。
 - **发布是一道闸门。** 预检跑 `validateAssemblyDefinition` 与 `resolveAssets`：失败会拦住，仅编辑器能发现的问题（关节没绑信号、同一零件被引用两次）只警告。预览角度永不进入文档；导出的文档也能再导入回来继续编辑。
 
-每一次编辑都可撤销（`Ctrl+Z` / `Ctrl+Shift+Z`），一个标签页里也能同时装多个装配：每个文档有自己的撤销栈与未保存标记，撤销永远作用在眼前这一份上。历史是 `@twinkit/authoring` 里的快照栈而不是命令日志，因此不可能和模型对不上；它不跨会话保存，跨会话保存的是文档本身。
+每一次编辑都可撤销（`Ctrl+Z` / `Ctrl+Shift+Z`），一个标签页里也能同时装多个装配：每个文档有自己的撤销栈与未保存标记，撤销永远作用在眼前这一份上。视口里可以直接点选零件，并按锚点吸附：管线从每个零件自身的包围盒派生七个锚点并标 `≈`，真正知道配合面的导出可以用 `--anchors` 覆盖。历史是 `@twinkit/authoring` 里的快照栈而不是命令日志，因此不可能和模型对不上；它不跨会话保存，跨会话保存的是文档本身。
 
 资产库是数据：`pnpm asset part.stp` 把 STEP 转成 `assets/<name>/` 下的产物，`scripts/build-studio-library.js` 再把每个已转换的清单装进 `apps/studio/public/library/` 并生成 `catalog.json`——新增零件是一条命令，不是改代码。Studio 只读这些文件并下载一份 JSON，没有 socket，也没有控制通道。详见 [apps/studio](./apps/studio/README.md) 与 [指南](./docs/guide/studio.md)。
 
@@ -107,6 +108,7 @@ pnpm build
 pnpm registry -- --port 8790 --store memory        # 或：DATABASE_URL=… pnpm registry -- --migrate
 pnpm twin -- --port 8791 --registry http://127.0.0.1:8790 \
   --library apps/studio/public/library/catalog.json
+pnpm viewer        # http://127.0.0.1:5182
 ```
 
 Studio 的 **Registry** 面板把当前文档发布过去、列出它的版本、也能把旧版本重新激活。让它安全的规则只有三条：
@@ -115,7 +117,7 @@ Studio 的 **Registry** 面板把当前文档发布过去、列出它的版本�
 - **发布不等于生效。** 一个装配的第一个版本自动生效，之后的版本默认待命，只有显式激活才切换——半成品不会变成现场正在跑的东西。
 - **回滚只是移动指针。** `assemblies.active_version` 改一行，不重建、不重发。
 
-运行态服务加载生效版本，接收遥测（`POST /telemetry`）、给出推导后的位姿（`GET /state`），并通过 SSE（`GET /events`）推送；`POST /reload` 跟随新的激活，且是原子的——校验失败的文档不会动到正在跑的那份。它不渲染，也没有控制通道：遥测进，位姿出。详见 [部署指南](./docs/guide/deployment.md)。
+运行态服务加载生效版本，接收遥测（`POST /telemetry`）、给出推导后的位姿（`GET /state`），并通过 SSE（`GET /events`）推送；`POST /reload` 跟随新的激活，且是原子的——校验失败的文档不会动到正在跑的那份。它不渲染，也没有控制通道：遥测进，位姿出。加上 `--library` 后它还会把清单与 GLB 一起发出来，`pnpm viewer` 就能只连它一个源，看到现场正在跑的东西。详见 [部署指南](./docs/guide/deployment.md)。
 
 无头 Edge 实测（生产构建）：预置的参考装配可渲染，2 个关节与 2 条绑定在往返中保持；导出得到 4 节点文档并再次通过校验，重新导入后得到同一棵树；把手轮从阀杆换父到阀体后世界坐标仍为 `0.000, 0.900, 0.000`；预览滑块把零件转到 45° 再回到单位旋转；把关节改成移动副后，零件按米沿轴平移而不再旋转。
 
@@ -157,8 +159,8 @@ Studio 的 **Registry** 面板把当前文档发布过去、列出它的版本�
 - **P1 智能体接入（已完成）**：MCP 服务暴露校验、绑定解析、关节与遥测模拟、控制草案。
 - **P1 数据驱动（已完成）**：WebSocket 遥测驱动阀门，含帧校验、乱序丢弃、断线重连与陈旧判定。
 - **P1 Studio alpha（已完成）**：资产库、草稿驱动视口、约束与绑定检查器、发布预检、定义导入导出，旋转与平移关节均可预览，撤销/重做与多文档。
-- **P1 版本管理与运行态（已完成）**：`@twinkit/registry` 的版本库（内存 / PostgreSQL 两种存储）、`apps/twin` 的运行态服务、Studio 内发布与激活。
-- **P1 平台化**：Studio 的三维拾取与锚点吸附（前提是 STEP 管线抽取 socket）。
+- **P1 版本管理与运行态（已完成）**：`@twinkit/registry` 的版本库（内存 / PostgreSQL 两种存储）、`apps/twin` 的运行态服务、Studio 内发布与激活，以及只读的 `apps/viewer`。
+- **P1 选择与摆放（已完成）**：视口点选，以及基于清单锚点的吸附（锚点可由包围盒派生，也可用 `--anchors` 提供）。从 STEP 抽取真实配合面仍需要 CAD 内核。
 - **P2 GIS 与计算增强**：CesiumJS 宏微观穿透；WebGPU Compute Shader 处理压力云图与流场渲染。
 
 ## 协议

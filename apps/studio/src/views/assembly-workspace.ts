@@ -5,7 +5,14 @@
  * viewport is re-posed from it after every edit. Publishing is the only path
  * out, and it runs the runtime's own validator before offering a file.
  */
-import { authoredAxisAngle, bumpVersion, isDescendant, serializeDefinition, worldPose } from '@twinkit/authoring';
+import {
+  anchorsOf,
+  authoredAxisAngle,
+  bumpVersion,
+  isDescendant,
+  serializeDefinition,
+  worldPose,
+} from '@twinkit/authoring';
 import type { ConstraintKind, DraftNode } from '@twinkit/authoring';
 import { parseAssemblyDefinition } from '@twinkit/protocol';
 import type { Vec3 } from '@twinkit/protocol';
@@ -229,6 +236,69 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   }
 
   // -------------------------------------------------------------- inspector
+
+  /**
+   * Snap one part onto another's anchor. Only appears when the pipeline gave the
+   * selected part anchors — an asset without them cannot be snapped, and a
+   * disabled control would just be a riddle.
+   */
+  function snapSection(): HTMLElement | undefined {
+    const selected = store.selected;
+    if (!selected) return undefined;
+
+    const manifests = store.state.catalog.map((entry) => entry.manifest);
+    const sources = anchorsOf(store.state.draft, manifests, selected.id);
+    if (sources.length === 0) return undefined;
+
+    const targets = store.state.draft.nodes
+      .filter((node) => node.id !== selected.id)
+      .flatMap((node) =>
+        anchorsOf(store.state.draft, manifests, node.id).map((anchor) => ({
+          value: `${node.id}|${anchor.id}`,
+          label: `${node.id} · ${anchor.name ?? anchor.id}`,
+        })),
+      );
+    if (targets.length === 0) return undefined;
+
+    const sourceSelect = selectInput(
+      sources.map((anchor) => ({
+        value: anchor.id,
+        label: `${anchor.derived ? '≈ ' : ''}${anchor.name ?? anchor.id}`,
+      })),
+      sources[0]?.id ?? '',
+      () => {},
+    );
+    const targetSelect = selectInput(targets, targets[0]?.value ?? '', () => {});
+
+    return section(
+      'Snap',
+      el('p', { class: 'muted note', text: 'Place this part so two anchors meet. Rotation is kept.' }),
+      field('This anchor', sourceSelect),
+      field('To', targetSelect),
+      el(
+        'div',
+        { class: 'button-row' },
+        button(
+          'Snap',
+          () => {
+            const [nodeId, anchorId] = targetSelect.value.split('|');
+            if (!nodeId || !anchorId) return;
+            try {
+              const result = store.snap(selected.id, sourceSelect.value, { nodeId, anchorId });
+              app.toast(`Moved ${result.nodeId} onto ${result.target.nodeId}`);
+            } catch (error) {
+              app.toast((error as Error).message, 'error');
+            }
+          },
+          'primary',
+        ),
+      ),
+      el('p', {
+        class: 'muted note',
+        text: '≈ marks an anchor derived from the part’s bounds rather than authored in CAD.',
+      }),
+    );
+  }
 
   function section(title: string, ...children: (HTMLElement | string)[]): HTMLElement {
     return el('section', { class: 'inspector-section' }, el('h3', { class: 'section-title', text: title }), ...children);
@@ -730,7 +800,14 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   function renderInspector(): void {
     const scroll = inspector.scrollTop;
     clear(inspector);
-    inspector.append(assemblySection(), nodeSection(), publishSection(), registrySection());
+    const blocks = [
+      assemblySection(),
+      nodeSection(),
+      snapSection(),
+      publishSection(),
+      registrySection(),
+    ].filter((block): block is HTMLElement => block !== undefined);
+    inspector.append(...blocks);
     inspector.scrollTop = scroll;
   }
 

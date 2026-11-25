@@ -11,7 +11,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { computeGlbBounds, nodeMatrix, readGlbJson, roundBounds } from './lib/glb.js';
+import { deriveAnchorsForNodes } from './lib/anchors.js';
+import { computeGlbBounds, computeNodeBounds, nodeMatrix, readGlbJson, roundBounds } from './lib/glb.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const glbPath = path.resolve(here, '../examples/joint-animation/valve.glb');
@@ -84,6 +85,10 @@ async function main() {
     nodes: nodes.map(({ triangleCount: _ignored, ...node }) => node),
     compression: { preset: 'none', glbBytes: buffer.length },
   };
+
+  // Per-part anchors, derived from each node's own bounds.
+  manifest.anchors = deriveAnchorsForNodes(computeNodeBounds(json), manifest.nodes);
+  if (manifest.anchors.length === 0) delete manifest.anchors;
 
   await writeFile(outputPath, `${JSON.stringify(manifest, null, 2)}\n`);
   process.stdout.write(`Wrote ${outputPath} (${nodes.length} nodes, ${manifest.triangleCount} triangles)\n`);

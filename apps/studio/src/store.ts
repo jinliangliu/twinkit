@@ -20,6 +20,7 @@ import {
   setConstraint,
   setPosition,
   setRotation,
+  snapAnchor,
   Workspace,
   type AssemblyDraft,
   type CatalogEntry,
@@ -27,6 +28,7 @@ import {
   type ConstraintKind,
   type DraftStats,
   type Preflight,
+  type SnapResult,
 } from '@twinkit/authoring';
 import { parseAssemblyDefinition } from '@twinkit/protocol';
 
@@ -243,6 +245,25 @@ export class StudioStore {
   setMeta(patch: { assemblyId?: string; version?: string }): void {
     this.workspace.setMeta(patch);
     this.sync();
+  }
+
+  /**
+   * Place a part so one of its anchors meets an anchor on another part.
+   * Undoable like any other edit; rotation is untouched by design.
+   */
+  snap(
+    nodeId: string,
+    anchorId: string,
+    target: { nodeId: string; anchorId: string },
+  ): SnapResult {
+    const manifests = this.state.catalog.map((entry) => entry.manifest);
+    let result: SnapResult | undefined;
+    this.workspace.edit(`Snap ${nodeId}`, (draft) => {
+      result = snapAnchor(draft, manifests, { nodeId, anchorId }, target);
+    });
+    this.sync();
+    if (!result) throw new Error(`Snapping ${nodeId} produced no result.`);
+    return result;
   }
 
   /** Open a definition as its own document; the current one is left alone. */

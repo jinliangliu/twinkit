@@ -213,8 +213,15 @@ to that point clears the marker instead of leaving a claim the operator cannot a
 each draft part's world bounding box — composed from the draft's parent chain, never from last frame's
 matrices — and selects the nearest hit. GPU picking would give per-triangle precision at the cost of a
 second render target and a pipeline stall to answer "which part did the operator mean". Bounding boxes
-answer that question, and only that question; socket snapping still waits for real sockets in the
-manifest rather than inventing corners.
+answer that question, and only that question.
+
+**Snapping needs a named point, so the contract has one.** The pipeline cannot see CAD mating faces,
+so it derives seven anchors per part (six face centres plus the centre) from that part's own local
+bounds and marks them `derived`. An export that does know the real mating face passes `--anchors`, and
+those replace the guesses by id. Studio shows the difference with a `≈`: a derived face is a good
+answer for a box and a wrong one for a casting. Snapping moves a part so two anchors coincide and
+leaves rotation alone — picking an axis alignment is a separate decision, and guessing it would flip
+handwheels.
 
 **The library is data.** `pnpm asset part.stp` converts a source into `assets/<name>/`;
 `scripts/build-studio-library.js` stages every `assets/*/asset.manifest.json` plus the shipped

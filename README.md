@@ -47,7 +47,8 @@ twinkit/
 ├── apps/
 │   ├── studio/        # visual assembly workspace (Vite + luma.gl)
 │   ├── registry/      # registry service (publish / activate / rollback)
-│   └── twin/          # twin service: serves a version, ingests telemetry, pushes state
+│   ├── twin/          # twin service: serves a version, ingests telemetry, pushes state
+│   └── viewer/        # read-only renderer for a twin (definition + SSE poses)
 ├── examples/
 │   ├── valve-assembly/   # reference definition
 │   └── joint-animation/  # luma.gl + GLTFLoader smoke test
@@ -120,8 +121,11 @@ Three rules make it trustworthy rather than merely interactive:
 
 Every edit is undoable (`Ctrl+Z` / `Ctrl+Shift+Z`), and one tab holds several assemblies: each
 document keeps its own undo stack and its own unsaved marker, so undo always applies to what is on
-screen. History is a snapshot stack in `@twinkit/authoring` rather than a command log, so it cannot
-disagree with the model, and it does not outlive the session — the documents do.
+screen. Parts can be placed by clicking them in the viewport and snapped onto named anchors: the
+pipeline derives seven per part from its own bounds and marks them `≈`, and an export that knows the
+real mating faces supplies its own with `--anchors`. History is a snapshot stack in
+`@twinkit/authoring` rather than a command log, so it cannot disagree with the model, and it does not
+outlive the session — the documents do.
 
 The library is data: `pnpm asset part.stp` converts a STEP file into `assets/<name>/`, and
 `scripts/build-studio-library.js` stages every converted manifest into `apps/studio/public/library/`
@@ -144,6 +148,7 @@ pnpm build
 pnpm registry -- --port 8790 --store memory        # or: DATABASE_URL=… pnpm registry -- --migrate
 pnpm twin -- --port 8791 --registry http://127.0.0.1:8790 \
   --library apps/studio/public/library/catalog.json
+pnpm viewer        # http://127.0.0.1:5182
 ```
 
 Studio's **Registry** panel publishes the open document to it, lists its versions and can activate an
@@ -157,7 +162,9 @@ older one. The rules that make that safe are small:
 The twin loads the live version, applies telemetry frames (`POST /telemetry`), answers derived poses
 (`GET /state`) and pushes them over SSE (`GET /events`). `POST /reload` follows a new activation and is
 atomic — a document that fails validation leaves the running twin untouched. It renders nothing and
-has no control path: telemetry in, pose out. See the [deployment guide](./docs/guide/deployment.md).
+has no control path: telemetry in, pose out. It also serves the manifests and GLBs (`--library`), so
+`pnpm viewer` can open it as one origin and show what the plant is running. See the
+[deployment guide](./docs/guide/deployment.md).
 
 ## Agent access (MCP)
 
@@ -227,8 +234,8 @@ Both contracts are guarded at runtime: duplicate node ids, dangling `parentId`, 
 
 - **P0 — Core loop (PoC):** done. STEP-to-glTF pipeline, luma.gl scene tree, joint animation and a WebSocket-driven valve demo with reconnect and staleness handling.
 - **P1 — Studio (alpha):** done. Asset library, draft-driven viewport, constraint/binding inspector, publish preflight, definition import/export, undo/redo, multiple documents, and previews for both revolute and prismatic joints.
-- **P1 — Versioning and runtime:** done. `@twinkit/registry` (memory and PostgreSQL stores), `apps/twin` (serve a version, ingest telemetry, push state), publish and activate from Studio.
-- **P1 — Remaining platform work:** socket snapping and 3D picking in Studio, which needs sockets extracted from the STEP pipeline first.
+- **P1 — Versioning and runtime:** done. `@twinkit/registry` (memory and PostgreSQL stores), `apps/twin` (serve a version, ingest telemetry, push state), publish and activate from Studio, and `apps/viewer` as the read-only client.
+- **P1 — Selection and placement:** done. Click-to-select in the viewport and anchor snapping over manifest anchors (derived from bounds, or supplied with `--anchors`). Extracting real mating faces from STEP still needs a CAD kernel.
 - **P2 — GIS and compute:** CesiumJS macro/micro handoff, WebGPU compute shaders for pressure fields and flow rendering.
 
 ## License

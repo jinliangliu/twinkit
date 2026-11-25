@@ -126,3 +126,43 @@ export function roundBounds(bounds, digits = 4) {
   const round = (value) => Number(value.toFixed(digits));
   return { min: bounds.min.map(round), max: bounds.max.map(round) };
 }
+
+/**
+ * Bounds of every glTF node's **own** mesh, in that node's local frame, keyed by
+ * node name (or `node_<index>` when unnamed).
+ *
+ * Local, not world: a draft node re-roots the part at its own origin (the
+ * viewport zeroes the source matrix), so an anchor has to be expressed in the
+ * same frame the draft places. Children are separate manifest nodes and are not
+ * folded in — a bracket is not made bigger by the bolt that sits on it.
+ */
+export function computeNodeBounds(json) {
+  const nodes = json.nodes ?? [];
+  const accessors = json.accessors ?? [];
+  const meshes = json.meshes ?? [];
+  const result = new Map();
+
+  for (const [index, node] of nodes.entries()) {
+    if (!Number.isInteger(node.mesh)) continue;
+
+    let min = [Infinity, Infinity, Infinity];
+    let max = [-Infinity, -Infinity, -Infinity];
+    let found = false;
+
+    for (const primitive of meshes[node.mesh]?.primitives ?? []) {
+      const accessor = accessors[primitive.attributes?.POSITION];
+      if (!accessor?.min || !accessor?.max) continue;
+      for (let axis = 0; axis < 3; axis += 1) {
+        min[axis] = Math.min(min[axis], accessor.min[axis]);
+        max[axis] = Math.max(max[axis], accessor.max[axis]);
+      }
+      found = true;
+    }
+
+    if (!found) continue;
+    const key = node.name ?? `node_${index}`;
+    if (!result.has(key)) result.set(key, { min, max });
+  }
+
+  return result;
+}

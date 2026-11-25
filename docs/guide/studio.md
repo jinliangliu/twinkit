@@ -23,6 +23,12 @@ selection. The inspector edits the parent, position, authored rotation, joint ty
 limits and telemetry signal. Selecting a joint also reveals a preview slider that poses the part
 without touching the document: a revolute joint turns by degrees, a prismatic joint slides by metres.
 
+**Snap** sits under the node editor and appears when the selected part has anchors. Choose one of its
+anchors, choose an anchor on another part, press **Snap**: the part moves so the two points coincide
+and keeps its rotation. Anchors come from the asset manifest — derived from the part's own bounds
+unless the conversion supplied real ones — and derived anchors are marked `≈` so a guess is never
+mistaken for a CAD mating face. Snapping is one undo step like any other edit.
+
 **Undo/redo** covers every draft edit — adding and removing parts, reparenting, numeric fields, joint
 settings, and opening a document. `Ctrl+Z` steps back, `Ctrl+Shift+Z` (or `Ctrl+Y`) steps forward, and
 the two buttons in the header do the same; hovering one names the edit it would reverse ("Undo Remove

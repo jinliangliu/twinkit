@@ -13,8 +13,8 @@ const manifest = JSON.parse(readFileSync(path.join(repo, 'examples/joint-animati
 
 const definition = (version = '1.0.0') => ({ ...structuredClone(example), version });
 
-async function startTwin(t, load) {
-  const service = await TwinService.create({ load, heartbeatMs: 60_000 });
+async function startTwin(t, load, options = {}) {
+  const service = await TwinService.create({ load, heartbeatMs: 60_000, ...options });
   const server = createServer((req, res) => {
     service.handler(req, res).catch((error) => {
       res.writeHead(500);
@@ -157,4 +157,37 @@ test('state is pushed to subscribers as it changes', async (t) => {
   assert.match(second, /valve_handwheel_01/);
 
   await reader.cancel();
+});
+
+test('the twin serves the library a viewer needs', async (t) => {
+  const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
+  const os = await import('node:os');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'twinkit-twin-lib-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(path.join(dir, 'glb'), { recursive: true });
+  await writeFile(path.join(dir, 'glb', 'demo.glb'), 'glTF-fake');
+
+  const manifest = {
+    ...JSON.parse(readFileSync(path.join(repo, 'examples/joint-animation/valve.asset.json'), 'utf8')),
+    glb: { uri: 'glb/demo.glb', bytes: 10 },
+  };
+
+  const { call, base } = await startTwin(t, async () => ({ definition: definition(), assets: [manifest] }), {
+    libraryDir: dir,
+  });
+
+  const catalog = await call('/catalog.json');
+  assert.equal(catalog.status, 200);
+  assert.equal(catalog.body[0].assetId, manifest.assetId);
+  assert.equal(catalog.body[0].glb.uri, '/assets/demo.glb', 'the GLB URL points back at the twin');
+
+  const asset = await fetch(`${base}/assets/demo.glb`);
+  assert.equal(asset.status, 200);
+  assert.equal(asset.headers.get('content-type'), 'model/gltf-binary');
+  assert.equal(await asset.text(), 'glTF-fake');
+
+  assert.equal((await call('/assets/../package.json')).status, 404, 'no walking out of the folder');
+
+  const health = await call('/health');
+  assert.equal(health.body.servedAssets, 1);
 });

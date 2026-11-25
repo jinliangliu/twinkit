@@ -38,6 +38,7 @@ assets/part/
 - **Measured bounds.** Bounds are computed from the produced GLB's `POSITION` accessors and node transforms — never from the source file — and are used for camera framing.
 - **Hashes.** `source.sha256` and `glb.sha256` make a stale asset detectable.
 - **Triangle budget.** `triangleCount` lets the runtime refuse assets that exceed a project budget.
+- **Anchors, with provenance.** Each part gets seven anchors — six face centres and the centre — derived from that part's own local bounds and marked `derived: true`. Snapping uses them; Studio shows the marker, because a derived face is a guess. Pass `--anchors anchors.json` to supply real mating faces instead; authored anchors replace derived ones with the same id.
 
 The runtime validates the manifest with `parseAssetManifest()` before touching any node name, and `resolveAssets()` reports `missing-asset` / `missing-asset-node` bindings instead of rendering an empty scene.
 
