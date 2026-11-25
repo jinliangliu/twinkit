@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TwinKit joint animation smoke test</title>
+    <style>
+      body { margin: 0; font-family: system-ui, sans-serif; background: #f4f5f7; color: #16202b; }
+      header { padding: 16px 24px; border-bottom: 1px solid #d9dee5; }
+      h1 { font-size: 18px; margin: 0 0 4px; }
+      p { margin: 0; font-size: 13px; color: #52606d; }
+      #viewport { width: 100vw; height: 70vh; background: #101820; }
+      #controls { padding: 16px 24px; display: flex; gap: 12px; align-items: center; }
+      button { padding: 8px 14px; cursor: pointer; }
+      pre { padding: 0 24px 24px; font-size: 12px; white-space: pre-wrap; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>TwinKit — scene graph + joint rotation smoke test</h1>
+      <p>GLTFLoader → luma.gl scenegraph → JointController → guarded control callback</p>
+    </header>
+    <div id="viewport"></div>
+    <div id="controls">
+      <button id="open-valve" type="button">开阀 (setAngle 90)</button>
+      <button id="auto-rotate" type="button">自动往复</button>
+    </div>
+    <pre id="log">Waiting for GLB…</pre>
+    <script type="module" src="./app.ts"></script>
+  </body>
+</html>

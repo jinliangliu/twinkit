@@ -2,11 +2,11 @@
 
 **Assemble, bind, and control your industrial assets in the browser. Powered by WebGPU.**
 
-> **Status: Phase 0.** This repository currently contains the architecture, data contracts, workspace scaffolding and a reference assembly example. The renderer, Studio UI and GIS integration are not implemented yet. Do not use it for production control.
+> **Status: Phase 0.** Architecture, contracts, workspace scaffolding, a STEP conversion script and a luma.gl joint-rotation smoke test are in place. Studio UI, CesiumJS integration and WebGPU production rendering are not implemented. Do not use it for production control.
 
 TwinKit is an Apache-2.0 open-source toolkit for building industrial digital twins. It turns CAD-derived assets into semantically assembled, data-driven 3D scenes, and connects macro GIS views with micro equipment views through one versioned definition file.
 
-[Architecture](./ARCHITECTURE.md) · [中文说明](./README.zh-CN.md) · [Assembly example](./examples/valve-assembly/Assembly_Definition.json)
+[Architecture](./ARCHITECTURE.md) · [中文说明](./README.zh-CN.md) · [Assembly example](./examples/valve-assembly/Assembly_Definition.json) · [Joint animation smoke test](./examples/joint-animation/README.md)
 
 ## The problem it solves
 
@@ -43,7 +43,10 @@ twinkit/
 │   └── protocol/      # shared types, JSON Schema, WebSocket payload contracts
 ├── apps/
 │   └── studio/        # visual assembly workspace (planned)
-├── examples/          # runnable reference assemblies
+├── examples/
+│   ├── valve-assembly/   # reference definition
+│   └── joint-animation/  # luma.gl + GLTFLoader smoke test
+├── scripts/           # STEP -> Draco GLB + nodes.json pipeline
 ├── docs/              # VitePress documentation site
 ├── docker-compose.yml # local PostgreSQL + Redis
 └── README.md
@@ -53,9 +56,9 @@ twinkit/
 
 | Package | Responsibility | Status |
 | --- | --- | --- |
-| `@twinkit/protocol` | Assembly definition types, JSON Schema, telemetry/command payloads | Types and validator available |
-| `@twinkit/core` | Scene graph, constraint solver, WebGPU rendering primitives | Interface only |
-| `@twinkit/runtime` | Definition loading, data binding, GIS/micro camera handoff | Interface only |
+| `@twinkit/protocol` | Assembly definition types, JSON Schema, telemetry/command payloads | Guards and validator available |
+| `@twinkit/core` | Scene graph, constraint math, WebGPU rendering primitives | Graph helpers + `JointController` available; renderer pending |
+| `@twinkit/runtime` | Definition loading, data binding, GIS/micro camera handoff | Validation, telemetry binding and guarded control transport available; GIS pending |
 | `apps/studio` | Asset library, 3D assembly viewport, binding inspector | Planned |
 
 ## Assembly contract

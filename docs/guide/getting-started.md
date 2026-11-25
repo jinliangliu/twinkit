@@ -2,11 +2,11 @@
 
 ## Status
 
-Phase 0 ships the workspace layout, protocol contracts, reference assembly and infrastructure definition. The renderer, Studio UI and GIS handoff are not implemented. Do not connect this code to live equipment.
+Phase 0 ships the workspace layout, protocol contracts, a STEP conversion script, a luma.gl joint-rotation smoke test and infrastructure definitions. Studio UI, WebGPU production rendering and GIS handoff are not implemented. Do not connect this code to live equipment.
 
 ## Prerequisites
 
-- Node.js >= 20
+- Node.js >= 22 (required by step2glb and the type-stripping test runner)
 - pnpm >= 9
 - Docker (optional, for local PostgreSQL and Redis)
 
@@ -18,7 +18,14 @@ pnpm build
 pnpm test
 ```
 
-`pnpm build` compiles the three packages in dependency order. `pnpm test` validates the shipped assembly examples against the field contract declared by the protocol schema.
+`pnpm build` compiles the packages, the docs site and the browser example. `pnpm test` validates the assembly examples, protocol guards, joint math and converter document shape.
+
+Convert a CAD source and run the animation smoke test:
+
+```bash
+pnpm convert -- -i assets/gate-valve.stp -o assets/gate-valve
+pnpm --filter @twinkit/example-joint-animation dev
+```
 
 Start local infrastructure:
 

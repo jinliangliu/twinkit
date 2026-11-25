@@ -4,6 +4,7 @@ coverage/
 .turbo/
 .vitepress/cache/
 .vitepress/dist/
+.vitepress/*.timestamp-*.mjs
 *.tsbuildinfo
 *.log
 .env

@@ -1,0 +1,26 @@
+{
+  "name": "@twinkit/example-joint-animation",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1"
+  },
+  "dependencies": {
+    "@twinkit/core": "workspace:*",
+    "@twinkit/protocol": "workspace:*",
+    "@twinkit/runtime": "workspace:*"
+  },
+  "devDependencies": {
+    "@loaders.gl/core": "^4.5.5",
+    "@loaders.gl/gltf": "^4.5.5",
+    "@luma.gl/core": "^9.4.2",
+    "@luma.gl/engine": "^9.4.2",
+    "@luma.gl/gltf": "^9.4.2",
+    "@luma.gl/webgl": "^9.4.2",
+    "@math.gl/core": "^4.1.1",
+    "vite": "^5.4.11"
+  }
+}

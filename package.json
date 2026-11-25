@@ -2,18 +2,23 @@
   "name": "twinkit",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "description": "WebGPU-powered open source toolkit for industrial digital twins",
   "license": "Apache-2.0",
   "packageManager": "pnpm@9.15.0",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "scripts": {
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
-    "test": "node --test packages/protocol/test/*.test.mjs"
+    "test": "node --test packages/*/test/*.test.mjs scripts/test/*.test.mjs",
+    "convert": "node scripts/convert.js",
+    "demo:glb": "node scripts/make-demo-glb.js"
   },
   "devDependencies": {
+    "@gltf-transform/core": "^4.5.1",
+    "step2glb": "^0.2.0",
     "typescript": "^5.7.3"
   }
 }

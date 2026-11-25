@@ -12,7 +12,11 @@ export interface SceneNode {
   rotation: Quat;
   constraints: Constraint[];
   jointValue: number;
+  /** Column-major local transform, maintained by JointController. */
+  localMatrix?: number[];
 }
+
+export * from './joint-controller.js';
 
 /** Clamp a joint value to the constraint's declared range. */
 export function clampJointValue(constraint: Constraint, value: number): number {

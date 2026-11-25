@@ -12,4 +12,9 @@ Planned web application for design-time assembly authoring.
 
 Studio must never connect to a PLC, telemetry stream or live equipment. It writes definitions only.
 
+## Planned view modules
+
+- [`src/views/AssetLibrary`](./src/views/AssetLibrary/README.md) — asset catalog and socket metadata.
+- [`src/views/AssemblyWorkspace`](./src/views/AssemblyWorkspace/README.md) — viewport, constraints, bindings and publish preview.
+
 **Phase 0 status:** this directory holds the specification only. No application code exists yet.
