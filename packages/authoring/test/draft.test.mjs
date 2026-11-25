@@ -140,6 +140,21 @@ test('switching a joint to fixed clears travel and binding', () => {
   assert.throws(() => setConstraint(draft, 'valve_stem_01', { limits: [1, 0] }), /must not exceed/);
 });
 
+test('switching between angular and linear travel resets the range', () => {
+  const draft = referenceDraft();
+  const stem = () => draft.nodes.find((node) => node.id === 'valve_stem_01');
+
+  setConstraint(draft, 'valve_stem_01', { constraint: 'prismatic' });
+  assert.deepEqual(stem()?.limits, [0, 0.1]);
+
+  setConstraint(draft, 'valve_stem_01', { constraint: 'revolute' });
+  assert.deepEqual(stem()?.limits, [0, 90]);
+
+  // An explicit range in the same patch wins over the default.
+  setConstraint(draft, 'valve_stem_01', { constraint: 'prismatic', limits: [0, 0.02] });
+  assert.deepEqual(stem()?.limits, [0, 0.02]);
+});
+
 test('authored rotation round-trips through axis/angle', () => {
   const draft = createDraft({ assemblyId: 'station' });
   const body = addAssetInstance(draft, valve, { partId: 'valve_body_01' });

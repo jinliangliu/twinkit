@@ -25,6 +25,7 @@ import {
   findJointConstraint,
   multiplyQuaternion,
   normalizeAxis,
+  type AuthoredPose,
   type SceneNode,
 } from '@twinkit/core';
 import {
@@ -79,7 +80,7 @@ async function guard(run: () => Promise<unknown> | unknown): Promise<ToolRespons
 const vec3Schema = z.tuple([z.number(), z.number(), z.number()]);
 const quatSchema = z.tuple([z.number(), z.number(), z.number(), z.number()]);
 
-function describeNode(node: SceneNode, authored?: Quat): Record<string, unknown> {
+function describeNode(node: SceneNode, authored?: AuthoredPose): Record<string, unknown> {
   const constraint = findJointConstraint(node);
   return {
     nodeId: node.id,
@@ -87,7 +88,8 @@ function describeNode(node: SceneNode, authored?: Quat): Record<string, unknown>
     assetId: node.assetId,
     assetNodeId: node.assetNodeId ?? null,
     position: node.position,
-    authoredRotation: authored ?? node.rotation,
+    authoredPosition: authored?.position ?? node.position,
+    authoredRotation: authored?.rotation ?? node.rotation,
     rotation: node.rotation,
     jointValue: node.jointValue,
     joint: constraint
@@ -161,7 +163,7 @@ function assemblyReport(session: RuntimeSession): Record<string, unknown> {
     nodes: definition.nodes.map((node) => {
       const scene = runtime.scene.find((candidate) => candidate.id === node.id);
       return scene
-        ? describeNode(scene, runtime.authoredRotationOf(node.id))
+        ? describeNode(scene, runtime.authoredPoseOf(node.id))
         : { nodeId: node.id, missing: true };
     }),
     warnings: session.warnings,
@@ -300,7 +302,7 @@ export function registerTools(server: McpServer, workspace: TwinWorkspace, optio
     {
       title: 'Read joint state',
       description:
-        'Return the current simulated joint value (degrees), local rotation quaternion and local matrix for every node of the active assembly. Read-only: it reports state, it does not move anything.',
+        'Return the current simulated joint value (degrees for revolute, metres for prismatic), local position, local rotation quaternion and local matrix for every node of the active assembly. Read-only: it reports state, it does not move anything.',
       inputSchema: {
         assemblyId: z.string().optional().describe('Defaults to the active assembly.'),
       },
@@ -312,7 +314,7 @@ export function registerTools(server: McpServer, workspace: TwinWorkspace, optio
         return {
           assemblyId: session.assemblyId,
           nodes: session.runtime.scene.map((node) => {
-            const pose = describeNode(node, session.runtime.authoredRotationOf(node.id));
+            const pose = describeNode(node, session.runtime.authoredPoseOf(node.id));
             return {
               ...pose,
               localMatrix: node.localMatrix ?? null,
@@ -325,18 +327,20 @@ export function registerTools(server: McpServer, workspace: TwinWorkspace, optio
   server.registerTool(
     'twinkit_set_joint',
     {
-      title: 'Set a joint angle',
+      title: 'Set a joint value',
       description:
-        'Rotate one revolute joint to an absolute angle in degrees, clamped to its declared limits. The pose is derived from the authored transform, so repeating the call is idempotent. In-memory simulation only.',
+        'Move one joint to an absolute value, clamped to its declared limits: degrees for a revolute joint, metres for a prismatic one. The pose is derived from the authored transform, so repeating the call is idempotent. In-memory simulation only.',
       inputSchema: {
         nodeId: z.string().describe('Assembly node id, e.g. "valve_handwheel_01".'),
-        degrees: z.number().describe('Absolute joint angle in degrees.'),
-        axis: vec3Schema.optional().describe('Local axis override when the node has no revolute constraint.'),
+        value: z.number().describe('Absolute joint value: degrees for revolute, metres for prismatic.'),
+        axis: vec3Schema
+          .optional()
+          .describe('Local axis override; omit to use the constraint axis. Also moves a node that has no constraint.'),
         assemblyId: z.string().optional().describe('Defaults to the active assembly.'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    async ({ nodeId, degrees, axis, assemblyId }) =>
+    async ({ nodeId, value, axis, assemblyId }) =>
       guard(() => {
         const session = workspace.requireSession(assemblyId);
         const node = session.runtime.scene.find((candidate) => candidate.id === nodeId);
@@ -347,26 +351,20 @@ export function registerTools(server: McpServer, workspace: TwinWorkspace, optio
         }
 
         const constraint = findJointConstraint(node);
-        if (constraint?.type === 'prismatic') {
+        if (!constraint && !axis) {
           throw new Error(
-            `Node "${nodeId}" has a prismatic constraint; only revolute rotation is posed over MCP today.`,
-          );
-        }
-
-        if (!axis && !constraint?.axis) {
-          throw new Error(
-            `Node "${nodeId}" has no revolute constraint. Pass axis to rotate it explicitly.`,
+            `Node "${nodeId}" has no joint constraint. Pass axis to move it explicitly.`,
           );
         }
 
         // Delegated to the runtime so the MCP tool, the example and the
         // published runtime all pose a joint with the same code path.
-        const pose = session.runtime.poseNode(nodeId, degrees, axis);
+        const pose = session.runtime.poseNode(nodeId, value, axis);
 
         return {
           assemblyId: session.assemblyId,
           nodeId,
-          requestedDegrees: degrees,
+          requestedValue: value,
           ...pose,
           simulation: true,
         };
@@ -381,7 +379,9 @@ export function registerTools(server: McpServer, workspace: TwinWorkspace, optio
         'Apply a fabricated telemetry value to every node bound to a signal (for example "PLC.valve_01_status"), pose them and return what moved. This is a simulation frame: it does not come from, or go to, any equipment.',
       inputSchema: {
         signal: z.string().describe('Signal path as declared in constraints[].dataBinding.'),
-        value: z.number().describe('Simulated engineering value; degrees for revolute joints.'),
+        value: z
+          .number()
+          .describe('Simulated engineering value in the joint unit: degrees for revolute, metres for prismatic.'),
         ts: z.number().optional().describe('Epoch milliseconds; defaults to now.'),
         assemblyId: z.string().optional().describe('Defaults to the active assembly.'),
       },
@@ -393,16 +393,17 @@ export function registerTools(server: McpServer, workspace: TwinWorkspace, optio
         const payload = { type: 'telemetry' as const, signal, value, ts: ts ?? Date.now() };
         const targets = session.runtime.applyTelemetry(payload);
 
-        // `applyTelemetry` already posed every revolute joint, so this only
-        // reports what moved rather than recomputing it.
+        // `applyTelemetry` already posed every joint, so this only reports
+        // what moved rather than recomputing it.
         const moved = targets.map((node) => {
           const constraint = findJointConstraint(node);
           return {
             nodeId: node.id,
             jointValue: node.jointValue,
+            position: node.position,
             rotation: node.rotation,
             localMatrix: node.localMatrix ?? null,
-            posed: constraint?.type === 'revolute',
+            posed: constraint?.type === 'revolute' || constraint?.type === 'prismatic',
           };
         });
 

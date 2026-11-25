@@ -243,9 +243,11 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   }
 
   function constraintEditor(node: DraftNode): HTMLElement {
-    const typeSelect = selectInput(CONSTRAINT_LABELS, node.constraint, (next) =>
-      store.setConstraint(node.id, { constraint: next }),
-    );
+    const typeSelect = selectInput(CONSTRAINT_LABELS, node.constraint, (next) => {
+      // A preview value is meaningful only in the unit system it was set in.
+      previews.delete(node.id);
+      store.setConstraint(node.id, { constraint: next });
+    });
 
     const axisWrite = (index: 0 | 1 | 2, next: number): void => {
       const axis: Vec3 = [node.axis[0], node.axis[1], node.axis[2]];
@@ -256,13 +258,15 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     const rows: HTMLElement[] = [field('Joint type', typeSelect)];
 
     if (node.constraint !== 'fixed') {
-      const limits = node.limits ?? [0, 90];
+      const prismatic = node.constraint === 'prismatic';
+      const limits = node.limits ?? (prismatic ? [0, 0.1] : [0, 90]);
+      const step = prismatic ? 0.001 : 0.1;
       const limitsInput = el(
         'div',
         { class: 'inline-row' },
-        numberInput(limits[0], (next) => store.setConstraint(node.id, { limits: [next, limits[1]] })),
+        numberInput(limits[0], (next) => store.setConstraint(node.id, { limits: [next, limits[1]] }), step),
         el('span', { class: 'unit', text: 'to' }),
-        numberInput(limits[1], (next) => store.setConstraint(node.id, { limits: [limits[0], next] })),
+        numberInput(limits[1], (next) => store.setConstraint(node.id, { limits: [limits[0], next] }), step),
       );
 
       const bindingInput = el('input', {
@@ -275,7 +279,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
       rows.push(
         field('Axis', el('div', { class: 'triplet' }, numberInput(node.axis[0], (n) => axisWrite(0, n), 0.1), numberInput(node.axis[1], (n) => axisWrite(1, n), 0.1), numberInput(node.axis[2], (n) => axisWrite(2, n), 0.1))),
-        field('Travel', limitsInput),
+        field(prismatic ? 'Travel (m)' : 'Travel (°)', limitsInput),
         field('Telemetry signal', bindingInput),
       );
     }
@@ -285,30 +289,39 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
   function previewEditor(node: DraftNode): HTMLElement | undefined {
     if (node.constraint === 'fixed') return undefined;
-    const [min, max] = node.limits ?? [0, 90];
-    const value = previews.get(node.id) ?? min;
-    const readout = el('span', { class: 'preview-value', text: `${value.toFixed(1)}°` });
+    const prismatic = node.constraint === 'prismatic';
+    const [min, max] = node.limits ?? (prismatic ? [0, 0.1] : [0, 90]);
+    // Switching a joint from revolute to prismatic leaves a value in the old
+    // unit behind; clamp instead of rendering a slider the limits exclude.
+    const value = Math.min(max, Math.max(min, previews.get(node.id) ?? min));
+    const format = (next: number): string => (prismatic ? `${(next * 1000).toFixed(1)} mm` : `${next.toFixed(1)}°`);
+    const readout = el('span', { class: 'preview-value', text: format(value) });
 
     const slider = el('input', {
       class: 'slider',
       type: 'range',
       min: String(min),
       max: String(max),
-      step: '0.5',
+      step: prismatic ? '0.001' : '0.5',
       value: String(value),
     });
 
     slider.addEventListener('input', () => {
       const next = Number(slider.value);
       previews.set(node.id, next);
-      readout.textContent = `${next.toFixed(1)}°`;
+      readout.textContent = format(next);
       applyScene();
     });
 
     return section(
       'Preview',
       el('div', { class: 'inline-row' }, slider, readout),
-      el('p', { class: 'muted note', text: 'Design-time pose only. Nothing is sent anywhere; the value is never published.' }),
+      el('p', {
+        class: 'muted note',
+        text: prismatic
+          ? 'Design-time pose only: the joint slides along its axis. Nothing is sent anywhere; the value is never published.'
+          : 'Design-time pose only. Nothing is sent anywhere; the value is never published.',
+      }),
     );
   }
 
@@ -407,11 +420,19 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       items.push(el('ul', { class: 'issue-list warn' }, ...result.warnings.map((warning) => el('li', { text: warning.message }))));
     }
 
+    const filePicker = el('input', { class: 'file-picker', type: 'file', accept: 'application/json,.json' });
+    filePicker.addEventListener('change', () => {
+      const file = filePicker.files?.[0];
+      if (file) void importDocument(file);
+      filePicker.value = '';
+    });
+
     items.push(
       el(
         'div',
         { class: 'button-row' },
         button('Export JSON', () => exportDocument(), 'primary'),
+        button('Import JSON', () => filePicker.click(), 'ghost'),
         button('Copy', () => {
           const text = serializeDefinition(store.preflight().definition);
           void navigator.clipboard.writeText(text).then(
@@ -424,6 +445,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
               void loadExample();
             }, 'ghost')
           : el('span'),
+        filePicker,
       ),
     );
 
@@ -450,6 +472,33 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       app.toast(`Loaded ${document_.assemblyId} v${document_.version}`);
     } catch (error) {
       app.toast(`Could not load the example — ${(error as Error).message}`, 'error');
+    }
+  }
+
+  /**
+   * Open a document the runtime already accepts. Export is only half a round
+   * trip: without this, a definition could leave Studio and never come back.
+   */
+  async function importDocument(file: File): Promise<void> {
+    try {
+      const definition = parseAssemblyDefinition(JSON.parse(await file.text()));
+      store.loadDefinition(definition, { markClean: true });
+
+      const known = new Set(store.state.catalog.map((entry) => entry.assetId));
+      const missing = [...new Set(definition.nodes.map((node) => node.assetId))].filter(
+        (assetId) => !known.has(assetId),
+      );
+      if (missing.length > 0) {
+        // The document is valid, but the viewport cannot mount these parts.
+        app.toast(
+          `Imported ${definition.assemblyId} v${definition.version} — assets missing from the library: ${missing.join(', ')}`,
+          'warn',
+        );
+      } else {
+        app.toast(`Imported ${definition.assemblyId} v${definition.version}`);
+      }
+    } catch (error) {
+      app.toast(`Could not import — ${(error as Error).message}`, 'error');
     }
   }
 

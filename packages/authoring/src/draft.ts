@@ -336,6 +336,7 @@ export function setConstraint(
   patch: Partial<Pick<DraftNode, 'constraint' | 'axis' | 'limits' | 'dataBinding'>>,
 ): DraftNode {
   const node = requireNode(draft, nodeId);
+  const previousType = node.constraint;
 
   if (patch.constraint) node.constraint = patch.constraint;
   if (patch.axis) node.axis = normalizeAxis(asVec3(patch.axis, node.axis));
@@ -367,6 +368,19 @@ export function setConstraint(
   }
   if (node.constraint === 'prismatic' && !node.limits) {
     node.limits = [0, 0.1];
+  }
+
+  // Degrees and metres are not interchangeable: carrying the angular range
+  // [0, 90] into a prismatic joint would read as ninety metres of travel. When
+  // the unit system changes, start from that joint type's default range unless
+  // the caller supplied one in the same patch.
+  if (
+    patch.constraint &&
+    patch.constraint !== previousType &&
+    patch.constraint !== 'fixed' &&
+    !('limits' in patch)
+  ) {
+    node.limits = node.constraint === 'prismatic' ? [0, 0.1] : [0, 90];
   }
 
   return node;

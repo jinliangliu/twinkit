@@ -82,17 +82,17 @@ test('opens an assembly, poses a joint and replays a telemetry frame', async (t)
 
   const posed = await call(client, 'twinkit_set_joint', {
     nodeId: 'valve_handwheel_01',
-    degrees: 90,
+    value: 90,
   });
   assert.equal(posed.value.jointValue, 90);
   assert.equal(posed.value.clamped, false);
   assert.ok(Math.abs(posed.value.rotation[3] - Math.SQRT1_2) < 1e-9);
 
   // Idempotent: the same call does not accumulate rotation.
-  const again = await call(client, 'twinkit_set_joint', { nodeId: 'valve_handwheel_01', degrees: 90 });
+  const again = await call(client, 'twinkit_set_joint', { nodeId: 'valve_handwheel_01', value: 90 });
   assert.deepEqual(again.value.rotation, posed.value.rotation);
 
-  const clamped = await call(client, 'twinkit_set_joint', { nodeId: 'valve_handwheel_01', degrees: 180 });
+  const clamped = await call(client, 'twinkit_set_joint', { nodeId: 'valve_handwheel_01', value: 180 });
   assert.equal(clamped.value.jointValue, 90);
   assert.equal(clamped.value.clamped, true);
 
@@ -137,7 +137,7 @@ test('reports validation issues with paths instead of failing blindly', async (t
   assert.equal(bad.value.issues[0].path, 'nodes[0].parentId');
   assert.equal(bad.value.issues[0].code, 'unknown-parent');
 
-  const unknown = await call(client, 'twinkit_set_joint', { nodeId: 'ghost', degrees: 10 });
+  const unknown = await call(client, 'twinkit_set_joint', { nodeId: 'ghost', value: 10 });
   assert.equal(unknown.isError, true);
   assert.match(unknown.value.error, /Unknown node "ghost"/);
 });

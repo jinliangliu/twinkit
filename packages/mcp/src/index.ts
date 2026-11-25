@@ -18,8 +18,8 @@ export type {
 } from './workspace.js';
 // Pose math is a core concern; re-exported here because it is the primitive
 // behind `twinkit_set_joint`.
-export { poseJoint } from '@twinkit/core';
-export type { JointPose } from '@twinkit/core';
+export { poseJoint, poseJointWithConstraint } from '@twinkit/core';
+export type { AuthoredPose, JointMotion, JointPose } from '@twinkit/core';
 export { SAFETY_POSTURE } from './safety.js';
 export { registerTools } from './tools.js';
 export type { ToolOptions } from './tools.js';

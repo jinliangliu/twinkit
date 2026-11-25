@@ -29,9 +29,9 @@ const handwheel = runtime.scene.find((node) => node.id === 'valve_handwheel_01')
 handwheel?.localMatrix; // column-major, from the last applied frame
 ```
 
-`applyTelemetry` poses every revolute node bound to the signal, so `localMatrix` needs no further
-work. Prismatic joints record the value but keep their authored placement until translation support
-lands.
+`applyTelemetry` poses every movable node bound to the signal, so `localMatrix` needs no further work.
+Revolute constraints rotate by degrees, prismatic constraints translate by metres; both are derived
+from the authored transform, so a replayed frame lands on the same pose instead of adding travel.
 
 `assertAssetsResolved()` exists so a renamed STEP part fails at load with `Unresolved asset bindings: <node> -> <asset>#<node> (missing-asset-node)` instead of rendering an empty scene.
 

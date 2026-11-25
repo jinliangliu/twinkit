@@ -40,7 +40,7 @@ document the runtime accepts — the same code path, not a second opinion.
 | `createDraft`, `fromDefinition`, `toDefinition` | Editable shape in, protocol document out. |
 | `addAssetInstance`, `addAll…` via Studio | Instantiate a part at its authored offset, with a unique id. |
 | `moveNode`, `removeNode` | Tree edits that keep the world pose. |
-| `setPosition`, `setRotation`, `setConstraint` | Field writes with the invariants applied (fixed clears travel, prismatic gets a default range). |
+| `setPosition`, `setRotation`, `setConstraint` | Field writes with the invariants applied (fixed clears travel; switching between angular and linear travel resets the range to that type's default). |
 | `worldPose`, `authoredAxisAngle` | Readouts for an inspector. |
 | `preflight`, `bumpVersion`, `serializeDefinition` | Publish gate, versioning and stable JSON. |
 

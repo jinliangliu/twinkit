@@ -143,6 +143,34 @@ test('limits clamp the pose and the clamp is visible in the state', () => {
   assert.equal(link.stats.applied, 2);
 });
 
+test('a prismatic joint follows telemetry by translating', () => {
+  const runtime = new TwinRuntime({
+    definition: {
+      ...definition,
+      nodes: [
+        definition.nodes[0],
+        {
+          ...definition.nodes[1],
+          constraints: [
+            { type: 'prismatic', axis: [0, 1, 0], limits: [0, 0.2], dataBinding: 'PLC.valve_01_status' },
+          ],
+        },
+      ],
+    },
+    assets: [manifest],
+  });
+
+  runtime.applyTelemetry(frame(0.05, 1000));
+  const node = handwheel(runtime);
+  assert.equal(node.jointValue, 0.05);
+  assert.ok(close(node.position[1], 0.45));
+  assert.deepEqual(node.rotation, identity);
+
+  // A replayed frame is the same pose, not another 5 cm of travel.
+  runtime.applyTelemetry(frame(0.05, 1000));
+  assert.ok(close(node.position[1], 0.45));
+});
+
 test('invalid, unknown-signal and stale frames never touch the scene', () => {
   const runtime = newRuntime();
   const rejects = [];
@@ -240,7 +268,15 @@ test('poseNode is idempotent and rejects what it cannot solve', () => {
     },
     assets: [manifest],
   });
-  assert.throws(() => slider.poseNode('valve_handwheel_01', 0.1), /prismatic/);
+  const slid = slider.poseNode('valve_handwheel_01', 0.1);
+  assert.equal(slid.motion, 'prismatic');
+  assert.ok(close(slid.position[1], 0.5));
+  assert.deepEqual(slid.rotation, identity);
+  assert.deepEqual(slider.authoredPoseOf('valve_handwheel_01').position, [0, 0.4, 0]);
+
+  // Replaying a prismatic value must not walk the part down the axis.
+  const replayed = slider.poseNode('valve_handwheel_01', 0.1);
+  assert.deepEqual(replayed.localMatrix, slid.localMatrix);
 });
 
 test('backoff doubles and stops at the ceiling', () => {

@@ -24,6 +24,12 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      # `pnpm build` also builds Studio, but an empty asset library still
+      # exits 0. Guard the two artifacts a reviewer would open.
+      - name: Studio artifact guard
+        run: |
+          test -f apps/studio/dist/index.html
+          node -e "const fs=require('node:fs');const catalog=JSON.parse(fs.readFileSync('apps/studio/public/library/catalog.json','utf8'));if(!Array.isArray(catalog)||catalog.length===0)throw new Error('studio asset library is empty');"
       # Builds can succeed while declarations disagree; typecheck is what
       # catches a broken `exports` map or a changed protocol type.
       - run: pnpm typecheck

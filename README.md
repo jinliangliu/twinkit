@@ -28,8 +28,8 @@ flowchart LR
     F --> D
 ```
 
-1. **Asset pipeline** — parse STEP, extract the assembly tree and connection sockets, triangulate, then compress with Draco/KTX2.
-2. **Studio** — drag parts in the browser, snap them at sockets, configure joint constraints and signal bindings.
+1. **Asset pipeline** — parse STEP, extract the assembly tree, triangulate, then compress with Draco/KTX2. Connection sockets are not extracted yet.
+2. **Studio** — place parts in the browser, configure joint constraints and signal bindings. Placement is numeric today; dragging and socket snapping come with sockets in the manifest.
 3. **Publishing** — emit and version only the assembly definition. Binary assets are referenced, never regenerated.
 4. **Runtime** — load the definition and assets, drive joints from telemetry, and send user actions through a guarded backend.
 
@@ -111,7 +111,7 @@ Three rules make it trustworthy rather than merely interactive:
   authored rotations (`local = parent⁻¹ ∘ world`), so a child of a rotated parent lands where it was.
 - **Publishing is a gate.** Preflight runs `validateAssemblyDefinition` and `resolveAssets`; failures
   block, editor-only findings (a joint with no signal, a part referenced twice) only warn. Preview
-  angles never enter the document.
+  angles never enter the document, and an exported document can be imported back for editing.
 
 The library is data: `scripts/build-studio-library.js` copies manifests and GLBs into
 `apps/studio/public/library/` and writes `catalog.json`, so a new asset is a file drop. Studio fetches
@@ -120,8 +120,9 @@ those files and writes a JSON download — it has no socket and no control path.
 
 Verified in headless Edge against the production build: the seeded reference assembly renders, its
 2 joints and 2 bindings survive the round trip, export produces a 4-node document that re-passes
-validation, reparenting the handwheel keeps its world position at `0.000, 0.900, 0.000`, and the
-preview slider rotates the part to 45° and back to identity.
+validation and imports back to the same tree, reparenting the handwheel keeps its world position at
+`0.000, 0.900, 0.000`, the preview slider rotates the part to 45° and back to identity, and a
+prismatic joint slides by metres instead of turning.
 
 ## Agent access (MCP)
 
@@ -190,7 +191,7 @@ Both contracts are guarded at runtime: duplicate node ids, dangling `parentId`, 
 ## Roadmap
 
 - **P0 — Core loop (PoC):** done. STEP-to-glTF pipeline, luma.gl scene tree, joint animation and a WebSocket-driven valve demo with reconnect and staleness handling.
-- **P1 — Studio (alpha):** done. Asset library, draft-driven viewport, constraint/binding inspector and publish preflight.
+- **P1 — Studio (alpha):** done. Asset library, draft-driven viewport, constraint/binding inspector, publish preflight, definition import/export, and previews for both revolute and prismatic joints.
 - **P1 — Platform:** socket snapping and 3D picking in Studio, PostgreSQL-backed definition versioning, production runtime.
 - **P2 — GIS and compute:** CesiumJS macro/micro handoff, WebGPU compute shaders for pressure fields and flow rendering.
 

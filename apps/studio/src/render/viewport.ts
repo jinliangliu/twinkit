@@ -25,7 +25,7 @@ import { createScenegraphsFromGLTF, type GLTFScenegraphs } from '@luma.gl/gltf';
 import { webgl2Adapter } from '@luma.gl/webgl';
 import { Matrix4 } from '@math.gl/core';
 import type { DraftNode } from '@twinkit/authoring';
-import { assetsBounds, boundsCenter, boundsRadius, findAssetNode, poseJoint } from '@twinkit/core';
+import { assetsBounds, boundsCenter, boundsRadius, findAssetNode, poseJointWithConstraint } from '@twinkit/core';
 import type { AssetBounds, AssetManifest, Constraint, Vec3 } from '@twinkit/protocol';
 
 import { el } from '../ui/dom';
@@ -279,12 +279,13 @@ export class StudioViewport {
               },
             ];
 
-      const degrees = this.previews[node.id] ?? 0;
-      const pose = poseJoint(
+      // The draft is the authored placement: previewing a prismatic joint must
+      // slide the part, not rotate it, from exactly where the designer put it.
+      const pose = poseJointWithConstraint(
         { position: node.position, rotation: node.rotation, jointValue: 0, constraints },
-        node.rotation,
-        node.constraint === 'fixed' ? undefined : node.axis,
-        degrees,
+        { position: node.position, rotation: node.rotation },
+        constraints[0],
+        this.previews[node.id] ?? 0,
       );
       group.setMatrix(new Matrix4(pose.localMatrix));
     }

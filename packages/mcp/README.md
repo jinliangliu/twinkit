@@ -38,17 +38,18 @@ before it acts.
 | `twinkit_inspect_asset` | – | Full manifest including the STEP/glTF node tree, for picking `assetNodeId`. |
 | `twinkit_validate_definition` | – | Inline definition → issues with JSON paths (`nodes[1].transform.rotation`). |
 | `twinkit_open_assembly` | session | Validate + resolve + build the scene graph; becomes the active assembly. |
-| `twinkit_read_joints` | – | Joint value, quaternion and local matrix per node. |
-| `twinkit_set_joint` | sim | Absolute angle in degrees, clamped to declared limits, idempotent. |
+| `twinkit_read_joints` | – | Joint value, position, quaternion and local matrix per node. |
+| `twinkit_set_joint` | sim | Absolute value (degrees revolute / metres prismatic), clamped, idempotent. |
 | `twinkit_simulate_telemetry` | sim | Apply a fake signal value to every bound node and report what moved. |
 | `twinkit_draft_control_request` | – | Payload for approval; always `transmitted: false`. |
 | `twinkit_compute_joint_rotation` | – | Axis + degrees → quaternion and matrix, for checking math by hand. |
 | `twinkit_convert_step` | disk | STEP/glTF → Draco GLB + manifest, then registers the asset. Opt-out with `--no-convert`. |
 
-Positions are metres, rotations are `[x, y, z, w]`, joint angles are degrees.
+Positions are metres, rotations are `[x, y, z, w]`. Joint values are degrees for revolute joints and
+metres for prismatic ones.
 
-`twinkit_set_joint` derives the pose from the *authored* rotation rather than the previous frame, so
-calling it twice with the same angle yields the same quaternion. That is deliberately different from
+`twinkit_set_joint` derives the pose from the *authored* transform rather than the previous frame, so
+calling it twice with the same value yields the same pose. That is deliberately different from
 `JointController`, which accumulates for animation loops.
 
 ## Resources
@@ -137,7 +138,6 @@ spawning a process.
 
 ## Not implemented
 
-- No prismatic translation: `setPosition` is drafted but joints are only *posed* as rotations.
 - The server holds no live stream, deliberately: `twinkit_simulate_telemetry` feeds one frame at a
   time. A socket to a plant does not belong inside an agent session; the host application uses
   `TelemetryLink` from `@twinkit/runtime` instead.

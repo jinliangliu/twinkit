@@ -88,7 +88,7 @@ TwinKit deliberately avoids embedding a full physics engine. A matrix/quaternion
 | `revolute` | rotation around a local axis | angular range in degrees |
 | `prismatic` | translation along a local axis | linear travel range |
 
-Each constraint may declare a `dataBinding`, a signal path resolved by the runtime at load time. Telemetry updates the joint value; the solver clamps it to the declared limits before applying it to the scene node. The solver never infers or writes physical state on its own.
+Each constraint may declare a `dataBinding`, a signal path resolved by the runtime at load time. Telemetry updates the joint value; the solver clamps it to the declared limits before applying it to the scene node. A revolute value is an angle in degrees; a prismatic value is a travel in metres. Both are solved from the *authored* transform (`poseJointWithConstraint`), so replaying a frame — or receiving frames out of order — cannot accumulate drift. The solver never infers or writes physical state on its own.
 
 ## 5. Asynchronous asset pipeline
 

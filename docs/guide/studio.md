@@ -18,7 +18,8 @@ parents, so an import arrives in the same shape as the source CAD.
 **Assembly workspace** is a scene tree, a viewport and an inspector over the same draft object. The
 tree shows parent/child structure and badges for joints and bindings. The inspector edits the parent,
 position, authored rotation, joint type, axis, travel limits and telemetry signal. Selecting a joint
-also reveals a preview slider that poses the part without touching the document.
+also reveals a preview slider that poses the part without touching the document: a revolute joint
+turns by degrees, a prismatic joint slides by metres.
 
 ## The library is data
 
@@ -64,6 +65,11 @@ Preflight runs the runtime's own checks before any file is offered:
 The export button stays available when a check fails — with a warning — because an operator may need
 to hand a draft to someone else. The status bar and the publish panel both say whether the runtime
 will accept it.
+
+**Import** closes the loop. Picking an `Assembly_Definition.json` validates it with the same parser
+the runtime uses, converts it into a draft and reports any asset the library does not carry — the
+document still opens, but those parts cannot be mounted until the asset is published. Export alone
+would have made Studio a one-way door.
 
 ## Safety boundary
 

@@ -2,10 +2,10 @@ import {
   buildSceneGraph,
   findJointConstraint,
   findNodesByBinding,
-  poseJoint,
+  poseJointWithConstraint,
   resolveAssets,
-  setJointValue,
   type AssetResolution,
+  type AuthoredPose,
   type JointPose,
   type SceneNode,
 } from '@twinkit/core';
@@ -17,6 +17,7 @@ import {
   type AssemblyDefinition,
   type AssetBounds,
   type AssetManifest,
+  type Constraint,
   type ControlRequestPayload,
   type Quat,
   type TelemetryPayload,
@@ -39,7 +40,9 @@ export interface RuntimeOptions {
 /** Pose of one joint after a frame was applied. */
 export interface JointState {
   nodeId: string;
+  /** Effective value: degrees for revolute, metres for prismatic. */
   jointValue: number;
+  position: Vec3;
   rotation: Quat;
   localMatrix: number[] | undefined;
 }
@@ -58,11 +61,13 @@ export class TwinRuntime {
 
   private readonly onControlRequest?: (request: ControlRequestPayload) => void;
   /**
-   * Rotation as authored in the definition, captured before any frame is
-   * applied. Every pose is derived from this, never from the previous frame,
-   * so applying a frame twice — or applying them out of order — cannot drift.
+   * Rotation and position as authored in the definition, captured before any
+   * frame is applied. Every pose is derived from these, never from the
+   * previous frame, so applying a frame twice — or applying them out of
+   * order — cannot drift. Position matters once a prismatic joint translates.
    */
   private readonly authoredRotations = new Map<string, Quat>();
+  private readonly authoredPositions = new Map<string, Vec3>();
 
   constructor(options: RuntimeOptions) {
     this.definition = parseAssemblyDefinition(options.definition);
@@ -73,6 +78,7 @@ export class TwinRuntime {
     this.scene = buildSceneGraph(this.definition);
     for (const node of this.definition.nodes) {
       this.authoredRotations.set(node.id, [...node.transform.rotation] as Quat);
+      this.authoredPositions.set(node.id, [...node.transform.position] as Vec3);
     }
     this.onControlRequest = options.onControlRequest;
   }
@@ -114,25 +120,38 @@ export class TwinRuntime {
     return this.authoredRotations.get(nodeId);
   }
 
+  /** Placement the designer authored, before any telemetry moved the node. */
+  authoredPoseOf(nodeId: string): AuthoredPose | undefined {
+    const position = this.authoredPositions.get(nodeId);
+    const rotation = this.authoredRotations.get(nodeId);
+    return position && rotation ? { position, rotation } : undefined;
+  }
+
   /**
-   * Rotate one joint to an absolute angle in degrees and update its local
-   * matrix. Derived from the authored rotation, so it is idempotent. Throws
-   * for an unknown node; a prismatic joint has no rotation to solve for.
+   * Move one joint to an absolute value and update its local matrix.
+   *
+   * A revolute constraint takes degrees, a prismatic constraint takes metres;
+   * both are clamped to the declared limits. The pose is derived from the
+   * authored placement, so the call is idempotent. Pass `axis` to move a node
+   * that carries no constraint at all.
    */
-  poseNode(nodeId: string, degrees: number, axis?: Vec3): JointPose {
+  poseNode(nodeId: string, value: number, axis?: Vec3): JointPose {
     const node = this.scene.find((candidate) => candidate.id === nodeId);
     if (!node) {
       throw new Error(`Unknown node: ${nodeId}`);
     }
 
-    const constraint = findJointConstraint(node);
-    if (constraint?.type === 'prismatic') {
-      throw new Error(`Node "${nodeId}" is prismatic; TwinKit poses revolute joints only.`);
+    let constraint = findJointConstraint(node);
+    if (axis) {
+      const override: Constraint = { type: 'revolute', axis: [...axis] as Vec3 };
+      constraint = constraint ? { ...constraint, axis: [...axis] as Vec3 } : override;
+    }
+    if (!constraint) {
+      throw new Error(`Node "${nodeId}" has no joint constraint; pass an axis to move it explicitly.`);
     }
 
-    const resolvedAxis = axis ?? constraint?.axis;
-    const authored = this.authoredRotations.get(nodeId) ?? node.rotation;
-    return poseJoint(node, authored, resolvedAxis, degrees);
+    const authored = this.authoredPoseOf(nodeId) ?? { position: node.position, rotation: node.rotation };
+    return poseJointWithConstraint(node, authored, constraint, value);
   }
 
   /** Current pose of every node, for HUDs, inspectors and agents. */
@@ -140,6 +159,7 @@ export class TwinRuntime {
     return this.scene.map((node) => ({
       nodeId: node.id,
       jointValue: node.jointValue,
+      position: node.position,
       rotation: node.rotation,
       localMatrix: node.localMatrix,
     }));
@@ -148,9 +168,9 @@ export class TwinRuntime {
   /**
    * Apply a telemetry frame to all nodes bound to its signal.
    *
-   * Revolute joints are posed, so `localMatrix` is render-ready when this
-   * returns. Prismatic joints record the value but keep their authored
-   * placement until translation support lands.
+   * Revolute joints rotate, prismatic joints translate, so `localMatrix` is
+   * render-ready when this returns. The value is in the joint's own unit:
+   * degrees for revolute, metres for prismatic.
    */
   applyTelemetry(payload: TelemetryPayload | unknown): SceneNode[] {
     if (!isTelemetryPayload(payload)) {
@@ -159,12 +179,8 @@ export class TwinRuntime {
     const targets = findNodesByBinding(this.scene, payload.signal);
     for (const node of targets) {
       const constraint = findJointConstraint(node);
-      if (constraint?.type === 'prismatic') {
-        setJointValue(node, payload.value);
-        continue;
-      }
-      const authored = this.authoredRotations.get(node.id) ?? node.rotation;
-      poseJoint(node, authored, constraint?.axis, payload.value);
+      const authored = this.authoredPoseOf(node.id) ?? { position: node.position, rotation: node.rotation };
+      poseJointWithConstraint(node, authored, constraint, payload.value);
     }
     return targets;
   }

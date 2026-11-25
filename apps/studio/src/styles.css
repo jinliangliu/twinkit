@@ -644,6 +644,11 @@ input[type="number"].input {
   gap: 6px;
 }
 
+/* The import control is driven by a button, so the native input never shows. */
+.file-picker {
+  display: none;
+}
+
 .btn {
   border: 1px solid var(--line);
   background: var(--panel-raised);

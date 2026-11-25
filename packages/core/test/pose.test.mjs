@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { poseJoint } from '../dist/index.js';
+import { poseJoint, poseJointWithConstraint } from '../dist/index.js';
 
 const node = (overrides = {}) => ({
   id: 'valve_handwheel_01',
@@ -48,4 +48,61 @@ test('posing is idempotent, unlike an accumulating controller', () => {
 
 test('rejects non-finite angles', () => {
   assert.throws(() => poseJoint(node(), [0, 0, 0, 1], [0, 1, 0], Number.NaN), /finite/);
+});
+
+const authored = (position = [0, 0.4, 0], rotation = [0, 0, 0, 1]) => ({ position, rotation });
+const prismatic = (overrides = {}) => ({
+  type: 'prismatic',
+  axis: [0, 1, 0],
+  limits: [0, 0.2],
+  ...overrides,
+});
+
+test('a prismatic constraint slides the node along its axis', () => {
+  const target = node({ constraints: [prismatic()] });
+  const pose = poseJointWithConstraint(target, authored(), target.constraints[0], 0.15);
+
+  assert.equal(pose.motion, 'prismatic');
+  assert.equal(pose.posed, true);
+  assert.equal(pose.clamped, false);
+  assert.deepEqual(pose.rotation, [0, 0, 0, 1]);
+  assert.ok(close(pose.position[1], 0.55));
+  assert.deepEqual(pose.localMatrix.slice(12, 15), [0, 0.55, 0]);
+});
+
+test('prismatic travel follows the authored rotation, like the revolute axis does', () => {
+  // Authored 90 degrees about Z maps the local X axis onto world Y.
+  const rotation = [0, 0, Math.SQRT1_2, Math.SQRT1_2];
+  const target = node({ position: [0, 0, 0], rotation, constraints: [prismatic({ axis: [1, 0, 0], limits: [0, 1] })] });
+  const pose = poseJointWithConstraint(
+    target,
+    authored([0, 0, 0], rotation),
+    target.constraints[0],
+    0.25,
+  );
+
+  assert.ok(close(pose.position[0], 0));
+  assert.ok(close(pose.position[1], 0.25));
+  assert.ok(close(pose.position[2], 0));
+});
+
+test('prismatic travel clamps to the declared range and does not accumulate', () => {
+  const target = node({ constraints: [prismatic()] });
+  const first = poseJointWithConstraint(target, authored(), target.constraints[0], 0.5);
+  assert.equal(first.jointValue, 0.2);
+  assert.equal(first.clamped, true);
+
+  const second = poseJointWithConstraint(target, authored(), target.constraints[0], 0.5);
+  assert.deepEqual(second.localMatrix, first.localMatrix);
+  assert.ok(close(second.position[1], 0.6));
+});
+
+test('a fixed constraint records the value but keeps the authored placement', () => {
+  const target = node({ constraints: [{ type: 'fixed', axis: [0, 1, 0] }] });
+  const pose = poseJointWithConstraint(target, authored(), target.constraints[0], 42);
+
+  assert.equal(pose.posed, false);
+  assert.equal(pose.motion, undefined);
+  assert.equal(pose.jointValue, 42);
+  assert.deepEqual(pose.position, [0, 0.4, 0]);
 });

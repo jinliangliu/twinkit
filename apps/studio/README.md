@@ -26,13 +26,15 @@ authored offsets and their mesh indices; a part can be added individually or the
   matches the document being edited. Reparenting a part moves it in the tree, not across the scene.
 - *Inspector* — parent, numeric position, authored rotation (axis + degrees, with a world position
   readout), joint type, joint axis, travel limits and telemetry signal. A revolute or prismatic joint
-  also gets a **preview slider**: it poses the part in the viewport and is never written into the
-  published document.
+  also gets a **preview slider**: it poses the part in the viewport — rotating in degrees, sliding in
+  metres — and is never written into the published document.
 
 **Publish** — runs `validateAssemblyDefinition` and `resolveAssets` before offering a file, which are
 the same checks the runtime runs on load. Editor-only findings stay warnings: a joint with no signal,
 a part referenced twice (one GLB node cannot render twice), or an asset referenced without
-`assetNodeId`.
+`assetNodeId`. The same panel **imports** an existing definition: it is validated, opened as a draft
+and names any asset the library does not carry, so an exported document can be edited again instead
+of being a one-way trip.
 
 ## Layout
 
@@ -79,7 +81,9 @@ edit is mirrored to `localStorage` and wins over the seed on the next visit; **N
 ## Verified
 
 Headless Edge against the production build: the seeded example renders 4 parts; its 2 joints and 2
-bindings survive the round trip; exporting produces a 4-node document that re-passes validation;
-reparenting the handwheel from the stem to the body keeps its world position at `0.000, 0.900,
-0.000`; the preview slider rotates the wrapper matrix to `[0.707, 0, −0.707, …]` at 45° and back to
-identity at 0°; and switching views keeps the WebGL context and canvas alive.
+bindings survive the round trip; exporting produces a 4-node document that re-passes validation and
+importing it back reproduces the same tree; reparenting the handwheel from the stem to the body keeps
+its world position at `0.000, 0.900, 0.000`; the preview slider rotates the wrapper matrix to
+`[0.707, 0, −0.707, …]` at 45° and back to identity at 0°; switching a joint to prismatic slides it
+along its axis by the requested metres instead of rotating it; and switching views keeps the WebGL
+context and canvas alive.
