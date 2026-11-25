@@ -536,6 +536,29 @@ export class ViewerScene {
     return matrix;
   }
 
+  /** True when at least one corner of `box` survives the section plane. */
+  private anyCornerKept(box: { min: Vec3; max: Vec3 }): boolean {
+    const bounds = this.modelBounds;
+    if (!bounds) return true;
+
+    const axis = this.section.axis === 'x' ? 0 : this.section.axis === 'y' ? 1 : 2;
+    const center = (bounds.min[axis]! + bounds.max[axis]!) / 2;
+    const half = Math.max(1e-3, (bounds.max[axis]! - bounds.min[axis]!) / 2);
+    const position = center - this.section.offset * half * 1.15;
+    const cameraSide = Math.sign(this.eye().eye[axis] - position) || 1;
+
+    for (const x of [box.min[0], box.max[0]]) {
+      for (const y of [box.min[1], box.max[1]]) {
+        for (const z of [box.min[2], box.max[2]]) {
+          const point: Vec3 = [x, y, z];
+          // The kept half is the one the camera is *not* on.
+          if (Math.sign(point[axis]! - position) !== cameraSide) return true;
+        }
+      }
+    }
+    return false;
+  }
+
   private cameraMatrices(
     width: number,
     height: number,
@@ -631,6 +654,13 @@ export class ViewerScene {
     }
     const box = this.worldBox(nodeId);
     if (!box) {
+      this.overlay.hidden = true;
+      return;
+    }
+
+    // A part the section plane removed from view must not keep its brackets:
+    // an outline around empty space reads as a rendering bug.
+    if (this.section.enabled && !this.anyCornerKept(box)) {
       this.overlay.hidden = true;
       return;
     }
