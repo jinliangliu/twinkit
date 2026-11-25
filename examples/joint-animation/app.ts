@@ -7,7 +7,7 @@ import { webgl2Adapter } from '@luma.gl/webgl';
 import { Matrix4 } from '@math.gl/core';
 import { boundsCenter, boundsRadius, composeLocalMatrix, JointController } from '@twinkit/core';
 import type { ControlRequestPayload } from '@twinkit/protocol';
-import { TwinRuntime } from '@twinkit/runtime';
+import { createWebSocketSource, TelemetryLink, TwinRuntime } from '@twinkit/runtime';
 
 import definition from '../valve-assembly/Assembly_Definition.json';
 // Bundled as a hashed asset so both `vite dev` and `vite preview` resolve it.
@@ -18,6 +18,7 @@ const viewport = document.getElementById('viewport') as HTMLDivElement;
 const log = document.getElementById('log') as HTMLPreElement;
 const openButton = document.getElementById('open-valve') as HTMLButtonElement;
 const autoButton = document.getElementById('auto-rotate') as HTMLButtonElement;
+const linkState = document.getElementById('link-state') as HTMLSpanElement;
 
 /**
  * Injected control callback. This is a mock backend adapter: it logs the
@@ -28,7 +29,9 @@ const onControlCommand = (request: ControlRequestPayload): void => {
   const operatorCommand = { command: 'OPEN', target: 'valve_01' };
   console.log('control command', operatorCommand);
   console.log('protocol request', request);
-  log.textContent = `control command: ${JSON.stringify(operatorCommand)}\nprotocol: ${JSON.stringify(request)}`;
+  currentLines[0] = `control command: ${JSON.stringify(operatorCommand)}`;
+  currentLines[1] = `protocol: ${JSON.stringify(request)}`;
+  renderLog();
 };
 
 const runtime = new TwinRuntime({ definition, assets: [assetManifest], onControlRequest: onControlCommand });
@@ -87,9 +90,30 @@ const eye = [
   center[2] + (direction[2] / directionLength) * distance,
 ];
 
-let mode: 'auto' | 'button' = 'auto';
+const summaryLines = [
+  `asset ${assetManifest.assetId} v${assetManifest.version}: ${runtime.assetResolution.triangleCount} triangles`,
+  `bindings ${runtime.assetResolution.bindings.length}/${runtime.definition.nodes.length}, unresolved ${runtime.assetResolution.unresolved.length}`,
+  `bounds ${bounds ? bounds.min.map((value) => value.toFixed(2)).join(',') : 'n/a'} .. ${
+    bounds ? bounds.max.map((value) => value.toFixed(2)).join(',') : 'n/a'
+  }`,
+];
+
+/** First two lines are the current event; the rest is transport state. */
+const currentLines: string[] = ['mode=auto', 'frames 0'];
+
+function renderLog(): void {
+  log.textContent = [...summaryLines, ...currentLines].join('\n');
+}
+
+const liveUrl = new URLSearchParams(location.search).get('ws');
+let mode: 'auto' | 'button' | 'live' = liveUrl ? 'live' : 'auto';
 let commandedAngle = 90;
 let displayedAngle = 0;
+
+function setLinkState(text: string, tone: 'idle' | 'live' | 'warn'): void {
+  linkState.textContent = text;
+  linkState.dataset.tone = tone;
+}
 
 openButton.addEventListener('click', () => {
   runtime.requestControl({
@@ -105,8 +129,50 @@ openButton.addEventListener('click', () => {
 
 autoButton.addEventListener('click', () => {
   mode = 'auto';
-  log.textContent = 'Auto oscillation: 0–90 degrees.';
+  currentLines[0] = 'Auto oscillation: 0-90 degrees.';
+  renderLog();
 });
+
+let liveLink: TelemetryLink | undefined;
+
+if (liveUrl) {
+  // Buttons would fight the stream, so live mode owns the joint.
+  openButton.disabled = true;
+  autoButton.disabled = true;
+  openButton.title = 'Live telemetry is driving the joint';
+  autoButton.title = 'Live telemetry is driving the joint';
+  currentLines[0] = `connecting to ${liveUrl}`;
+  setLinkState('connecting', 'idle');
+
+  const link: TelemetryLink = new TelemetryLink(runtime, {
+    staleAfterMs: 2000,
+    onFrame: (frame) => {
+      currentLines[0] = `live ${frame.signal} = ${frame.value.toFixed(1)} deg`;
+      currentLines[1] = `applied ${link.stats.applied}/${link.stats.received} frames, moved ${frame.nodeIds.join(', ')}`;
+      setLinkState(`live ${frame.value.toFixed(0)} deg`, 'live');
+      renderLog();
+    },
+    onStatus: (status, detail) => {
+      currentLines[1] = `link ${status}${detail ? ` (${detail})` : ''}`;
+      if (status === 'live') setLinkState('live', 'live');
+      else if (status === 'closed') setLinkState('closed', 'warn');
+      else if (status === 'retrying') setLinkState('retrying', 'warn');
+      console.log('telemetry status', status, detail ?? '');
+      renderLog();
+    },
+    // A frame that does not match the contract is worth seeing, not hiding.
+    onError: (error) => console.warn('telemetry', error.message),
+    onReject: (reason) => console.warn('telemetry frame rejected', reason),
+  });
+
+  link.connect(createWebSocketSource({ url: liveUrl, maxRetries: Infinity }));
+  window.addEventListener('beforeunload', () => link.stop());
+  liveLink = link;
+  console.log('telemetry link', liveUrl);
+}
+
+// Exposed for the headless smoke test and for poking at state in DevTools.
+(window as unknown as { __twinkit?: unknown }).__twinkit = { runtime, link: liveLink };
 
 const lighting = {
   lights: [
@@ -127,13 +193,17 @@ const loop = new AnimationLoop({
     ].join('\n');
   },
   onRender({ device: renderDevice, canvasContext, time, width, height }: AnimationProps) {
-    displayedAngle = mode === 'auto'
-      ? 45 + 45 * Math.sin(time / 1200)
-      : displayedAngle + (commandedAngle - displayedAngle) * 0.08;
+    if (mode !== 'live') {
+      displayedAngle = mode === 'auto'
+        ? 45 + 45 * Math.sin(time / 1200)
+        : displayedAngle + (commandedAngle - displayedAngle) * 0.08;
+      // In live mode the telemetry link already posed the node from the last
+      // frame, so touching the controller here would fight the stream.
+      controller.updateAngle(displayedAngle);
+    }
 
-    controller.updateAngle(displayedAngle);
-    // The controller writes the child's local matrix, so the quaternion never
-    // has to be converted back into Euler angles for the scenegraph node.
+    // Both paths end in `localMatrix`, which is the only thing the renderer
+    // reads: the controller and the link write the same field.
     if (handwheelState.localMatrix) handwheel.setMatrix(new Matrix4(handwheelState.localMatrix));
 
     const viewMatrix = new Matrix4().lookAt({

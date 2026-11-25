@@ -2,11 +2,11 @@
 
 **Assemble, bind, and control your industrial assets in the browser. Powered by WebGPU.**
 
-> **Status: Phase 1 alpha.** Contracts, asset pipeline, joint math and a browser smoke test are working: STEP converts to a Draco GLB plus a validated asset manifest, and the example renders it with luma.gl while a `JointController` rotates the handwheel. Studio UI, CesiumJS integration and WebGPU production rendering are not implemented. Do not use it for production control.
+> **Status: Phase 1 alpha.** The P0 loop is closed: STEP converts to a Draco GLB plus a validated asset manifest, the example renders it with luma.gl, and joints follow either the `JointController` or a live WebSocket telemetry stream with reconnect and staleness detection. Studio UI, CesiumJS integration and WebGPU production rendering are not implemented. Do not use it for production control.
 
 TwinKit is an Apache-2.0 open-source toolkit for building industrial digital twins. It turns CAD-derived assets into semantically assembled, data-driven 3D scenes, and connects macro GIS views with micro equipment views through one versioned definition file.
 
-[Architecture](./ARCHITECTURE.md) · [中文说明](./README.zh-CN.md) · [MCP server](./packages/mcp/README.md) · [Assembly example](./examples/valve-assembly/Assembly_Definition.json) · [Joint animation smoke test](./examples/joint-animation/README.md)
+[Architecture](./ARCHITECTURE.md) · [中文说明](./README.zh-CN.md) · [MCP server](./packages/mcp/README.md) · [Live telemetry](./docs/guide/telemetry.md) · [Assembly example](./examples/valve-assembly/Assembly_Definition.json) · [Joint animation smoke test](./examples/joint-animation/README.md)
 
 ## The problem it solves
 
@@ -47,7 +47,7 @@ twinkit/
 ├── examples/
 │   ├── valve-assembly/   # reference definition
 │   └── joint-animation/  # luma.gl + GLTFLoader smoke test
-├── scripts/           # STEP -> Draco GLB + asset.manifest.json pipeline
+├── scripts/           # STEP -> Draco GLB pipeline, mock telemetry gateway
 ├── docs/              # VitePress documentation site
 ├── docker-compose.yml # local PostgreSQL + Redis
 └── README.md
@@ -68,9 +68,16 @@ pnpm --filter @twinkit/example-joint-animation dev
 
 # 3. Expose the workspace to an agent over MCP (stdio)
 pnpm mcp
+
+# 4. Publish simulated telemetry and drive the example with it
+pnpm gateway                       # ws://127.0.0.1:8787, 10 Hz
+pnpm --filter @twinkit/example-joint-animation dev
+# http://127.0.0.1:5173/?ws=ws://127.0.0.1:8787
 ```
 
 Verified on a real CAx-IF AP214 part: `sg1-c5-214.stp` 23,354 B → `model.glb` 4,128 B (1,952 triangles, −82.3%), with the STEP tree preserved in the manifest. See [asset pipeline](./docs/guide/asset-pipeline.md).
+
+Verified in headless Chromium against the production build: a real WebSocket feed moved the handwheel from 16.1° to 85.7° inside 1.6 s (29/29 frames applied, 0 rejected), and killing the gateway flipped the link to `retrying` before it reconnected and resumed at 41.1°. See [live telemetry](./docs/guide/telemetry.md).
 
 ## Packages
 
@@ -78,7 +85,7 @@ Verified on a real CAx-IF AP214 part: `sg1-c5-214.stp` 23,354 B → `model.glb` 
 | --- | --- | --- |
 | `@twinkit/protocol` | Assembly definition and asset manifest contracts, guards, telemetry/command payloads | Schema + `parseAssemblyDefinition` / `parseAssetManifest` available |
 | `@twinkit/core` | Scene graph, constraint math, asset binding, WebGPU rendering primitives | Graph helpers, `resolveAssets`, bounds and `JointController` available; renderer pending |
-| `@twinkit/runtime` | Definition + asset loading, data binding, GIS/micro camera handoff | Validated loading, asset resolution, telemetry binding and guarded control transport available; GIS pending |
+| `@twinkit/runtime` | Definition + asset loading, data binding, GIS/micro camera handoff | Validated loading, asset resolution, `poseNode`, `TelemetryLink` over WebSocket and a guarded control transport available; GIS pending |
 | `@twinkit/mcp` | Model Context Protocol server: workspace inspection, validation, joint and telemetry simulation | 10 tools, 6 resources, 2 prompts over stdio or Streamable HTTP |
 | `apps/studio` | Asset library, 3D assembly viewport, binding inspector | Planned |
 
@@ -148,7 +155,7 @@ Both contracts are guarded at runtime: duplicate node ids, dangling `parentId`, 
 
 ## Roadmap
 
-- **P0 — Core loop (PoC):** STEP-to-glTF pipeline, luma.gl scene tree and joint animation, WebSocket-driven valve demo.
+- **P0 — Core loop (PoC):** done. STEP-to-glTF pipeline, luma.gl scene tree, joint animation and a WebSocket-driven valve demo with reconnect and staleness handling.
 - **P1 — Platform:** Studio with socket snapping, PostgreSQL-backed definition versioning, production runtime.
 - **P2 — GIS and compute:** CesiumJS macro/micro handoff, WebGPU compute shaders for pressure fields and flow rendering.
 

@@ -15,7 +15,6 @@ import {
   validateAssetManifest,
   type AssetManifest,
   type AssemblyDefinition,
-  type Quat,
 } from '@twinkit/protocol';
 import { TwinRuntime } from '@twinkit/runtime';
 
@@ -72,8 +71,6 @@ export interface RuntimeSession {
   source: string;
   openedAt: string;
   runtime: TwinRuntime;
-  /** Authored rotation per node, so joint poses are computed from the design, not from the last frame. */
-  authoredRotations: Map<string, Quat>;
   warnings: string[];
 }
 
@@ -346,11 +343,6 @@ export class TwinWorkspace {
       assets: this.listAssets().map((record) => record.manifest),
     });
 
-    const authoredRotations = new Map<string, Quat>();
-    for (const node of definition.nodes) {
-      authoredRotations.set(node.id, [...node.transform.rotation] as Quat);
-    }
-
     const warnings: string[] = [];
     const resolution = runtime.assetResolution;
     if (resolution.unresolved.length > 0) {
@@ -372,7 +364,6 @@ export class TwinWorkspace {
       source: file ? `file:${file}` : source,
       openedAt: new Date().toISOString(),
       runtime,
-      authoredRotations,
       warnings,
     };
 

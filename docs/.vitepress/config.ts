@@ -18,6 +18,7 @@ export default defineConfig({
         items: [
           { text: 'Getting started', link: '/guide/getting-started' },
           { text: 'Asset pipeline', link: '/guide/asset-pipeline' },
+          { text: 'Live telemetry', link: '/guide/telemetry' },
           { text: 'Agent access (MCP)', link: '/guide/mcp' },
           { text: 'Architecture', link: '/guide/architecture' },
         ],

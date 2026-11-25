@@ -1,9 +1,12 @@
 import {
   buildSceneGraph,
+  findJointConstraint,
   findNodesByBinding,
+  poseJoint,
   resolveAssets,
   setJointValue,
   type AssetResolution,
+  type JointPose,
   type SceneNode,
 } from '@twinkit/core';
 import {
@@ -15,7 +18,9 @@ import {
   type AssetBounds,
   type AssetManifest,
   type ControlRequestPayload,
+  type Quat,
   type TelemetryPayload,
+  type Vec3,
 } from '@twinkit/protocol';
 
 export interface RuntimeOptions {
@@ -31,6 +36,14 @@ export interface RuntimeOptions {
   onControlRequest?: (request: ControlRequestPayload) => void;
 }
 
+/** Pose of one joint after a frame was applied. */
+export interface JointState {
+  nodeId: string;
+  jointValue: number;
+  rotation: Quat;
+  localMatrix: number[] | undefined;
+}
+
 /**
  * Phase 1 runtime shell: validates definitions and assets, builds the scene
  * graph and applies telemetry to bound joints. Rendering and CesiumJS handoff
@@ -44,6 +57,12 @@ export class TwinRuntime {
   readonly bounds?: AssetBounds;
 
   private readonly onControlRequest?: (request: ControlRequestPayload) => void;
+  /**
+   * Rotation as authored in the definition, captured before any frame is
+   * applied. Every pose is derived from this, never from the previous frame,
+   * so applying a frame twice — or applying them out of order — cannot drift.
+   */
+  private readonly authoredRotations = new Map<string, Quat>();
 
   constructor(options: RuntimeOptions) {
     this.definition = parseAssemblyDefinition(options.definition);
@@ -52,6 +71,9 @@ export class TwinRuntime {
     this.assets = this.assetResolution.assets;
     this.bounds = this.assetResolution.bounds;
     this.scene = buildSceneGraph(this.definition);
+    for (const node of this.definition.nodes) {
+      this.authoredRotations.set(node.id, [...node.transform.rotation] as Quat);
+    }
     this.onControlRequest = options.onControlRequest;
   }
 
@@ -87,13 +109,63 @@ export class TwinRuntime {
     throw new Error(`Unresolved asset bindings: ${detail}`);
   }
 
-  /** Apply a telemetry frame to all nodes bound to its signal. */
+  /** Rotation the designer authored, before any telemetry moved the node. */
+  authoredRotationOf(nodeId: string): Quat | undefined {
+    return this.authoredRotations.get(nodeId);
+  }
+
+  /**
+   * Rotate one joint to an absolute angle in degrees and update its local
+   * matrix. Derived from the authored rotation, so it is idempotent. Throws
+   * for an unknown node; a prismatic joint has no rotation to solve for.
+   */
+  poseNode(nodeId: string, degrees: number, axis?: Vec3): JointPose {
+    const node = this.scene.find((candidate) => candidate.id === nodeId);
+    if (!node) {
+      throw new Error(`Unknown node: ${nodeId}`);
+    }
+
+    const constraint = findJointConstraint(node);
+    if (constraint?.type === 'prismatic') {
+      throw new Error(`Node "${nodeId}" is prismatic; TwinKit poses revolute joints only.`);
+    }
+
+    const resolvedAxis = axis ?? constraint?.axis;
+    const authored = this.authoredRotations.get(nodeId) ?? node.rotation;
+    return poseJoint(node, authored, resolvedAxis, degrees);
+  }
+
+  /** Current pose of every node, for HUDs, inspectors and agents. */
+  jointStates(): JointState[] {
+    return this.scene.map((node) => ({
+      nodeId: node.id,
+      jointValue: node.jointValue,
+      rotation: node.rotation,
+      localMatrix: node.localMatrix,
+    }));
+  }
+
+  /**
+   * Apply a telemetry frame to all nodes bound to its signal.
+   *
+   * Revolute joints are posed, so `localMatrix` is render-ready when this
+   * returns. Prismatic joints record the value but keep their authored
+   * placement until translation support lands.
+   */
   applyTelemetry(payload: TelemetryPayload | unknown): SceneNode[] {
     if (!isTelemetryPayload(payload)) {
       throw new TypeError('Invalid telemetry payload.');
     }
     const targets = findNodesByBinding(this.scene, payload.signal);
-    for (const node of targets) setJointValue(node, payload.value);
+    for (const node of targets) {
+      const constraint = findJointConstraint(node);
+      if (constraint?.type === 'prismatic') {
+        setJointValue(node, payload.value);
+        continue;
+      }
+      const authored = this.authoredRotations.get(node.id) ?? node.rotation;
+      poseJoint(node, authored, constraint?.axis, payload.value);
+    }
     return targets;
   }
 
@@ -114,3 +186,7 @@ export class TwinRuntime {
     this.onControlRequest(payload);
   }
 }
+
+// Telemetry transport lives in its own module; re-exported so `@twinkit/runtime`
+// is the single import a host application needs.
+export * from './telemetry.js';

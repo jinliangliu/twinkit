@@ -46,6 +46,7 @@ twinkit/
 ├── apps/
 │   └── studio/        # asset library + 3D assembly workspace
 ├── examples/          # reference assemblies, e.g. single valve
+├── scripts/           # STEP -> GLB pipeline, mock telemetry gateway
 ├── docs/              # VitePress documentation site
 ├── docker-compose.yml # local PostgreSQL + Redis
 └── README.md
@@ -197,12 +198,39 @@ ones. HTTP is stateless at the transport layer (one server per request) but shar
 concurrent clients share the active assembly — acceptable for a single-operator tool, documented as a
 limitation rather than hidden.
 
-## 9. Industrial safety boundary
+## 9. Telemetry transport
+
+A twin that is not fed is a screenshot. `TelemetryLink` in `@twinkit/runtime` binds one runtime to one
+frame source and owns the four decisions that make a stream safe to render:
+
+1. **Contract.** Every frame passes the same guard the rest of the system uses. A malformed frame is
+   counted and dropped; it cannot half-apply.
+2. **Ordering.** Frames are ordered per signal by the producer's `ts`. A late packet is dropped rather
+   than rewinding a joint, because a visual jump reads as a mechanical fault to an operator.
+3. **Derivation.** Revolute joints are re-posed from the authored rotation, never from the previous
+   frame. Dropped frames therefore leave no accumulated error, which is why the same function serves
+   both live data and an agent's `set_joint`.
+4. **Freshness.** `isStale()` is measured on the consumer's clock, so a gateway with a skewed clock
+   cannot make a dead stream look alive. "No data yet" and "data stopped" are distinct from `0°`.
+
+**Source abstraction.** `TelemetrySource` is `start(handlers)` / `stop()`. `WebSocketTelemetrySource`
+implements it with capped exponential backoff and resets the attempt counter on a successful open; an
+SSE client or MQTT bridge is the same two methods. The link itself owns no timer.
+
+**Read-only by construction.** The transport has no `send` method. A socket that can both read and
+write is a path from a page to equipment; control intents keep travelling through
+`TwinRuntime.requestControl` to the business backend, with a nonce and an approval step.
+
+**Simulation is a first-class citizen.** `scripts/mock-gateway.js` publishes a deterministic signal
+over a zero-dependency RFC 6455 server, so the demo, the docs and the tests all exercise a real socket
+without a PLC, a broker or a cloud account. It accepts no commands.
+
+## 10. Industrial safety boundary
 
 1. **Zero-trust control chain.** A browser click never reaches a PLC directly. Backend validates token, permissions and business state; an industrial gateway (e.g. OPC UA) performs the actuation.
 2. **Throttling and idempotency.** Client throttles continuous input; backend deduplicates by `nonce` and rejects stale or out-of-order commands.
 3. **Model confidentiality.** Open-source distribution ships generic test models. Real CAD assets stay in private storage with signed, time-limited URLs.
 
-## 10. Local infrastructure
+## 11. Local infrastructure
 
 `docker-compose.yml` starts development-only PostgreSQL 16 and Redis 7. Default credentials are for local development and must not be reused in any deployed environment.

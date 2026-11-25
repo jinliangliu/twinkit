@@ -1,5 +1,7 @@
 import type { AssemblyDefinition, Constraint, Quat, Vec3 } from '@twinkit/protocol';
 
+import { clampJointValue } from './pose.js';
+
 /**
  * Phase 0 scene node. Phase 1 attaches a luma.gl model instance and GPU
  * resources to this record; no rendering API is exposed yet.
@@ -20,15 +22,7 @@ export interface SceneNode {
 
 export * from './assets.js';
 export * from './joint-controller.js';
-
-/** Clamp a joint value to the constraint's declared range. */
-export function clampJointValue(constraint: Constraint, value: number): number {
-  if (!constraint.limits) return value;
-  const min = constraint.limits[0];
-  const max = constraint.limits[1];
-  if (min === undefined || max === undefined) return value;
-  return Math.min(max, Math.max(min, value));
-}
+export * from './pose.js';
 
 /** Build a runtime scene graph from a validated assembly definition. */
 export function buildSceneGraph(definition: AssemblyDefinition): SceneNode[] {

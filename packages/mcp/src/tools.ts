@@ -22,6 +22,7 @@ import {
   boundsCenter,
   boundsRadius,
   composeLocalMatrix,
+  findJointConstraint,
   multiplyQuaternion,
   normalizeAxis,
   type SceneNode,
@@ -29,13 +30,11 @@ import {
 import {
   isControlRequestPayload,
   validateAssemblyDefinition,
-  type Constraint,
   type Quat,
   type Vec3,
 } from '@twinkit/protocol';
 import { z } from 'zod';
 
-import { poseJoint } from './pose.js';
 import { SAFETY_POSTURE } from './safety.js';
 import type { RuntimeSession, TwinWorkspace } from './workspace.js';
 
@@ -80,13 +79,8 @@ async function guard(run: () => Promise<unknown> | unknown): Promise<ToolRespons
 const vec3Schema = z.tuple([z.number(), z.number(), z.number()]);
 const quatSchema = z.tuple([z.number(), z.number(), z.number(), z.number()]);
 
-/** The constraint that drives a node's pose, if any. */
-function jointConstraint(node: SceneNode): Constraint | undefined {
-  return node.constraints.find((constraint) => constraint.type !== 'fixed');
-}
-
 function describeNode(node: SceneNode, authored?: Quat): Record<string, unknown> {
-  const constraint = jointConstraint(node);
+  const constraint = findJointConstraint(node);
   return {
     nodeId: node.id,
     parentId: node.parentId ?? null,
@@ -108,7 +102,7 @@ function describeNode(node: SceneNode, authored?: Quat): Record<string, unknown>
 }
 
 function assemblyReport(session: RuntimeSession): Record<string, unknown> {
-  const { runtime, authoredRotations } = session;
+  const { runtime } = session;
   const { definition } = runtime;
   const resolution = runtime.assetResolution;
 
@@ -167,7 +161,7 @@ function assemblyReport(session: RuntimeSession): Record<string, unknown> {
     nodes: definition.nodes.map((node) => {
       const scene = runtime.scene.find((candidate) => candidate.id === node.id);
       return scene
-        ? describeNode(scene, authoredRotations.get(node.id))
+        ? describeNode(scene, runtime.authoredRotationOf(node.id))
         : { nodeId: node.id, missing: true };
     }),
     warnings: session.warnings,
@@ -318,7 +312,7 @@ export function registerTools(server: McpServer, workspace: TwinWorkspace, optio
         return {
           assemblyId: session.assemblyId,
           nodes: session.runtime.scene.map((node) => {
-            const pose = describeNode(node, session.authoredRotations.get(node.id));
+            const pose = describeNode(node, session.runtime.authoredRotationOf(node.id));
             return {
               ...pose,
               localMatrix: node.localMatrix ?? null,
@@ -352,29 +346,28 @@ export function registerTools(server: McpServer, workspace: TwinWorkspace, optio
           );
         }
 
-        const constraint = jointConstraint(node);
+        const constraint = findJointConstraint(node);
         if (constraint?.type === 'prismatic') {
           throw new Error(
             `Node "${nodeId}" has a prismatic constraint; only revolute rotation is posed over MCP today.`,
           );
         }
 
-        const resolvedAxis = axis ?? constraint?.axis;
-        if (!resolvedAxis) {
+        if (!axis && !constraint?.axis) {
           throw new Error(
             `Node "${nodeId}" has no revolute constraint. Pass axis to rotate it explicitly.`,
           );
         }
 
-        const authored = session.authoredRotations.get(nodeId) ?? node.rotation;
-        const pose = poseJoint(node, authored, resolvedAxis, degrees);
+        // Delegated to the runtime so the MCP tool, the example and the
+        // published runtime all pose a joint with the same code path.
+        const pose = session.runtime.poseNode(nodeId, degrees, axis);
 
         return {
           assemblyId: session.assemblyId,
           nodeId,
           requestedDegrees: degrees,
           ...pose,
-          axis: normalizeAxis(resolvedAxis),
           simulation: true,
         };
       }),
@@ -400,14 +393,17 @@ export function registerTools(server: McpServer, workspace: TwinWorkspace, optio
         const payload = { type: 'telemetry' as const, signal, value, ts: ts ?? Date.now() };
         const targets = session.runtime.applyTelemetry(payload);
 
+        // `applyTelemetry` already posed every revolute joint, so this only
+        // reports what moved rather than recomputing it.
         const moved = targets.map((node) => {
-          const constraint = jointConstraint(node);
-          if (constraint?.type !== 'revolute') {
-            return { nodeId: node.id, jointValue: node.jointValue, posed: false };
-          }
-          const authored = session.authoredRotations.get(node.id) ?? node.rotation;
-          const pose = poseJoint(node, authored, constraint.axis, node.jointValue);
-          return { nodeId: node.id, ...pose, posed: true };
+          const constraint = findJointConstraint(node);
+          return {
+            nodeId: node.id,
+            jointValue: node.jointValue,
+            rotation: node.rotation,
+            localMatrix: node.localMatrix ?? null,
+            posed: constraint?.type === 'revolute',
+          };
         });
 
         return {
@@ -450,7 +446,7 @@ export function registerTools(server: McpServer, workspace: TwinWorkspace, optio
         }
 
         const warnings: string[] = [];
-        const constraint = jointConstraint(node);
+        const constraint = findJointConstraint(node);
         if (!constraint) {
           warnings.push(`Node "${nodeId}" has no joint constraint; a backend must decide whether the command is legal.`);
         }

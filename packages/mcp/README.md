@@ -138,5 +138,7 @@ spawning a process.
 ## Not implemented
 
 - No prismatic translation: `setPosition` is drafted but joints are only *posed* as rotations.
-- No live telemetry transport: `applyTelemetry` is fed by hand.
+- The server holds no live stream, deliberately: `twinkit_simulate_telemetry` feeds one frame at a
+  time. A socket to a plant does not belong inside an agent session; the host application uses
+  `TelemetryLink` from `@twinkit/runtime` instead.
 - No authentication on stdio (the OS process boundary is the boundary); HTTP requires a bearer token.

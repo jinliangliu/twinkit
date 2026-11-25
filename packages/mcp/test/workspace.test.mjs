@@ -32,7 +32,7 @@ test('opens an assembly and resolves every binding', async () => {
   assert.equal(workspace.summary().activeAssemblyId, 'tyz_station_001');
 
   // Every node keeps its authored rotation so joint poses stay idempotent.
-  assert.deepEqual(session.authoredRotations.get('valve_handwheel_01'), [0, 0, 0, 1]);
+  assert.deepEqual(session.runtime.authoredRotationOf('valve_handwheel_01'), [0, 0, 0, 1]);
 });
 
 test('refuses paths outside the workspace root', async () => {

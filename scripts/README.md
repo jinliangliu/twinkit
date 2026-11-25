@@ -36,6 +36,20 @@ A STEP file that only references external part files (occurrences, no `ADVANCED_
 
 step2glb caps assemblies at 512 occurrences, 32 levels, 2M triangles/vertices and 16 MiB output. Larger plants must be split into per-equipment assets before conversion.
 
+## Mock telemetry gateway
+
+```bash
+pnpm gateway                                              # ws://127.0.0.1:8787, 10 Hz, sweep 0..90
+node scripts/mock-gateway.js --port 0 --hz 25 --scenario step --period 4000
+```
+
+Publishes `TelemetryPayload` frames on `PLC.valve_01_status` over a zero-dependency RFC 6455 server
+(`scripts/lib/ws-server.js`). `GET /health` reports connection and frame counts. Scenarios: `sweep`
+(cosine between min and max), `step` (half-period alternation), `idle` (held at min).
+
+The gateway is a **sensor simulator**: it emits telemetry and accepts no commands, so running it does
+not create a control path to anything. Use `--port 0` in tests to get a free port.
+
 ## Demo assets
 
 ```bash
