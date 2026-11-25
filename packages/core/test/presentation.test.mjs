@@ -6,6 +6,7 @@ import {
   obliqueNearPlane,
   sectionPlaneInView,
   sectionPlanePosition,
+  toZeroToOneClip,
   unionBoxes,
 } from '../dist/index.js';
 
@@ -114,6 +115,26 @@ test('the oblique projection replaces only the depth row', () => {
 test('a degenerate plane leaves the projection alone', () => {
   const projection = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
   assert.deepEqual(obliqueNearPlane(projection, [0, 0, 0, 0]), projection);
+});
+
+test('the depth range conversion moves z into [0, w] and keeps x/y', () => {
+  const gl = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1.001, -1, 0, 0, -0.2002, 0];
+  const wg = toZeroToOneClip(gl);
+
+  assert.deepEqual(wg.slice(0, 8), gl.slice(0, 8), 'x/y rows untouched');
+  assert.equal(wg[15], gl[15], 'w row untouched');
+  assert.ok(near(wg[10], 0.5 * -1.001 + 0.5 * -1));
+  assert.ok(near(wg[14], 0.5 * -0.2002));
+
+  // The section plane is the new near plane: after conversion it must sit at
+  // z = 0, which is exactly where WebGPU starts clipping.
+  const cut = obliqueNearPlane(gl, [0, 0, -1, -2]);
+  const converted = toZeroToOneClip(cut);
+  const point = [0, 0, -2, 1];
+  const clipZ = converted[2] * point[0] + converted[6] * point[1] + converted[10] * point[2] + converted[14];
+  const clipW = converted[3] * point[0] + converted[7] * point[1] + converted[11] * point[2] + converted[15];
+  assert.ok(near(clipZ, 0), `plane at z=0, got ${clipZ}`);
+  assert.ok(clipW > 0);
 });
 
 test('unionBoxes is the tight box around its inputs', () => {

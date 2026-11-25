@@ -77,13 +77,14 @@ async function main(): Promise<void> {
   const label = el('span', 'hud-label', 'connecting…');
   const status = el('span', 'hud-status', 'connecting');
   const counter = el('span', 'hud-counter', '');
+  const backendLabel = el('span', 'hud-backend', '');
 
   const header = el('header', 'hud');
   const title = el('div', 'hud-title');
   title.append(el('span', 'hud-mark', 'TK'), el('span', 'hud-name', 'TwinKit viewer'), label);
 
   const meta = el('div', 'hud-meta');
-  meta.append(counter, status);
+  meta.append(counter, backendLabel, status);
   header.append(title, meta);
 
   const workspace = el('div', 'workspace');
@@ -181,6 +182,9 @@ async function main(): Promise<void> {
   tree.element.append(actions);
 
   const scene = await ViewerScene.create(stage);
+  backendLabel.textContent = scene.backend === 'webgpu' ? 'WebGPU' : 'WebGL2';
+  backendLabel.dataset.backend = scene.backend;
+  backendLabel.title = 'Rendering backend';
 
   function refresh(): void {
     const skipped = new Set(scene.skippedNodes);

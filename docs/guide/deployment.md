@@ -112,6 +112,24 @@ viewer ──GET /definition, /catalog.json, /assets/*──► twin ──GET /
 Rollout therefore looks like this: publish, activate, then `POST /reload` on each twin — or restart
 them. Nothing else changes, because the document is the only thing that versioned.
 
+## WebGPU needs a secure context
+
+The viewports render on WebGPU when the browser exposes `navigator.gpu`, and fall back to WebGL2
+otherwise. Browsers only expose WebGPU on a **secure context**: HTTPS, or `localhost` / `127.0.0.1`.
+A plain-HTTP deployment on a bare IP therefore works, but on the WebGL2 fallback; the backend badge in
+the Studio status bar and the viewer header says which one is live.
+
+Two consequences for testing and rollout:
+
+- Open the app through an SSH tunnel (`ssh -N -L 8088:127.0.0.1:8088 root@host`, then
+  `http://127.0.0.1:8088/twinkit/`) to exercise the WebGPU path. The tunnel host is `127.0.0.1`,
+  which browsers treat as secure.
+- To get WebGPU for real users, terminate TLS at the ingress and give the site a hostname. A
+  certificate is the fix, not a browser flag.
+
+`?backend=webgl` forces the fallback on any origin, which is how the two paths are compared without
+rebuilding.
+
 ## Security posture
 
 - Set `REGISTRY_TOKEN` to require `Authorization: Bearer …` on every route except `/health`. A

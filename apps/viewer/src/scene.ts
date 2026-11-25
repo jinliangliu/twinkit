@@ -9,7 +9,7 @@
  */
 import { load } from '@loaders.gl/core';
 import { GLTFLoader, postProcessGLTF } from '@loaders.gl/gltf';
-import { luma, type Device } from '@luma.gl/core';
+import type { Device } from '@luma.gl/core';
 import {
   AnimationLoop,
   GroupNode,
@@ -18,9 +18,9 @@ import {
   type ScenegraphNode,
 } from '@luma.gl/engine';
 import { createScenegraphsFromGLTF } from '@luma.gl/gltf';
-import { webgl2Adapter } from '@luma.gl/webgl';
 import { Matrix4 } from '@math.gl/core';
 import { configureDraco } from './draco';
+import { createRenderDevice, type Backend } from './device';
 import {
   assetsBounds,
   boundsCenter,
@@ -30,6 +30,7 @@ import {
   findAssetNode,
   obliqueNearPlane,
   sectionPlaneInView,
+  toZeroToOneClip,
 } from '@twinkit/core';
 import type { AssemblyDefinition, AssetManifest, Vec3 } from '@twinkit/protocol';
 
@@ -96,6 +97,8 @@ interface Transition {
 
 export class ViewerScene {
   readonly element: HTMLDivElement;
+  /** Which backend the device actually got, not which one was requested. */
+  readonly backend: Backend;
 
   private readonly device: Device;
   private readonly loop: AnimationLoop;
@@ -141,9 +144,11 @@ export class ViewerScene {
   /** Called when the explode amount changes. */
   onExplodeChange: ((amount: number) => void) | undefined;
 
-  private constructor(host: HTMLDivElement, device: Device) {
+  private constructor(host: HTMLDivElement, device: Device, backend: Backend) {
     this.device = device;
+    this.backend = backend;
     this.element = host;
+    this.element.dataset.backend = backend;
     this.overlay = document.createElement('div');
     this.overlay.className = 'selection-box';
     this.overlay.hidden = true;
@@ -168,16 +173,13 @@ export class ViewerScene {
     container.append(host);
 
     const rect = container.getBoundingClientRect();
-    const device = await luma.createDevice({
-      adapters: [webgl2Adapter],
-      createCanvasContext: {
-        container: host,
-        width: Math.max(320, Math.round(rect.width || 800)),
-        height: Math.max(240, Math.round(rect.height || 520)),
-      },
-    });
+    const { device, backend } = await createRenderDevice(
+      host,
+      Math.max(320, Math.round(rect.width || 800)),
+      Math.max(240, Math.round(rect.height || 520)),
+    );
 
-    const scene = new ViewerScene(host, device);
+    const scene = new ViewerScene(host, device, backend);
     await scene.loop.start();
     scene.syncDrawingBuffer();
     return scene;
@@ -455,7 +457,8 @@ export class ViewerScene {
     const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ndcY = 1 - ((clientY - rect.top) / rect.height) * 2;
     const inverse = this.cameraMatrices(rect.width, rect.height).viewProjection.invert();
-    const near = unproject(inverse, ndcX, ndcY, -1);
+    // Near plane is z = 0 in WebGPU clip space and z = -1 in OpenGL's.
+    const near = unproject(inverse, ndcX, ndcY, this.backend === 'webgpu' ? 0 : -1);
     const far = unproject(inverse, ndcX, ndcY, 1);
     if (!near || !far) return undefined;
 
@@ -535,6 +538,12 @@ export class ViewerScene {
       // coordinates are untouched, so picking and the selection box still match.
       const plane = this.sectionPlaneView(view);
       if (plane) projection.fromArray(obliqueNearPlane(Array.from(projection.toArray()), plane));
+    }
+
+    // WebGPU clips z to [0, 1]; the projection above is OpenGL-style [-1, 1].
+    // Convert after the section edit so the plane lands on z = 0.
+    if (this.backend === 'webgpu') {
+      projection.fromArray(toZeroToOneClip(Array.from(projection.toArray())));
     }
 
     return { eye, viewProjection: projection.multiplyRight(view) };

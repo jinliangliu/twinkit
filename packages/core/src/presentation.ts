@@ -23,7 +23,6 @@ export interface Box {
 }
 
 export type SectionAxis = 'x' | 'y' | 'z';
-
 /** The authored placement of a part, flattened for the explode maths. */
 export interface ExplodeNode {
   id: string;
@@ -204,12 +203,32 @@ export function sectionPlaneInView(
 }
 
 /**
+ * Convert an OpenGL-style projection (clip z in [-1, 1]) into WebGPU's
+ * zero-to-one clip space.
+ *
+ * `z' = 0.5 z + 0.5 w`, applied to the third row of a column-major matrix.
+ * x and y are untouched, and w is unchanged. Needed on WebGPU for *every*
+ * projection, not just the oblique one: a normal perspective matrix happens to
+ * produce positive z for geometry well in front of the camera, which hides the
+ * mismatch until something near the near plane — or a section plane — lands in
+ * negative clip space and disappears.
+ */
+export function toZeroToOneClip(matrix: readonly number[]): number[] {
+  const m = [...matrix];
+  for (const index of [2, 6, 10, 14]) {
+    m[index] = 0.5 * m[index]! + 0.5 * m[index + 1]!;
+  }
+  return m;
+}
+
+/**
  * Replace the near plane of `projection` with `plane` (view space, normal
  * facing the camera), returning a new matrix.
  *
  * Lengyel's oblique frustum: `z_clip + w_clip` becomes proportional to the
  * signed distance to the plane, so the rasteriser clips there instead of at
- * the near plane, with no shader change.
+ * the near plane, with no shader change. The result is OpenGL-style clip
+ * space; on WebGPU pass it through `toZeroToOneClip` after this.
  */
 export function obliqueNearPlane(
   projection: readonly number[],

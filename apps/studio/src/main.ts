@@ -62,6 +62,11 @@ async function main(): Promise<void> {
   }
 
   const statusText = el('span', { class: 'status-text' });
+  const backendText = el('span', {
+    class: 'status-backend',
+    text: 'renderer …',
+    title: 'Rendering backend: WebGPU, or WebGL2 when the browser does not expose it',
+  });
   const dirtyDot = el('span', { class: 'dirty-dot', title: 'Changes not yet exported' });
 
   // The switcher doubles as the identity readout: one list, one active value,
@@ -100,6 +105,8 @@ async function main(): Promise<void> {
     renderer ??= import('./render/viewport');
     viewportPromise ??= renderer.then(async ({ StudioViewport }) => {
       const viewport = await StudioViewport.create(container);
+      backendText.textContent = viewport.backend === 'webgpu' ? 'WebGPU' : 'WebGL2';
+      backendText.dataset.backend = viewport.backend;
       const failures = await viewport.loadAssets(
         store.state.catalog.map((entry) => ({
           assetId: entry.assetId,
@@ -146,6 +153,7 @@ async function main(): Promise<void> {
     'footer',
     { class: 'status-bar' },
     statusText,
+    backendText,
     el('span', { class: 'status-safety', text: 'Design-time only · no equipment path' }),
   );
 

@@ -2,7 +2,7 @@
 
 **Assemble, bind, and control your industrial assets in the browser. Powered by WebGPU.**
 
-> **Status: Phase 1 alpha.** The P0 loop is closed and Studio now authors it: STEP converts to a Draco GLB plus a validated asset manifest, Studio assembles those parts into a versioned `Assembly_Definition.json`, the example renders it with luma.gl, and joints follow either the `JointController` or a live WebSocket telemetry stream with reconnect and staleness detection. Assemblies are versioned in a registry, run by a twin service and inspected in a read-only viewer (tree, click-to-select, isolate, focus); parts are picked by clicking and snapped onto manifest anchors (derived from bounds unless the export supplies real ones). CesiumJS integration and WebGPU production rendering are not implemented. Do not use it for production control.
+> **Status: Phase 1 alpha.** The P0 loop is closed and Studio now authors it: STEP converts to a Draco GLB plus a validated asset manifest, Studio assembles those parts into a versioned `Assembly_Definition.json`, the example renders it with luma.gl, and joints follow either the `JointController` or a live WebSocket telemetry stream with reconnect and staleness detection. Assemblies are versioned in a registry, run by a twin service and inspected in a read-only viewer (tree, click-to-select, isolate, focus, section, explode); parts are picked by clicking, snapped onto manifest anchors (derived from bounds unless the export supplies real ones) and measured anchor to anchor. Both frontends render on WebGPU when the browser exposes it and fall back to WebGL2 elsewhere; CesiumJS integration is not implemented. Do not use it for production control.
 
 TwinKit is an Apache-2.0 open-source toolkit for building industrial digital twins. It turns CAD-derived assets into semantically assembled, data-driven 3D scenes, and connects macro GIS views with micro equipment views through one versioned definition file.
 
@@ -103,7 +103,7 @@ Verified in headless Chromium against the production build: a real WebSocket fee
 | Package | Responsibility | Status |
 | --- | --- | --- |
 | `@twinkit/protocol` | Assembly definition and asset manifest contracts, guards, telemetry/command payloads | Schema + `parseAssemblyDefinition` / `parseAssetManifest` available |
-| `@twinkit/core` | Scene graph, constraint math, asset binding, WebGPU rendering primitives | Graph helpers, `resolveAssets`, bounds and `JointController` available; renderer pending |
+| `@twinkit/core` | Scene graph, constraint math, asset binding, presentation maths (explode, section, clip space) | Graph helpers, `resolveAssets`, bounds, `JointController` and the shared presentation helpers available |
 | `@twinkit/runtime` | Definition + asset loading, data binding, GIS/micro camera handoff | Validated loading, asset resolution, `poseNode`, `TelemetryLink` over WebSocket and a guarded control transport available; GIS pending |
 | `@twinkit/registry` | Published versions, one active per assembly | Memory and PostgreSQL stores, HTTP API, rollback as a pointer move |
 | `@twinkit/authoring` | Design-time draft model: catalog, world-preserving reparenting, publish preflight | Draft, catalog, history, documents, preflight and versioning available |

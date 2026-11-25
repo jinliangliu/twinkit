@@ -13,7 +13,7 @@
  */
 import { GLTFLoader, postProcessGLTF } from '@loaders.gl/gltf';
 import { load } from '@loaders.gl/core';
-import { luma, type Device } from '@luma.gl/core';
+import type { Device } from '@luma.gl/core';
 import {
   AnimationLoop,
   GroupNode,
@@ -22,10 +22,10 @@ import {
   type ScenegraphNode,
 } from '@luma.gl/engine';
 import { createScenegraphsFromGLTF, type GLTFScenegraphs } from '@luma.gl/gltf';
-import { webgl2Adapter } from '@luma.gl/webgl';
 import { Matrix4 } from '@math.gl/core';
 import type { DraftNode } from '@twinkit/authoring';
 import { configureDraco } from './draco';
+import { createRenderDevice, type Backend } from './device';
 import {
   assetsBounds,
   boundsCenter,
@@ -35,6 +35,7 @@ import {
   obliqueNearPlane,
   poseJointWithConstraint,
   sectionPlaneInView,
+  toZeroToOneClip,
   unionBoxes,
   type SectionAxis,
 } from '@twinkit/core';
@@ -112,6 +113,8 @@ const LIGHTING = {
 
 export class StudioViewport {
   readonly element: HTMLDivElement;
+  /** Which backend the device actually got, not which one was requested. */
+  readonly backend: Backend;
 
   private readonly host: HTMLDivElement;
   private readonly device: Device;
@@ -151,10 +154,12 @@ export class StudioViewport {
   /** Called when the explode amount changes. */
   onExplodeChange: ((amount: number) => void) | undefined;
 
-  private constructor(host: HTMLDivElement, device: Device) {
+  private constructor(host: HTMLDivElement, device: Device, backend: Backend) {
     this.host = host;
     this.device = device;
+    this.backend = backend;
     this.element = host;
+    this.element.dataset.backend = backend;
 
     const svg = 'http://www.w3.org/2000/svg';
     this.measureLayer = document.createElementNS(svg, 'svg') as SVGSVGElement;
@@ -197,12 +202,8 @@ export class StudioViewport {
     const width = Math.max(320, Math.round(rect.width || 800));
     const height = Math.max(240, Math.round(rect.height || 520));
 
-    const device = await luma.createDevice({
-      adapters: [webgl2Adapter],
-      createCanvasContext: { container: host, width, height },
-    });
-
-    const viewport = new StudioViewport(host, device);
+    const { device, backend } = await createRenderDevice(host, width, height);
+    const viewport = new StudioViewport(host, device, backend);
     await viewport.loop.start();
     viewport.syncDrawingBuffer();
     return viewport;
@@ -285,7 +286,9 @@ export class StudioViewport {
 
     const inverse = this.cameraMatrices(rect.width, rect.height).viewProjection.invert();
 
-    const nearPoint = unproject(inverse, ndcX, ndcY, -1);
+    // Near plane is z = 0 in WebGPU clip space and z = -1 in OpenGL's.
+    const nearZ = this.backend === 'webgpu' ? 0 : -1;
+    const nearPoint = unproject(inverse, ndcX, ndcY, nearZ);
     const farPoint = unproject(inverse, ndcX, ndcY, 1);
     if (!nearPoint || !farPoint) return undefined;
 
@@ -741,6 +744,12 @@ export class StudioViewport {
         this.section.offset,
       );
       if (plane) projection.fromArray(obliqueNearPlane(Array.from(projection.toArray()), plane));
+    }
+
+    // WebGPU clips z to [0, 1]; the projection above is OpenGL-style [-1, 1].
+    // Convert after the section edit so the plane lands on z = 0.
+    if (this.backend === 'webgpu') {
+      projection.fromArray(toZeroToOneClip(Array.from(projection.toArray())));
     }
 
     return { eye, viewProjection: projection.multiplyRight(view) };

@@ -112,6 +112,13 @@ No CORS, no config, no rebuilt bundle: the tunnel forwards page, JS, REST and
 SSE together. `127.0.0.1:8088` is not reachable from the network — port 8088 is
 bound to loopback on the server, so the tunnel is the only way in.
 
+The tunnel is also the only way to exercise **WebGPU** against this deployment.
+Browsers gate `navigator.gpu` on a secure context: `http://127.0.0.1:8088` is
+one, the bare public IP over plain HTTP is not, so the public URL runs the
+WebGL2 fallback. Both frontends show which backend they got — Studio in the
+status bar, the viewer in the header. Give the site a hostname and TLS to get
+WebGPU on the public URL.
+
 This is also why the frontends derive their API URL from the page's own location
 rather than from a hostname check: on `127.0.0.1` a "is this localhost?" test
 would wrongly assume the Vite dev server and point at a port that does not

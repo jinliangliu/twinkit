@@ -316,6 +316,24 @@ body {
   color: var(--dim);
 }
 
+.hud-backend:empty {
+  display: none;
+}
+
+.hud-backend {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.hud-backend[data-backend='webgpu'] {
+  color: #5eead4;
+  border-color: #25424d;
+}
+
 .hud-status[data-tone='ok'] {
   color: var(--ok);
 }

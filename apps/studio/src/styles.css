@@ -1028,6 +1028,22 @@ input[type="number"].input {
   color: var(--warn);
 }
 
+/* Which renderer actually got a device: WebGPU, or the WebGL2 fallback. */
+.status-backend {
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text-dim);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.status-backend[data-backend="webgpu"] {
+  color: var(--accent);
+  border-color: rgba(79, 209, 197, 0.35);
+}
+
 .status-safety {
   margin-left: auto;
   color: #4d5d6e;

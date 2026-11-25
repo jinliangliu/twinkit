@@ -216,6 +216,25 @@ GPU readback 能到三角形精度，但要额外 framebuffer 和一次管线停
 
 ---
 
+## 九、WebGPU 不是"换个 adapter"
+
+- **裁剪空间的 z 范围不同。** OpenGL 是 `[-1, 1]`，WebGPU 是 `[0, 1]`。Lengyel 斜投影按
+  OpenGL 推导，剖切后所有可见点的 `z/w` 落在 -0.7～-1.6，WebGPU 把它们整片裁掉：画面全黑、
+  控制台零报错。修法是整个投影矩阵过一次 `z' = 0.5z + 0.5w`（`toZeroToOneClip`），且**每条
+  路径都要过**——普通透视只是碰巧深度为正，靠近近平面时同样会消失。验证方式不是猜，是把
+  投影后的 `z/w` 打出来看符号。
+- **`navigator.gpu` 只在安全上下文存在。** `127.0.0.1` / HTTPS 有，公网明文 IP 没有。所以
+  "本机能跑 WebGPU、服务器上回退 WebGL2"不是配置错误，是浏览器规则；SSH 隧道正好提供
+  localhost 安全上下文。界面必须显示实际拿到的后端，否则用户以为在测 WebGPU，其实在测回退。
+- **`canvas.drawImage()` 不能证明 WebGPU 画布是空的。** WebGPU 画布在 present 后不可这样回读，
+  截图里模型明明在，采样却只有一种颜色。判断"画出来没有"用截图或页面状态，不要用 2D canvas
+  读回 GPU 画布。
+- **luma.gl 9.4 的 glTF 模块已经带 WGSL**（`create-gltf-model.js` 里就是 `/* WGSL */`），
+  所以接 WebGPU 不需要重写材质；真正要改的是投影约定、设备创建和回退策略。先读依赖包里的
+  着色器，比读博客可靠。
+
+---
+
 ## 改完一个功能的检查单
 
 1. `pnpm -r build`（含 apps；docs 被 safe-delete 拦住时先清 `.vitepress/.temp`）
