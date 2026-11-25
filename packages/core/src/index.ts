@@ -23,6 +23,7 @@ export interface SceneNode {
 export * from './assets.js';
 export * from './joint-controller.js';
 export * from './pose.js';
+export * from './presentation.js';
 
 /** Build a runtime scene graph from a validated assembly definition. */
 export function buildSceneGraph(definition: AssemblyDefinition): SceneNode[] {

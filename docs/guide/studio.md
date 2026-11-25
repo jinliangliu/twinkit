@@ -18,7 +18,7 @@ parents, so an import arrives in the same shape as the source CAD.
 **Assembly workspace** is a scene tree, a viewport and an inspector over the same draft object. The
 tree shows parent/child structure and badges for joints and bindings. In the viewport, clicking a part
 selects it and hovering marks it as clickable; the test is a ray against each part's world bounding
-box, which is enough to pick a part and not enough to measure one. Clicking empty space clears the
+box, which is enough to pick a part but not to measure one. Clicking empty space clears the
 selection. The inspector edits the parent, position, authored rotation, joint type, axis, travel
 limits and telemetry signal. Selecting a joint also reveals a preview slider that poses the part
 without touching the document: a revolute joint turns by degrees, a prismatic joint slides by metres.
@@ -28,6 +28,19 @@ anchors, choose an anchor on another part, press **Snap**: the part moves so the
 and keeps its rotation. Anchors come from the asset manifest — derived from the part's own bounds
 unless the conversion supplied real ones — and derived anchors are marked `≈` so a guess is never
 mistaken for a CAD mating face. Snapping is one undo step like any other edit.
+
+**Measure** uses the same anchors: pick two of them and the viewport draws a dashed line with the
+straight-line distance, in millimetres below a metre and metres above, plus the Δx/Δy/Δz breakdown.
+Both anchors may sit on one part. Measuring between anchors rather than picked points is deliberate:
+a point on a mesh is a point on a tessellation, and reporting it as an engineering distance would
+imply a tolerance nobody specified. Nothing is written to the document — a measurement describes the
+model, it is not part of it.
+
+**Section** (`S`) cuts the assembly with an axis-aligned plane; the slider moves it through the model
+and the axis buttons choose X, Y or Z. **Explode** (`E`) separates the parts along the line from the
+assembly centre to each part, scaled to the model's radius. Both are presentation state: the draft,
+the published document and the twin never see them. They use the same maths as the viewer
+(`@twinkit/core` presentation helpers), so a cut designed here looks the same to an operator.
 
 **Undo/redo** covers every draft edit — adding and removing parts, reparenting, numeric fields, joint
 settings, and opening a document. `Ctrl+Z` steps back, `Ctrl+Shift+Z` (or `Ctrl+Y`) steps forward, and

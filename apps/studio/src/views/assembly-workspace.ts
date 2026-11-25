@@ -10,6 +10,7 @@ import {
   authoredAxisAngle,
   bumpVersion,
   isDescendant,
+  measureAnchors,
   serializeDefinition,
   worldPose,
 } from '@twinkit/authoring';
@@ -18,7 +19,7 @@ import { parseAssemblyDefinition } from '@twinkit/protocol';
 import type { Vec3 } from '@twinkit/protocol';
 
 import type { StudioApp } from '../app';
-import type { StandardView, StudioViewport } from '../render/viewport';
+import type { SectionState, StandardView, StudioViewport } from '../render/viewport';
 import { badge, button, clear, el, field, numberInput, selectInput } from '../ui/dom';
 
 /** Camera presets, matching the viewer's keys so the two apps feel the same. */
@@ -110,12 +111,37 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
    * never reach the published document. */
   const previews = new Map<string, number>();
 
+  /** Anchor pair chosen in the inspector, as `nodeId|anchorId`. Not saved. */
+  const measureChoice = { a: '', b: '' };
+  let measureReadout: HTMLElement | undefined;
+
   let viewport: StudioViewport | undefined;
   let viewportError: string | undefined;
   const treeBody = el('div', { class: 'tree-body' });
   const stage = el('div', { class: 'stage' });
   const overlay = el('div', { class: 'stage-toolbar' });
   const inspector = el('div', { class: 'inspector' });
+
+  // Section and explode live in the stage, next to the geometry they change.
+  // Both are presentation state: nothing here reaches the draft or the twin.
+  const dock = el('div', { class: 'stage-dock' });
+  const sectionBar = el('div', { class: 'stage-bar section-bar' });
+  const sectionAxes = (['x', 'y', 'z'] as const).map((axis) => {
+    const element = el('button', { class: 'stage-axis', type: 'button', text: axis.toUpperCase(), title: `Cut along ${axis.toUpperCase()}` });
+    element.dataset.axis = axis;
+    return element;
+  });
+  const sectionOffset = el('input', { class: 'stage-range section-offset', type: 'range', min: '-1', max: '1', step: '0.01', value: '0', title: 'Move the plane through the model' });
+  sectionBar.append(...sectionAxes, sectionOffset);
+  sectionBar.hidden = true;
+
+  const explodeBar = el('div', { class: 'stage-bar explode-bar' });
+  const explodeRange = el('input', { class: 'stage-range explode-offset', type: 'range', min: '0', max: '1', step: '0.01', value: '0', title: 'How far the parts separate' });
+  explodeBar.append(explodeRange);
+  explodeBar.hidden = true;
+
+  dock.append(sectionBar, explodeBar);
+  stage.append(dock);
 
   root.append(
     el(
@@ -143,9 +169,13 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     .ensureViewport(stage)
     .then((created) => {
       viewport = created;
+      created.onSectionChange = (state) => renderSection(state);
+      created.onExplodeChange = (amount) => renderExplode(amount);
       applyScene();
       created.frameAll();
       renderOverlay();
+      renderSection(created.sectionState);
+      renderExplode(created.explode);
       wirePicking(created);
     })
     .catch((error: Error) => {
@@ -188,6 +218,131 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
   function applyScene(): void {
     viewport?.setScene(store.state.draft.nodes, Object.fromEntries(previews));
+    // Anchors live on the draft, so the measurement follows an edit like any
+    // other view of it.
+    refreshMeasure();
+  }
+
+  // ------------------------------------------------------------- measurement
+
+  function anchorOptions(): { value: string; label: string }[] {
+    const { draft, catalog } = store.state;
+    const manifests = catalog.map((entry) => entry.manifest);
+    const options: { value: string; label: string }[] = [];
+    for (const node of draft.nodes) {
+      for (const anchor of anchorsOf(draft, manifests, node.id)) {
+        options.push({
+          value: `${node.id}|${anchor.id}`,
+          label: `${node.id} · ${anchor.name ?? anchor.id}${anchor.derived ? ' ≈' : ''}`,
+        });
+      }
+    }
+    return options;
+  }
+
+  function parseAnchor(value: string): { nodeId: string; anchorId: string } | undefined {
+    const index = value.indexOf('|');
+    if (index <= 0 || index === value.length - 1) return undefined;
+    return { nodeId: value.slice(0, index), anchorId: value.slice(index + 1) };
+  }
+
+  /** Drop choices whose node or anchor disappeared with an edit. */
+  function normalizeMeasure(): void {
+    const options = anchorOptions();
+    const values = options.map((option) => option.value);
+    if (!values.includes(measureChoice.a)) measureChoice.a = values[0] ?? '';
+    if (!values.includes(measureChoice.b)) {
+      measureChoice.b = values.find((value) => value !== measureChoice.a) ?? values[0] ?? '';
+    }
+  }
+
+  function formatDistance(metres: number): string {
+    return metres < 1 ? `${(metres * 1000).toFixed(1)} mm` : `${metres.toFixed(3)} m`;
+  }
+
+  /**
+   * Recompute the chosen span and hand the two world points to the viewport.
+   * A measurement is never stored in the draft: it describes the model, it is
+   * not part of it.
+   */
+  function refreshMeasure(): void {
+    normalizeMeasure();
+    const a = parseAnchor(measureChoice.a);
+    const b = parseAnchor(measureChoice.b);
+
+    let result: ReturnType<typeof measureAnchors> | undefined;
+    if (a && b) {
+      try {
+        result = measureAnchors(store.state.draft, store.state.catalog.map((entry) => entry.manifest), a, b);
+      } catch {
+        // The picker offered the pair, so a failure here means the draft moved
+        // under it; the next render normalises the choice.
+        result = undefined;
+      }
+    }
+
+    if (!result) {
+      viewport?.setMeasure(undefined);
+      if (measureReadout) {
+        clear(measureReadout);
+        measureReadout.textContent = 'No anchor pair to measure.';
+      }
+      return;
+    }
+
+    const label = formatDistance(result.distance);
+    if (measureReadout) {
+      clear(measureReadout);
+      measureReadout.append(
+        el('strong', { class: 'measure-value', text: label }),
+        el('span', {
+          class: 'measure-delta',
+          text: `Δ ${result.delta.map((value) => value.toFixed(3)).join(', ')} m`,
+        }),
+      );
+    }
+    viewport?.setMeasure({ from: result.from, to: result.to, label });
+  }
+
+  function measureSection(): HTMLElement {
+    const options = anchorOptions();
+    if (options.length < 2) {
+      return section(
+        'Measure',
+        el('p', {
+          class: 'muted note',
+          text:
+            options.length === 0
+              ? 'These parts carry no anchors. The STEP pipeline authors them; derived face anchors are the fallback.'
+              : 'Only one anchor in the assembly — measuring needs two.',
+        }),
+      );
+    }
+
+    const aSelect = selectInput(options, measureChoice.a, (next) => {
+      measureChoice.a = next;
+      refreshMeasure();
+    });
+    const bSelect = selectInput(options, measureChoice.b, (next) => {
+      measureChoice.b = next;
+      refreshMeasure();
+    });
+
+    measureReadout = el('div', { class: 'measure-readout' });
+    return section(
+      'Measure',
+      el('p', {
+        class: 'muted note',
+        text: 'Distance between two anchors, through the parent chain. Nothing is written to the document.',
+      }),
+      field('From', aSelect),
+      field('To', bSelect),
+      measureReadout,
+      el('p', {
+        class: 'muted note',
+        text: '≈ marks an anchor derived from the part’s bounds rather than authored in CAD.',
+      }),
+    );
   }
 
   // ------------------------------------------------------------------- tree
@@ -835,6 +990,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       assemblySection(),
       nodeSection(),
       snapSection(),
+      measureSection(),
       publishSection(),
       registrySection(),
     ].filter((block): block is HTMLElement => block !== undefined);
@@ -843,6 +999,50 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   }
 
   // ---------------------------------------------------------------- overlay
+
+  function toggleSection(): void {
+    if (!viewport) return;
+    viewport.setSection({ enabled: !viewport.sectionState.enabled });
+  }
+
+  function toggleExplode(): void {
+    if (!viewport) return;
+    const next = viewport.explode > 0 ? 0 : 1;
+    viewport.setExplode(next);
+    // Parts move outward; frame them again so none leaves the viewport.
+    if (next > 0) viewport.frameAll(true);
+  }
+
+  function renderSection(state: SectionState): void {
+    sectionBar.hidden = !state.enabled;
+    for (const element of sectionAxes) {
+      element.classList.toggle('is-active', element.dataset.axis === state.axis);
+    }
+    if (Number(sectionOffset.value) !== state.offset) sectionOffset.value = String(state.offset);
+    overlay
+      .querySelector<HTMLButtonElement>('button[data-stage="section"]')
+      ?.classList.toggle('is-active', state.enabled);
+  }
+
+  function renderExplode(amount: number): void {
+    explodeBar.hidden = amount === 0;
+    if (Number(explodeRange.value) !== amount) explodeRange.value = String(amount);
+    overlay
+      .querySelector<HTMLButtonElement>('button[data-stage="explode"]')
+      ?.classList.toggle('is-active', amount > 0);
+  }
+
+  for (const element of sectionAxes) {
+    element.addEventListener('click', () => {
+      viewport?.setSection({ axis: element.dataset.axis as SectionState['axis'], enabled: true });
+    });
+  }
+  sectionOffset.addEventListener('input', () => {
+    viewport?.setSection({ offset: Number(sectionOffset.value) });
+  });
+  explodeRange.addEventListener('input', () => {
+    viewport?.setExplode(Number(explodeRange.value));
+  });
 
   function renderOverlay(): void {
     clear(overlay);
@@ -860,6 +1060,11 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     }
 
     const selected = store.selected;
+    const sectionButton = button('Section', toggleSection, 'ghost', 'Cut the assembly with a plane (S)');
+    sectionButton.dataset.stage = 'section';
+    const explodeButton = button('Explode', toggleExplode, 'ghost', 'Separate the parts (E)');
+    explodeButton.dataset.stage = 'explode';
+
     overlay.append(
       el('div', { class: 'stage-actions' },
         el('div', { class: 'stage-views' },
@@ -867,6 +1072,8 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
             button(item.label, () => viewport?.setView(item.view), 'ghost', `${item.label} view (${item.key})`),
           ),
           button('Fit', () => viewport?.frameAll(true), 'ghost', 'Frame every part (Home)'),
+          sectionButton,
+          explodeButton,
         ),
         selected
           ? button('Focus node', () => {
@@ -877,6 +1084,12 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       ),
       el('div', { class: 'stage-hint', text: 'Drag to orbit · wheel to zoom' }),
     );
+
+    // A rebuild drops the class; restore it from the viewport's own state.
+    if (viewport) {
+      renderSection(viewport.sectionState);
+      renderExplode(viewport.explode);
+    }
   }
 
   // ------------------------------------------------------------------ wiring
@@ -885,6 +1098,9 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     previews.forEach((_, nodeId) => {
       if (!store.state.draft.nodes.some((node) => node.id === nodeId)) previews.delete(nodeId);
     });
+    // The measurement pickers are built from the draft, so settle the choice
+    // before rendering them rather than showing a stale node for one frame.
+    normalizeMeasure();
     renderTree();
     renderInspector();
     renderOverlay();
@@ -907,6 +1123,12 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     } else if (event.key === 'Home' || event.key === '0') {
       event.preventDefault();
       viewport?.frameAll(true);
+    } else if (event.key === 's' || event.key === 'S') {
+      event.preventDefault();
+      toggleSection();
+    } else if (event.key === 'e' || event.key === 'E') {
+      event.preventDefault();
+      toggleExplode();
     }
   };
   document.addEventListener('keydown', onKey);

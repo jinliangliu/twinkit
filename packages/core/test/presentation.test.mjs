@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  explodeOffsets,
+  obliqueNearPlane,
+  sectionPlaneInView,
+  sectionPlanePosition,
+  unionBoxes,
+} from '../dist/index.js';
+
+const near = (a, b, tolerance = 1e-9) => Math.abs(a - b) <= tolerance;
+const assertPoint = (actual, expected, message, tolerance = 1e-6) => {
+  assert.ok(
+    near(actual[0], expected[0], tolerance) &&
+      near(actual[1], expected[1], tolerance) &&
+      near(actual[2], expected[2], tolerance),
+    `${message}: expected ${expected.join(', ')}, got ${actual.join(', ')}`,
+  );
+};
+const magnitude = (v) => Math.hypot(v[0], v[1], v[2]);
+
+const bounds = { min: [-2, -2, -2], max: [2, 2, 2] };
+// Half-diagonal of the box: 2 * sqrt(3). The default spread is 0.35 of it.
+const reach = 2 * Math.sqrt(3) * 0.35;
+
+const node = (id, position, overrides = {}) => ({
+  id,
+  position,
+  rotation: [0, 0, 0, 1],
+  ...overrides,
+});
+
+test('explode moves root parts outward along their own direction', () => {
+  const offsets = explodeOffsets([node('left', [-1, 0, 0]), node('up', [0, 1, 0])], bounds);
+
+  assertPoint(offsets.get('left'), [-reach, 0, 0], 'left part');
+  assertPoint(offsets.get('up'), [0, reach, 0], 'upper part');
+});
+
+test('a child inherits its parent motion instead of being pushed twice', () => {
+  const offsets = explodeOffsets(
+    [
+      node('arm', [-1, 0, 0]),
+      node('wheel', [2, 0, 0], { parentId: 'arm' }),
+    ],
+    bounds,
+  );
+
+  // The wheel's world offset is +X; the arm already moves -X, so the wheel's
+  // local offset has to cover the difference (2 * reach), not its own share.
+  assertPoint(offsets.get('arm'), [-reach, 0, 0], 'arm');
+  assertPoint(offsets.get('wheel'), [2 * reach, 0, 0], 'wheel');
+});
+
+test('a local offset is expressed in the parent frame', () => {
+  const rotation = [0, Math.SQRT1_2, 0, Math.SQRT1_2]; // 90° about Y
+  const offsets = explodeOffsets(
+    [node('arm', [-1, 0, 0], { rotation }), node('wheel', [2, 0, 0], { parentId: 'arm' })],
+    bounds,
+  );
+
+  const local = offsets.get('wheel');
+  // The wheel's world direction is (-1, 0, -2) / sqrt(5); expressed in the
+  // arm's frame (rotated 90° about Y) the delta becomes (2, 0, sqrt(5) - 1).
+  const unit = Math.sqrt(5);
+  assertPoint(local, [(2 / unit) * reach, 0, (1 - 1 / unit) * reach], 'parent frame');
+});
+
+test('a part at the centre still gets somewhere to go', () => {
+  const offsets = explodeOffsets([node('hub', [0, 0, 0])], bounds);
+  const offset = offsets.get('hub');
+  assert.ok(magnitude(offset) > 0);
+  assertPoint(offset, [0, reach, 0], 'falls upward');
+});
+
+test('explode is a no-op without bounds', () => {
+  const offsets = explodeOffsets([node('part', [1, 0, 0])], undefined);
+  assert.ok(magnitude(offsets.get('part')) > 0);
+});
+
+test('the section plane slides across the model and overshoots both ends', () => {
+  const box = { min: [0, 0, 0], max: [0, 2, 0] };
+  assert.equal(sectionPlanePosition(box, 'y', 0), 1);
+  assert.ok(near(sectionPlanePosition(box, 'y', 1), -0.15));
+  assert.ok(near(sectionPlanePosition(box, 'y', -1), 2.15));
+  assert.equal(sectionPlanePosition(undefined, 'y', 0), undefined);
+});
+
+test('the view-space plane faces away from the camera', () => {
+  const box = { min: [0, 0, 0], max: [0, 2, 0] };
+  const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+
+  assert.deepEqual(sectionPlaneInView(identity, box, 'y', 0), [0, 1, 0, -1]);
+  // Past the camera: the normal flips so the kept half stays behind the plane.
+  const beyond = sectionPlaneInView(identity, box, 'y', 1);
+  assert.ok(beyond[1] < 0 && beyond[3] < 0, `flipped, got ${beyond.join(', ')}`);
+});
+
+test('the oblique projection replaces only the depth row', () => {
+  const f = 1 / Math.tan(Math.PI / 8);
+  const projection = [f, 0, 0, 0, 0, f, 0, 0, 0, 0, -1.001, -1, 0, 0, -0.2002, 0];
+
+  const clipped = obliqueNearPlane(projection, [0, 0, -1, -1]);
+  assert.equal(clipped.length, 16);
+  for (const index of [0, 1, 4, 5, 12, 13, 15]) {
+    assert.equal(clipped[index], projection[index], `row unchanged at ${index}`);
+  }
+  assert.notEqual(clipped[10], projection[10]);
+  assert.ok(clipped.every(Number.isFinite));
+  assert.deepEqual(projection, [f, 0, 0, 0, 0, f, 0, 0, 0, 0, -1.001, -1, 0, 0, -0.2002, 0], 'input untouched');
+});
+
+test('a degenerate plane leaves the projection alone', () => {
+  const projection = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  assert.deepEqual(obliqueNearPlane(projection, [0, 0, 0, 0]), projection);
+});
+
+test('unionBoxes is the tight box around its inputs', () => {
+  assert.deepEqual(unionBoxes([]), undefined);
+  assert.deepEqual(
+    unionBoxes([
+      { min: [-1, 0, 2], max: [0, 1, 3] },
+      { min: [0, -1, 0], max: [1, 0, 1] },
+    ]),
+    { min: [-1, -1, 0], max: [1, 1, 3] },
+  );
+});

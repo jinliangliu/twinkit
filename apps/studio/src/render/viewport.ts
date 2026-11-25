@@ -26,7 +26,18 @@ import { webgl2Adapter } from '@luma.gl/webgl';
 import { Matrix4 } from '@math.gl/core';
 import type { DraftNode } from '@twinkit/authoring';
 import { configureDraco } from './draco';
-import { assetsBounds, boundsCenter, boundsRadius, findAssetNode, poseJointWithConstraint } from '@twinkit/core';
+import {
+  assetsBounds,
+  boundsCenter,
+  boundsRadius,
+  explodeOffsets,
+  findAssetNode,
+  obliqueNearPlane,
+  poseJointWithConstraint,
+  sectionPlaneInView,
+  unionBoxes,
+  type SectionAxis,
+} from '@twinkit/core';
 import type { AssetBounds, AssetManifest, Constraint, Vec3 } from '@twinkit/protocol';
 
 import { el } from '../ui/dom';
@@ -59,6 +70,22 @@ const VIEW_ANGLES: Record<StandardView, { yaw: number; pitch: number }> = {
   top: { yaw: 0, pitch: 89.9 },
   bottom: { yaw: 0, pitch: -89.9 },
 };
+
+/** A section plane: axis-aligned, moved by a normalised offset across the model. */
+export interface SectionState {
+  enabled: boolean;
+  axis: SectionAxis;
+  /** -1..1 across the model along `axis`: -1 leaves it intact, +1 cuts it away. */
+  offset: number;
+}
+
+/** What the measurement overlay draws, in world space. */
+export interface MeasureOverlay {
+  from: Vec3;
+  to: Vec3;
+  /** Already formatted by the caller: millimetres, metres, whatever it chose. */
+  label: string;
+}
 
 interface Transition {
   from: Orbit;
@@ -104,10 +131,48 @@ export class StudioViewport {
   private lastPointer = { x: 0, y: 0 };
   private disposed = false;
 
+  private section: SectionState = { enabled: false, axis: 'y', offset: 0 };
+  /** 0 = assembled, 1 = fully separated. */
+  private explodeAmount = 0;
+  /** Authored/preview local matrix per node, before any explode offset. */
+  private readonly baseLocal = new Map<string, Matrix4>();
+  private readonly explodeOffset = new Map<string, Vec3>();
+  /** Bounds of the assembled scene, for mapping the section offset. */
+  private modelBounds: { min: Vec3; max: Vec3 } | undefined;
+
+  private readonly measureLayer: SVGSVGElement;
+  private readonly measureLine: SVGLineElement;
+  private readonly measureDots: [SVGCircleElement, SVGCircleElement];
+  private readonly measureLabel: HTMLDivElement;
+  private measure: MeasureOverlay | undefined;
+
+  /** Called when the section plane changes. */
+  onSectionChange: ((state: SectionState) => void) | undefined;
+  /** Called when the explode amount changes. */
+  onExplodeChange: ((amount: number) => void) | undefined;
+
   private constructor(host: HTMLDivElement, device: Device) {
     this.host = host;
     this.device = device;
     this.element = host;
+
+    const svg = 'http://www.w3.org/2000/svg';
+    this.measureLayer = document.createElementNS(svg, 'svg') as SVGSVGElement;
+    this.measureLayer.setAttribute('class', 'measure-layer');
+    this.measureLayer.setAttribute('preserveAspectRatio', 'none');
+    this.measureLine = document.createElementNS(svg, 'line') as SVGLineElement;
+    this.measureLine.setAttribute('class', 'measure-line');
+    this.measureDots = [0, 1].map(() => {
+      const dot = document.createElementNS(svg, 'circle') as SVGCircleElement;
+      dot.setAttribute('class', 'measure-dot');
+      dot.setAttribute('r', '3.5');
+      return dot;
+    }) as [SVGCircleElement, SVGCircleElement];
+    this.measureLayer.append(this.measureLine, ...this.measureDots);
+
+    this.measureLabel = el('div', { class: 'measure-label' });
+    host.append(this.measureLayer, this.measureLabel);
+    this.hideMeasure();
 
     this.attachInput();
 
@@ -188,7 +253,11 @@ export class StudioViewport {
     this.previews = previews;
     this.release();
     this.build();
+    // Pose at the assembled position first: bounds and explode directions are
+    // derived from the assembled model, not from wherever the slider left it.
     this.pose();
+    this.refreshPresentation();
+    this.placeAll();
   }
 
   /** Names of draft nodes that could not be mounted (missing asset or part). */
@@ -214,18 +283,7 @@ export class StudioViewport {
     const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ndcY = 1 - ((clientY - rect.top) / rect.height) * 2;
 
-    const { eye, target } = this.eye();
-    // `lookAt` replaces the matrix it is called on, so the projection is built
-    // first and the view is multiplied into it — never chained.
-    const viewProjection = new Matrix4()
-      .perspective({
-        fovy: FOV,
-        aspect: rect.width / Math.max(1, rect.height),
-        near: Math.max(0.01, this.orbit.distance / 500),
-        far: this.orbit.distance * 200 + 100,
-      })
-      .multiplyRight(new Matrix4().lookAt({ eye, center: target, up: [0, 1, 0] }));
-    const inverse = viewProjection.invert();
+    const inverse = this.cameraMatrices(rect.width, rect.height).viewProjection.invert();
 
     const nearPoint = unproject(inverse, ndcX, ndcY, -1);
     const farPoint = unproject(inverse, ndcX, ndcY, 1);
@@ -276,9 +334,31 @@ export class StudioViewport {
     return matrix;
   }
 
+  /** Axis-aligned world box of one node, from its own geometry. */
+  worldBox(nodeId: string): { min: Vec3; max: Vec3 } | undefined {
+    const node = this.nodes.find((item) => item.id === nodeId);
+    const source = this.mounted.get(nodeId)?.source;
+    if (!node || !source) return undefined;
+
+    const local = subtreeBounds(source);
+    if (!local) return undefined;
+    return transformBox(this.worldMatrixOf(node), local);
+  }
+
+  /** Union of every mounted part's world box. */
+  private visibleBounds(): { min: Vec3; max: Vec3 } | undefined {
+    const boxes: { min: Vec3; max: Vec3 }[] = [];
+    for (const nodeId of this.groups.keys()) {
+      const box = this.worldBox(nodeId);
+      if (box) boxes.push(box);
+    }
+    return unionBoxes(boxes);
+  }
+
   /** Frame every part, animated. */
   frameAll(animate = false): void {
-    const bounds = assetsBounds([...this.assets.values()].map((asset) => asset.manifest));
+    const bounds =
+      this.visibleBounds() ?? assetsBounds([...this.assets.values()].map((asset) => asset.manifest));
     if (!bounds) return;
     this.moveTo(
       {
@@ -335,6 +415,12 @@ export class StudioViewport {
     if (t >= 1) this.transition = undefined;
   }
 
+  /** Current local matrix of a node, for debugging and tests. */
+  nodeMatrix(nodeId: string): number[] | undefined {
+    const group = this.groups.get(nodeId);
+    return group ? Array.from(group.matrix.toArray()) : undefined;
+  }
+
   /** Camera state, for the smoke test and DevTools. */
   get camera(): { target: Vec3; distance: number; yaw: number; pitch: number } {
     return { target: [...this.orbit.target] as Vec3, distance: this.orbit.distance, yaw: this.orbit.yaw, pitch: this.orbit.pitch };
@@ -380,6 +466,9 @@ export class StudioViewport {
     this.groups.clear();
     this.root.removeAll();
     this.skipped.clear();
+    this.baseLocal.clear();
+    this.explodeOffset.clear();
+    this.modelBounds = undefined;
   }
 
   private sourceFor(node: DraftNode): { asset: LoadedAsset; source: ScenegraphNode } | undefined {
@@ -430,6 +519,7 @@ export class StudioViewport {
   }
 
   private pose(): void {
+    this.baseLocal.clear();
     for (const node of this.nodes) {
       const group = this.groups.get(node.id);
       if (!group) continue;
@@ -453,8 +543,143 @@ export class StudioViewport {
         constraints[0],
         this.previews[node.id] ?? 0,
       );
-      group.setMatrix(new Matrix4(pose.localMatrix));
+      const matrix = new Matrix4(pose.localMatrix);
+      this.baseLocal.set(node.id, matrix);
+      // Assembled placement; `placeAll` adds the explosion on top.
+      group.setMatrix(matrix);
     }
+  }
+
+  /**
+   * Recompute the model bounds and the explode directions from the current
+   * draft. Called after every rebuild: reparenting a part changes which way it
+   * separates, and a stale offset would push it along its old axis.
+   */
+  private refreshPresentation(): void {
+    const boxes: { min: Vec3; max: Vec3 }[] = [];
+    for (const nodeId of this.groups.keys()) {
+      const box = this.worldBox(nodeId);
+      if (box) boxes.push(box);
+    }
+    this.modelBounds = unionBoxes(boxes);
+
+    this.explodeOffset.clear();
+    const offsets = explodeOffsets(
+      this.nodes.map((node) => ({
+        id: node.id,
+        parentId: node.parentId,
+        position: node.position,
+        rotation: node.rotation,
+      })),
+      this.modelBounds,
+    );
+    for (const [nodeId, offset] of offsets) this.explodeOffset.set(nodeId, offset);
+  }
+
+  /** Apply each node's base pose plus its share of the explosion. */
+  private placeAll(): void {
+    for (const [nodeId, base] of this.baseLocal) {
+      const group = this.groups.get(nodeId);
+      if (!group) continue;
+
+      const offset = this.explodeOffset.get(nodeId);
+      if (this.explodeAmount === 0 || !offset) {
+        group.setMatrix(base);
+        continue;
+      }
+      const matrix = base.clone();
+      matrix.multiplyRight(
+        new Matrix4().translate([
+          offset[0] * this.explodeAmount,
+          offset[1] * this.explodeAmount,
+          offset[2] * this.explodeAmount,
+        ]),
+      );
+      group.setMatrix(matrix);
+    }
+  }
+
+  get explode(): number {
+    return this.explodeAmount;
+  }
+
+  /** Separate the parts along the assembly's own axes. Presentation only. */
+  setExplode(amount: number): void {
+    this.explodeAmount = Math.min(1, Math.max(0, amount));
+    this.placeAll();
+    this.onExplodeChange?.(this.explodeAmount);
+  }
+
+  get sectionState(): SectionState {
+    return { ...this.section };
+  }
+
+  /** Turn the section plane on/off or move it. */
+  setSection(patch: Partial<SectionState>): void {
+    this.section = { ...this.section, ...patch };
+    this.onSectionChange?.(this.sectionState);
+  }
+
+  /** Draw (or clear) the anchor measurement line. */
+  setMeasure(measure: MeasureOverlay | undefined): void {
+    this.measure = measure;
+    this.updateMeasure();
+  }
+
+  private hideMeasure(): void {
+    this.measureLayer.style.display = 'none';
+    this.measureLabel.hidden = true;
+  }
+
+  /**
+   * Project the two endpoints and lay the line over the canvas. Re-run every
+   * frame: the overlay has to stay glued while the camera moves.
+   */
+  private updateMeasure(): void {
+    const measure = this.measure;
+    if (!measure) {
+      this.hideMeasure();
+      return;
+    }
+
+    const canvas = this.device.canvasContext?.canvas;
+    if (!(canvas instanceof HTMLCanvasElement)) {
+      this.hideMeasure();
+      return;
+    }
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) {
+      this.hideMeasure();
+      return;
+    }
+
+    const { viewProjection } = this.cameraMatrices(rect.width, rect.height);
+    const a = projectOnScreen(viewProjection, measure.from, rect.width, rect.height);
+    const b = projectOnScreen(viewProjection, measure.to, rect.width, rect.height);
+    if (!a || !b) {
+      // An endpoint behind the camera: a line to it would be a mirror image.
+      this.hideMeasure();
+      return;
+    }
+
+    this.measureLayer.style.display = '';
+    this.measureLayer.setAttribute('viewBox', `0 0 ${rect.width} ${rect.height}`);
+    this.measureLayer.setAttribute('width', String(rect.width));
+    this.measureLayer.setAttribute('height', String(rect.height));
+
+    this.measureLine.setAttribute('x1', String(a.x));
+    this.measureLine.setAttribute('y1', String(a.y));
+    this.measureLine.setAttribute('x2', String(b.x));
+    this.measureLine.setAttribute('y2', String(b.y));
+    this.measureDots[0].setAttribute('cx', String(a.x));
+    this.measureDots[0].setAttribute('cy', String(a.y));
+    this.measureDots[1].setAttribute('cx', String(b.x));
+    this.measureDots[1].setAttribute('cy', String(b.y));
+
+    this.measureLabel.hidden = false;
+    this.measureLabel.textContent = measure.label;
+    this.measureLabel.style.left = `${(a.x + b.x) / 2}px`;
+    this.measureLabel.style.top = `${(a.y + b.y) / 2}px`;
   }
 
   private frameAssets(): void {
@@ -484,6 +709,41 @@ export class StudioViewport {
         target[2] + Math.cos(yaw) * horizontal * this.orbit.distance,
       ],
     };
+  }
+
+  /**
+   * View and projection for the current camera.
+   *
+   * `section` swaps the near plane for the section plane when it is on: WebGL
+   * has no `glClipPlane`, and an oblique frustum clips at the plane without a
+   * shader edit. Picking and the measurement overlay call this *without* the
+   * clip so their projection still matches the x/y the user sees.
+   */
+  private cameraMatrices(
+    width: number,
+    height: number,
+    section = false,
+  ): { eye: Vec3; viewProjection: Matrix4 } {
+    const { eye, target } = this.eye();
+    const view = new Matrix4().lookAt({ eye, center: target, up: [0, 1, 0] });
+    const projection = new Matrix4().perspective({
+      fovy: FOV,
+      aspect: width / Math.max(1, height),
+      near: Math.max(0.01, this.orbit.distance / 500),
+      far: this.orbit.distance * 200 + 100,
+    });
+
+    if (section && this.section.enabled) {
+      const plane = sectionPlaneInView(
+        Array.from(view.toArray()),
+        this.modelBounds,
+        this.section.axis,
+        this.section.offset,
+      );
+      if (plane) projection.fromArray(obliqueNearPlane(Array.from(projection.toArray()), plane));
+    }
+
+    return { eye, viewProjection: projection.multiplyRight(view) };
   }
 
   private attachInput(): void {
@@ -541,15 +801,7 @@ export class StudioViewport {
 
     this.stepTransition(performance.now());
 
-    const { eye, target } = this.eye();
-    const viewMatrix = new Matrix4().lookAt({ eye, center: target, up: [0, 1, 0] });
-    const projectionMatrix = new Matrix4().perspective({
-      fovy: FOV,
-      aspect: width / Math.max(1, height),
-      near: Math.max(0.01, this.orbit.distance / 500),
-      far: this.orbit.distance * 200 + 100,
-    });
-    const viewProjection = projectionMatrix.clone().multiplyRight(viewMatrix);
+    const { eye, viewProjection } = this.cameraMatrices(width, height, true);
 
     // glTF materials read `pbrProjection`, not a generic projection uniform.
     this.root.traverse((node, { worldMatrix }) => {
@@ -575,7 +827,30 @@ export class StudioViewport {
       if (node instanceof ModelNode) node.draw(renderPass);
     });
     renderPass.end();
+
+    // Cheap: two projections and four attributes. Keeps the line glued while
+    // the camera moves and while an edit rebuilds the scene.
+    this.updateMeasure();
   }
+}
+
+/**
+ * World -> CSS pixels, or `undefined` when the point is behind the camera.
+ * `Matrix4.transformAsPoint` divides by w without telling the caller it was
+ * negative, which would mirror a point behind the eye into view.
+ */
+function projectOnScreen(
+  viewProjection: Matrix4,
+  point: Vec3,
+  width: number,
+  height: number,
+): { x: number; y: number } | undefined {
+  const m = viewProjection.toArray();
+  const w = m[3]! * point[0] + m[7]! * point[1] + m[11]! * point[2] + m[15]!;
+  if (!Number.isFinite(w) || w <= 1e-6) return undefined;
+  const x = (m[0]! * point[0] + m[4]! * point[1] + m[8]! * point[2] + m[12]!) / w;
+  const y = (m[1]! * point[0] + m[5]! * point[1] + m[9]! * point[2] + m[13]!) / w;
+  return { x: (x * 0.5 + 0.5) * width, y: (0.5 - y * 0.5) * height };
 }
 
 // --------------------------------------------------------------- picking math

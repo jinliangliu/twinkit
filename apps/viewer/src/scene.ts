@@ -26,12 +26,12 @@ import {
   boundsCenter,
   boundsRadius,
   composeLocalMatrix,
-  conjugateQuaternion,
+  explodeOffsets,
   findAssetNode,
-  multiplyQuaternion,
-  rotateVectorByQuaternion,
+  obliqueNearPlane,
+  sectionPlaneInView,
 } from '@twinkit/core';
-import type { AssemblyDefinition, AssetManifest, Quat, Vec3 } from '@twinkit/protocol';
+import type { AssemblyDefinition, AssetManifest, Vec3 } from '@twinkit/protocol';
 
 const FOV = Math.PI / 4;
 const LIGHTING = {
@@ -123,8 +123,6 @@ export class ViewerScene {
   private explodeAmount = 0;
   /** Local matrix from the definition or the twin, before any explode offset. */
   private readonly baseLocal = new Map<string, Matrix4>();
-  /** Authored world rotation of each node's parent, for converting offsets. */
-  private readonly parentRotation = new Map<string, [number, number, number, number]>();
   private readonly explodeOffset = new Map<string, Vec3>();
   /** World bounds of everything mounted, for mapping the section offset. */
   private modelBounds: { min: Vec3; max: Vec3 } | undefined;
@@ -331,64 +329,22 @@ export class ViewerScene {
   }
 
   /**
-   * Per-node offsets in the parent's frame.
-   *
-   * A draft is a tree, so a child inherits its parent's motion: the local
-   * translation has to be `own - parent`, rotated into the parent's frame. Using
-   * the parent's *own* offset instead would push the handwheel twice.
+   * Per-node offsets in the parent's frame, from the shared presentation maths.
+   * The direction and the parent-relative conversion live in `@twinkit/core`
+   * so Studio separates a model the same way.
    */
   private computeExplodeVectors(definition: AssemblyDefinition): void {
     this.explodeOffset.clear();
-    this.parentRotation.clear();
-
-    const bounds = this.modelBounds;
-    const center: Vec3 = bounds
-      ? [(bounds.min[0] + bounds.max[0]) / 2, (bounds.min[1] + bounds.max[1]) / 2, (bounds.min[2] + bounds.max[2]) / 2]
-      : [0, 0, 0];
-    const radius = bounds
-      ? 0.5 * Math.hypot(bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1], bounds.max[2] - bounds.min[2])
-      : 1;
-
-    // Authored world transforms, in definition order (parents come first).
-    const world = new Map<string, { position: Vec3; rotation: Quat }>();
-    for (const node of definition.nodes) {
-      const parent = node.parentId ? world.get(node.parentId) : undefined;
-      const local = node.transform.rotation as Quat;
-      const rotation = parent ? multiplyQuaternion(parent.rotation, local) : local;
-      const moved = rotateVectorByQuaternion(parent?.rotation ?? [0, 0, 0, 1], node.transform.position);
-      const position: Vec3 = parent
-        ? [parent.position[0] + moved[0], parent.position[1] + moved[1], parent.position[2] + moved[2]]
-        : [moved[0], moved[1], moved[2]];
-      world.set(node.id, { position, rotation });
-    }
-
-    const worldOffset = new Map<string, Vec3>();
-    for (const [nodeId, pose] of world) {
-      const direction: Vec3 = [
-        pose.position[0] - center[0],
-        pose.position[1] - center[1],
-        pose.position[2] - center[2],
-      ];
-      const length = Math.hypot(...direction);
-      // A part sitting exactly at the centre still needs somewhere to go.
-      const unit: Vec3 = length < 1e-4 ? [0, 1, 0] : [direction[0] / length, direction[1] / length, direction[2] / length];
-      // A third of the model's radius keeps the assembly readable: at 1.0 the
-      // parts are clearly apart without leaving the frame.
-      worldOffset.set(nodeId, [unit[0] * radius * 0.35, unit[1] * radius * 0.35, unit[2] * radius * 0.35]);
-    }
-
-    for (const node of definition.nodes) {
-      const parentId = node.parentId;
-      const parentPose = parentId ? world.get(parentId) : undefined;
-      const own = worldOffset.get(node.id) ?? [0, 0, 0];
-      const inherited = parentId ? (worldOffset.get(parentId) ?? [0, 0, 0]) : ([0, 0, 0] as Vec3);
-      const delta: Vec3 = [own[0] - inherited[0], own[1] - inherited[1], own[2] - inherited[2]];
-
-      // World -> parent space: the inverse of the parent's rotation.
-      const rotation = parentPose?.rotation ?? [0, 0, 0, 1];
-      this.parentRotation.set(node.id, rotation);
-      this.explodeOffset.set(node.id, rotateVectorByQuaternion(conjugateQuaternion(rotation), delta));
-    }
+    const offsets = explodeOffsets(
+      definition.nodes.map((node) => ({
+        id: node.id,
+        parentId: node.parentId,
+        position: node.transform.position,
+        rotation: node.transform.rotation,
+      })),
+      this.modelBounds,
+    );
+    for (const [nodeId, offset] of offsets) this.explodeOffset.set(nodeId, offset);
   }
 
   /** Current local matrix of a node, for debugging and tests. */
@@ -578,7 +534,7 @@ export class ViewerScene {
       // is the standard replacement and needs no shader edits. The x/y clip
       // coordinates are untouched, so picking and the selection box still match.
       const plane = this.sectionPlaneView(view);
-      if (plane) obliqueNearPlane(projection, plane);
+      if (plane) projection.fromArray(obliqueNearPlane(Array.from(projection.toArray()), plane));
     }
 
     return { eye, viewProjection: projection.multiplyRight(view) };
@@ -601,44 +557,12 @@ export class ViewerScene {
   }
 
   /**
-   * The section plane in view space, as `[nx, ny, nz, d]`.
-   *
-   * The oblique projection expects the normal to point *away* from the camera,
-   * so the kept half-space is `n·p + d > 0`. Passing the other orientation
-   * still clips something, but for a plane that is oblique to the view it
-   * collapses the depth range into a slab, which looks like the model was
-   * sliced into a thin sheet rather than in half.
+   * The section plane in view space, as `[nx, ny, nz, d]`, with the normal
+   * facing away from the camera. The maths lives in `@twinkit/core` so Studio
+   * cuts the same way.
    */
   private sectionPlaneView(view: Matrix4): [number, number, number, number] | undefined {
-    const bounds = this.modelBounds;
-    if (!bounds) return undefined;
-
-    const axis = this.section.axis === 'x' ? 0 : this.section.axis === 'y' ? 1 : 2;
-    const center = (bounds.min[axis]! + bounds.max[axis]!) / 2;
-    const half = Math.max(1e-3, (bounds.max[axis]! - bounds.min[axis]!) / 2);
-    // Sliding right cuts more: +1 is the near edge (everything gone), -1 the far
-    // edge (nothing gone). The plane's "keep" side is the one away from +offset.
-    // The ends of the slider sit outside the model, so -1 really is "off" and +1
-    // really is "gone" rather than grazing the outer faces.
-    const position = center - this.section.offset * half * 1.15;
-
-    const point: Vec3 = [0, 0, 0];
-    point[axis] = position;
-    const normal: Vec3 = [0, 0, 0];
-    normal[axis] = 1;
-
-    const pointView = view.transformAsPoint(point) as [number, number, number];
-    const normalView = view.transformAsVector(normal) as [number, number, number];
-    const length = Math.hypot(normalView[0], normalView[1], normalView[2]) || 1;
-    const nx = normalView[0] / length;
-    const ny = normalView[1] / length;
-    const nz = normalView[2] / length;
-    let d = -(nx * pointView[0] + ny * pointView[1] + nz * pointView[2]);
-
-    // Point it away from the camera: the camera is at the origin of view space,
-    // so a positive d would mean the normal faces it.
-    if (d > 0) return [-nx, -ny, -nz, -d];
-    return [nx, ny, nz, d];
+    return sectionPlaneInView(Array.from(view.toArray()), this.modelBounds, this.section.axis, this.section.offset);
   }
 
   /**
@@ -1050,33 +974,4 @@ function rayBox(origin: Vec3, direction: Vec3, min: Vec3, max: Vec3): number | u
 
   if (exit < 0) return undefined;
   return enter >= 0 ? enter : 0;
-}
-
-/**
- * Replace the near plane of `projection` with `plane` (view space, normal facing
- * the camera). Lengyel's oblique frustum: `z_clip + w_clip` becomes proportional
- * to the signed distance to the plane, so the rasteriser clips there instead of
- * at the near plane, with no shader change.
- */
-function obliqueNearPlane(projection: Matrix4, plane: [number, number, number, number]): void {
-  const m = projection.toArray();
-  const [a, b, c, d] = plane;
-
-  // Clip-space point that projects to the far plane at the plane's corners.
-  const qx = (Math.sign(a) + m[8]!) / m[0]!;
-  const qy = (Math.sign(b) + m[9]!) / m[5]!;
-  const qz = -1;
-  const qw = (1 + m[10]!) / m[14]!;
-
-  const dot = a * qx + b * qy + c * qz + d * qw;
-  if (!Number.isFinite(dot) || Math.abs(dot) < 1e-9) return;
-  const scale = 2 / dot;
-
-  // Third row (column-major indices 2, 6, 10, 14) is what produces clip.z.
-  m[2] = a * scale;
-  m[6] = b * scale;
-  m[10] = c * scale + 1;
-  m[14] = d * scale;
-
-  projection.fromArray(m);
 }
