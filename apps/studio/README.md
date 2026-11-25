@@ -58,10 +58,10 @@ tested without a browser.
 
 ## The asset library is data
 
-`dev` and `build` both run `scripts/build-studio-library.js` first. It copies
-`examples/joint-animation/valve.asset.json` and its GLB into `public/library/` and writes
-`catalog.json`. To publish another asset, add its manifest to the script's `SOURCES` list (or pass
-manifest paths on the command line) and rebuild. Nothing in `src/` names an asset.
+`dev` and `build` both run `scripts/build-studio-library.js` first. The library is the bundled
+`examples/joint-animation/valve.asset.json` plus every `assets/<name>/asset.manifest.json` produced by
+`pnpm asset <file.stp>`; each GLB is copied into `public/library/glb/` and a `catalog.json` is
+written. Adding a part is a command, not a code change, and nothing in `src/` names an asset.
 
 ## First run
 

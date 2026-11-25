@@ -183,9 +183,11 @@ do, because a document that fails preflight is one the runtime will refuse. Prev
 in the editor and never enter the draft, so a design-time pose cannot be mistaken for an executed
 command.
 
-**The library is data.** `scripts/build-studio-library.js` copies manifests and GLBs into
-`apps/studio/public/library/` and writes a catalog. Adding an asset is a file, not a code change; a
-manifest that fails validation is reported in the panel rather than breaking the page.
+**The library is data.** `pnpm asset part.stp` converts a source into `assets/<name>/`;
+`scripts/build-studio-library.js` stages every `assets/*/asset.manifest.json` plus the shipped
+reference asset into `apps/studio/public/library/` and writes a catalog. Adding an asset is a command,
+not a code change; a manifest that fails validation is reported in the panel rather than breaking the
+page, and two folders claiming one `assetId` stop the build instead of silently shadowing each other.
 
 **No socket.** Studio fetches manifests and GLBs, writes a JSON file, and mirrors the draft into
 `localStorage`. That is the entire I/O surface, which is why its safety posture is a one-liner rather

@@ -26,13 +26,25 @@ turns by degrees, a prismatic joint slides by metres.
 `public/library/` is generated, not committed:
 
 ```bash
-node scripts/build-studio-library.js            # the bundled reference asset
+pnpm asset assets/gate-valve.stp --display-name "Gate valve"   # convert one part, rebuild
+node scripts/build-studio-library.js                           # rebuild from what is on disk
 node scripts/build-studio-library.js path/to/asset.manifest.json
 ```
 
-The script copies each GLB next to `catalog.json`, rewrites `glb.uri` to the copy, and adds the
-reference document for **Load example**. A manifest that fails validation is reported in the library
-panel instead of breaking the page, so an operator can see which asset is wrong.
+`pnpm asset` runs the STEP pipeline, writes `assets/<name>/model.glb` + `asset.manifest.json`, and
+rebuilds the library, so the part is in the asset view on the next refresh. It prints the occurrence
+ids to bind as `assetNodeId`. Re-running it on the same source bumps the patch version instead of
+silently replacing bytes under the same version, and it keeps the folder's existing `assetId` so
+assemblies already pointing at it keep resolving.
+
+The library script copies each GLB next to `catalog.json`, rewrites `glb.uri` to the copy, and adds
+the reference document for **Load example**. Discovery is by convention — the shipped reference asset
+plus `assets/*/asset.manifest.json` — so there is no list to keep in sync. A manifest that fails
+validation is reported in the library panel instead of breaking the page, and two files claiming one
+`assetId` stop the build rather than letting one shadow the other.
+
+`assets/` is git-ignored: CAD sources are large and often licensed, and the conversion is
+reproducible from the source. Commit a conversion deliberately if it should ship with the repo.
 
 ## Why the viewport renders from the draft
 

@@ -113,9 +113,10 @@ Three rules make it trustworthy rather than merely interactive:
   block, editor-only findings (a joint with no signal, a part referenced twice) only warn. Preview
   angles never enter the document, and an exported document can be imported back for editing.
 
-The library is data: `scripts/build-studio-library.js` copies manifests and GLBs into
-`apps/studio/public/library/` and writes `catalog.json`, so a new asset is a file drop. Studio fetches
-those files and writes a JSON download — it has no socket and no control path. See
+The library is data: `pnpm asset part.stp` converts a STEP file into `assets/<name>/`, and
+`scripts/build-studio-library.js` stages every converted manifest into `apps/studio/public/library/`
+with a generated `catalog.json`, so a new asset is a command rather than a code change. Studio
+fetches those files and writes a JSON download — it has no socket and no control path. See
 [apps/studio](./apps/studio/README.md) and the [guide](./docs/guide/studio.md).
 
 Verified in headless Edge against the production build: the seeded reference assembly renders, its

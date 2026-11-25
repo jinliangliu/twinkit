@@ -14,6 +14,7 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm --filter \"./packages/*\" build && node --test packages/*/test/*.test.mjs scripts/test/*.test.mjs",
     "convert": "node scripts/convert.js",
+    "asset": "node scripts/asset.js",
     "mcp": "node packages/mcp/dist/cli.js --workspace .",
     "studio": "pnpm --filter @twinkit/studio dev",
     "gateway": "node scripts/mock-gateway.js --port 8787",

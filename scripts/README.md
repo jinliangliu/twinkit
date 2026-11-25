@@ -50,17 +50,40 @@ Publishes `TelemetryPayload` frames on `PLC.valve_01_status` over a zero-depende
 The gateway is a **sensor simulator**: it emits telemetry and accepts no commands, so running it does
 not create a control path to anything. Use `--port 0` in tests to get a free port.
 
+## Adding a part to the Studio library
+
+```bash
+pnpm asset assets/gate-valve.stp --display-name "Gate valve"
+pnpm asset part.glb --asset-id lib_gate_valve_v1 --preset high --mapping names.json
+```
+
+This is the everyday command and the one to reach for first:
+
+1. runs the conversion above into `assets/<name>/` (lowercased, hyphenated),
+2. prints the occurrence ids to bind as `assetNodeId` in `Assembly_Definition.json`,
+3. rebuilds `apps/studio/public/library/`, so the part is in Studio on the next refresh.
+
+Re-running it on the same source bumps the patch version (content changed, so the version must too)
+and keeps the folder's `assetId` (assemblies already point at it). An `assetId` that belongs to a
+different folder is rejected *before* conversion. `--no-build` converts without touching the library;
+`--out` overrides the folder.
+
+`assets/` is git-ignored: sources are large and often licensed, and conversion is reproducible.
+
 ## Studio asset library
 
 ```bash
-node scripts/build-studio-library.js                                  # bundled reference asset
-node scripts/build-studio-library.js path/to/asset.manifest.json ...  # extra assets
+node scripts/build-studio-library.js                                  # everything in the repo
+node scripts/build-studio-library.js path/to/asset.manifest.json ...  # plus explicit manifests
 ```
 
-Copies each manifest's GLB into `apps/studio/public/library/glb/`, rewrites `glb.uri` to the copy,
-writes `catalog.json` and drops the reference `Assembly_Definition.json` next to it. Studio's `dev`
-and `build` scripts run this first; `public/library/` is git-ignored so the library is never a second
-source of truth.
+Sources are the shipped `examples/joint-animation/valve.asset.json` plus every
+`assets/<name>/asset.manifest.json`, discovered by convention rather than a registry list — a list
+drifts, a directory does not. The script copies each GLB into `apps/studio/public/library/glb/`,
+rewrites `glb.uri` to the copy, writes `catalog.json` and drops the reference
+`Assembly_Definition.json` next to it. The copy directory is wiped first, so a deleted conversion
+cannot leave stale bytes behind. Studio's `dev` and `build` scripts run this first;
+`public/library/` is git-ignored so the library is never a second source of truth.
 
 ## Demo assets
 

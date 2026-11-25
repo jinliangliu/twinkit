@@ -23,6 +23,15 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
+      # Conversion is the only way a part reaches the library; run it once here
+      # so a broken step2glb wiring fails in CI instead of in a user's shell.
+      - name: Asset conversion round trip
+        run: |
+          node scripts/asset.js examples/joint-animation/valve.glb \
+            --out "$RUNNER_TEMP/ci-asset" \
+            --asset-id lib_ci_roundtrip_v1 --display-name "CI round trip" --no-build
+          test -f "$RUNNER_TEMP/ci-asset/asset.manifest.json"
+          test -f "$RUNNER_TEMP/ci-asset/model.glb"
       - run: pnpm build
       # `pnpm build` also builds Studio, but an empty asset library still
       # exits 0. Guard the two artifacts a reviewer would open.

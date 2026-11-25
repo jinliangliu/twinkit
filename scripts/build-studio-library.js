@@ -3,37 +3,46 @@
  * Assembles the Studio asset library from the repository's converted assets.
  *
  * Studio never reads a manifest from the app bundle: a library is data, and
- * dropping a new `*.asset.json` + GLB pair here is all it takes to publish a
- * new version. This script is the only writer, so `public/library/` stays a
- * build artifact instead of a second source of truth.
+ * dropping a `assets/<name>/asset.manifest.json` (see `pnpm asset`) is all it
+ * takes to publish a new version. This script is the only writer, so
+ * `public/library/` stays a build artifact instead of a second source of truth.
  *
- *   node scripts/build-studio-library.js            # default library
+ *   node scripts/build-studio-library.js            # shipped + converted assets
  *   node scripts/build-studio-library.js path/to/asset.manifest.json ...
  */
-import { copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { discoverManifestPaths, readManifests } from './lib/library.js';
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
-const outDir = path.resolve(repo, 'apps/studio/public/library');
-const outGlbDir = path.join(outDir, 'glb');
 
-/** Manifests that ship with the repo. Paths are relative to the repo root. */
-const SOURCES = ['examples/joint-animation/valve.asset.json'];
 /** Documents the "Load example" button can open. */
 const DOCUMENTS = ['examples/valve-assembly/Assembly_Definition.json'];
 
-async function loadManifest(manifestPath) {
-  const raw = await readFile(manifestPath, 'utf8');
-  const manifest = JSON.parse(raw);
-  if (!manifest.assetId || !manifest.glb?.uri) {
-    throw new Error(`${manifestPath} is not an asset manifest (assetId / glb.uri missing).`);
+/**
+ * Copy one manifest's GLB into the library and rewrite `glb.uri` to the copy.
+ * A manifest whose GLB is gone is a broken library, not a missing asset: fail
+ * with the command that regenerates it rather than shipping a catalog entry
+ * that renders nothing.
+ */
+async function stageManifest(manifestPath, glbDir) {
+  const { manifest } = (await readManifests([manifestPath]))[0];
+  const sourceGlb = path.resolve(path.dirname(manifestPath), manifest.glb.uri);
+
+  try {
+    await stat(sourceGlb);
+  } catch {
+    throw new Error(
+      `Asset "${manifest.assetId}" has no GLB at ${sourceGlb}. ` +
+        'Re-run the conversion (pnpm asset <source>) or remove that manifest.',
+    );
   }
 
-  const sourceGlb = path.resolve(path.dirname(manifestPath), manifest.glb.uri);
   const fileName = `${manifest.assetId.replace(/[^a-zA-Z0-9_-]+/g, '_')}.glb`;
-  await copyFile(sourceGlb, path.join(outGlbDir, fileName));
+  await copyFile(sourceGlb, path.join(glbDir, fileName));
 
   // The published manifest must point at the copy, not at the repo path.
   return {
@@ -42,35 +51,49 @@ async function loadManifest(manifestPath) {
   };
 }
 
-async function main() {
-  const extra = process.argv.slice(2);
+export async function buildLibrary({ root = repo, extra = [], out, documents = DOCUMENTS } = {}) {
+  const outDir = out ?? path.resolve(root, 'apps/studio/public/library');
+  const outGlbDir = path.join(outDir, 'glb');
+  // Wipe the copies, not just overwrite them: a deleted conversion must not
+  // leave its GLB behind where a reused asset id could start serving old bytes.
+  await rm(outGlbDir, { recursive: true, force: true });
   await mkdir(outGlbDir, { recursive: true });
 
+  const manifestPaths = await discoverManifestPaths({ repo: root, extra });
+  // `readManifests` is what rejects a duplicated assetId, before anything is copied.
+  await readManifests(manifestPaths);
+
   const manifests = [];
-  for (const relative of SOURCES) {
-    manifests.push(await loadManifest(path.resolve(repo, relative)));
-  }
-  for (const extraPath of extra) {
-    manifests.push(await loadManifest(path.resolve(extraPath)));
+  for (const manifestPath of manifestPaths) {
+    manifests.push(await stageManifest(manifestPath, outGlbDir));
   }
 
   await writeFile(path.join(outDir, 'catalog.json'), `${JSON.stringify(manifests, null, 2)}\n`);
 
-  for (const relative of DOCUMENTS) {
-    const name = path.basename(relative);
-    await copyFile(path.resolve(repo, relative), path.join(outDir, name));
+  for (const relative of documents) {
+    await copyFile(path.resolve(root, relative), path.join(outDir, path.basename(relative)));
   }
 
   const files = await readdir(outGlbDir);
+  return { outDir, manifests, glbCount: files.length };
+}
+
+async function main() {
+  const extra = process.argv.slice(2);
+  const { outDir, manifests, glbCount } = await buildLibrary({ extra });
+
   process.stdout.write(
-    `Studio library: ${manifests.length} asset(s), ${files.length} GLB(s) -> ${path.relative(repo, outDir)}\n`,
+    `Studio library: ${manifests.length} asset(s), ${glbCount} GLB(s) -> ${path.relative(repo, outDir)}\n`,
   );
   for (const manifest of manifests) {
     process.stdout.write(`  - ${manifest.assetId} v${manifest.version} (${manifest.triangleCount} triangles)\n`);
   }
 }
 
-main().catch((error) => {
-  process.stderr.write(`studio library failed: ${error.message}\n`);
-  process.exitCode = 1;
-});
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  main().catch((error) => {
+    process.stderr.write(`studio library failed: ${error.message}\n`);
+    process.exitCode = 1;
+  });
+}
