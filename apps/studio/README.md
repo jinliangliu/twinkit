@@ -36,13 +36,22 @@ a part referenced twice (one GLB node cannot render twice), or an asset referenc
 and names any asset the library does not carry, so an exported document can be edited again instead
 of being a one-way trip.
 
+**Undo/redo** — every draft edit records the state before it, so `Ctrl+Z` / `Ctrl+Shift+Z` (or
+`Cmd` on macOS) and the two header buttons walk back and forward. Editing inside a form field keeps
+the browser's own text undo. History is per session on purpose: restoring a stack from `localStorage`
+would let a reload resurrect a draft nobody can see, and the draft itself already survives.
+
+The dot in the header means *changed since the document last left Studio* — it is derived by
+comparing the current definition with the one last loaded or exported, so undoing back to that point
+turns it off. That also makes an export mark the draft clean without touching the undo stack.
+
 ## Layout
 
 ```text
 apps/studio/
 ├── src/
 │   ├── main.ts                  # shell, hash router, status bar
-│   ├── store.ts                 # one draft, one selection, localStorage mirror
+│   ├── store.ts                 # one draft, one selection, undo history, localStorage mirror
 │   ├── library.ts               # fetch + validate public/library/catalog.json
 │   ├── render/viewport.ts       # luma.gl device, draft-driven scene graph, orbit camera
 │   ├── views/asset-library.ts
@@ -73,7 +82,8 @@ edit is mirrored to `localStorage` and wins over the seed on the next visit; **N
 
 - **3D picking and socket snapping.** Selection happens through the tree, placement is numeric.
   Snapping needs sockets in the asset manifest, which the pipeline does not extract yet.
-- **Undo/redo.** The draft is a plain object; a command log is the next step, not a rewrite.
+- **History across reloads.** Undo works within a session; the draft is what persists. A command log
+  that survives a reload is worth doing once multi-document editing exists, not before.
 - **Instancing one GLB node twice.** Two draft nodes pointing at the same asset part publish fine but
   render as one; Studio warns instead of pretending.
 - **Multi-user editing.** Publishing downloads a file; server-side versioning is P1.
@@ -87,3 +97,8 @@ its world position at `0.000, 0.900, 0.000`; the preview slider rotates the wrap
 `[0.707, 0, −0.707, …]` at 45° and back to identity at 0°; switching a joint to prismatic slides it
 along its axis by the requested metres instead of rotating it; and switching views keeps the WebGL
 context and canvas alive.
+
+Undo was exercised the same way: deleting `pressure_sensor_01` from the tree enables Undo and lights
+the marker, `Ctrl+Z` restores the part and clears the marker, `Ctrl+Shift+Z` re-deletes it, a new edit
+discards the redo branch, `Ctrl+Z` inside a text field leaves the draft alone, and a reload keeps the
+3-node draft while starting with an empty history.

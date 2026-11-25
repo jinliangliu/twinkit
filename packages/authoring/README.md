@@ -43,6 +43,11 @@ document the runtime accepts — the same code path, not a second opinion.
 | `setPosition`, `setRotation`, `setConstraint` | Field writes with the invariants applied (fixed clears travel; switching between angular and linear travel resets the range to that type's default). |
 | `worldPose`, `authoredAxisAngle` | Readouts for an inspector. |
 | `preflight`, `bumpVersion`, `serializeDefinition` | Publish gate, versioning and stable JSON. |
+| `DraftHistory` | Snapshot undo/redo: `record(label, before)`, `undo(current)`, `redo(current)`, `canUndo` / `canRedo` / `undoLabel`. |
+
+`DraftHistory` stores whole drafts rather than inverse commands. A draft is a few hundred nodes of
+numbers and the expensive things (GLBs, GPU buffers) live outside it, so a copy is cheaper than a
+hand-written inverse per action that drifts the moment a field is added.
 
 DOM-free and dependency-light: `@twinkit/core` for the math, `@twinkit/protocol` for the contract.
 The tests run against the real `examples/valve-assembly/Assembly_Definition.json`.

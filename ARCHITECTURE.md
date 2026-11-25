@@ -162,7 +162,8 @@ The protocol package also defines the WebSocket boundary:
 
 ## 8. Design time (Studio)
 
-Studio is a document editor that happens to render. The distinction shows up in three decisions.
+Studio is a document editor that happens to render. The distinction shows up in how it stores, edits
+and ships a document.
 
 **The draft is the source of truth, not the GLB.** A converted asset carries its own node tree, and
 that tree is exactly what the operator may want to change. Studio therefore gives every draft node a
@@ -182,6 +183,13 @@ part referenced twice, an asset referenced without `assetNodeId`). Warnings do n
 do, because a document that fails preflight is one the runtime will refuse. Preview joint angles live
 in the editor and never enter the draft, so a design-time pose cannot be mistaken for an executed
 command.
+
+**History is a snapshot stack, not a command log.** Each edit records the draft as it was, and undo
+replaces the draft with that copy. An inverse per action would be less memory and more code — and it
+would be wrong the first time a new field is added to `DraftNode`, silently. A draft is a few hundred
+nodes of numbers; the memory a copy costs is negligible next to a single GLB. `dirty` is derived from
+the same idea: the current definition is compared with the one last loaded or exported, so undoing
+back to that point clears the marker instead of leaving a claim the operator cannot act on.
 
 **The library is data.** `pnpm asset part.stp` converts a source into `assets/<name>/`;
 `scripts/build-studio-library.js` stages every `assets/*/asset.manifest.json` plus the shipped

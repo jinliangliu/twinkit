@@ -693,6 +693,22 @@ input[type="number"].input {
   font-size: 11px;
 }
 
+.btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.btn:disabled:hover {
+  border-color: var(--line);
+  background: var(--panel-raised);
+}
+
+/* Undo/redo sit in the metadata strip, so they inherit its smaller type. */
+.app-bar-meta .btn {
+  padding: 3px 9px;
+  font-size: 11.5px;
+}
+
 .slider {
   flex: 1;
   accent-color: var(--accent);

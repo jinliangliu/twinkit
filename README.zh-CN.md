@@ -90,6 +90,8 @@ pnpm studio        # http://127.0.0.1:5180
 - **树操作保持世界位姿。** 换父与删除都按设计态旋转重写局部变换（`局部 = 父⁻¹ ∘ 世界`），旋转父节点下的子节点仍落在原处。
 - **发布是一道闸门。** 预检跑 `validateAssemblyDefinition` 与 `resolveAssets`：失败会拦住，仅编辑器能发现的问题（关节没绑信号、同一零件被引用两次）只警告。预览角度永不进入文档；导出的文档也能再导入回来继续编辑。
 
+每一次编辑都可撤销（`Ctrl+Z` / `Ctrl+Shift+Z`），包括导入与新建。历史是 `@twinkit/authoring` 里的快照栈而不是命令日志，因此不可能和模型对不上；它不跨会话保存，跨会话保存的是草稿本身。
+
 资产库是数据：`pnpm asset part.stp` 把 STEP 转成 `assets/<name>/` 下的产物，`scripts/build-studio-library.js` 再把每个已转换的清单装进 `apps/studio/public/library/` 并生成 `catalog.json`——新增零件是一条命令，不是改代码。Studio 只读这些文件并下载一份 JSON，没有 socket，也没有控制通道。详见 [apps/studio](./apps/studio/README.md) 与 [指南](./docs/guide/studio.md)。
 
 无头 Edge 实测（生产构建）：预置的参考装配可渲染，2 个关节与 2 条绑定在往返中保持；导出得到 4 节点文档并再次通过校验，重新导入后得到同一棵树；把手轮从阀杆换父到阀体后世界坐标仍为 `0.000, 0.900, 0.000`；预览滑块把零件转到 45° 再回到单位旋转；把关节改成移动副后，零件按米沿轴平移而不再旋转。

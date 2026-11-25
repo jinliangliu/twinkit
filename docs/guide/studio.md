@@ -21,6 +21,17 @@ position, authored rotation, joint type, axis, travel limits and telemetry signa
 also reveals a preview slider that poses the part without touching the document: a revolute joint
 turns by degrees, a prismatic joint slides by metres.
 
+**Undo/redo** covers every draft edit — adding and removing parts, reparenting, numeric fields, joint
+settings, importing a document, and New. `Ctrl+Z` steps back, `Ctrl+Shift+Z` (or `Ctrl+Y`) steps
+forward, and the two buttons in the header do the same; hovering one names the edit it would reverse
+("Undo Remove valve_body_01"). While the caret is in a text field the shortcut belongs to the browser,
+so typing keeps its own undo. History is per session: the draft itself survives a reload, the stack
+does not.
+
+The dot in the header is derived, not set: it compares the current definition with the one last
+loaded or exported. Undo back to that point and it goes out; export the file and it goes out too,
+without disturbing the undo stack.
+
 ## The library is data
 
 `public/library/` is generated, not committed:

@@ -7,4 +7,5 @@
  */
 export * from './catalog.js';
 export * from './draft.js';
+export * from './history.js';
 export * from './publish.js';

@@ -33,14 +33,18 @@ const mountRoot: HTMLElement = root;
 /**
  * Open the reference assembly the first time Studio runs. An empty canvas is a
  * worse starting point than a real document that can be inspected, edited and
- * published; a restored draft always wins over the seed.
+ * published; a restored draft always wins over the seed — including an empty
+ * one, which is what New leaves behind.
  */
 async function seedFirstRun(store: StudioStore, exampleUrl: string | undefined): Promise<void> {
-  if (!exampleUrl || store.state.dirty || store.state.draft.nodes.length > 0) return;
+  if (!exampleUrl || store.sessionRestored || store.state.draft.nodes.length > 0) return;
   try {
     const response = await fetch(exampleUrl);
     if (!response.ok) return;
-    store.loadDefinition(parseAssemblyDefinition(await response.json()), { markClean: true });
+    store.loadDefinition(parseAssemblyDefinition(await response.json()), {
+      markClean: true,
+      undoable: false,
+    });
   } catch {
     // An empty draft is a valid place to start.
   }
@@ -61,8 +65,22 @@ async function main(): Promise<void> {
   }
 
   const statusText = el('span', { class: 'status-text' });
-  const dirtyDot = el('span', { class: 'dirty-dot', title: 'Unsaved draft changes' });
+  const dirtyDot = el('span', { class: 'dirty-dot', title: 'Changes not yet exported' });
   const identity = el('span', { class: 'status-id' });
+
+  const undoButton = el('button', { class: 'btn btn-ghost', type: 'button', text: 'Undo' });
+  const redoButton = el('button', { class: 'btn btn-ghost', type: 'button', text: 'Redo' });
+
+  function undo(): void {
+    store.undo();
+  }
+
+  function redo(): void {
+    store.redo();
+  }
+
+  undoButton.addEventListener('click', undo);
+  redoButton.addEventListener('click', redo);
 
   // The renderer is a heavy dependency (luma.gl + loaders.gl). Loading it on
   // demand keeps the asset library interactive before a device exists.
@@ -111,7 +129,7 @@ async function main(): Promise<void> {
       el('span', { class: 'brand-suffix', text: 'Studio' }),
     ),
     el('nav', { class: 'tabs' }),
-    el('div', { class: 'app-bar-meta' }, dirtyDot, identity),
+    el('div', { class: 'app-bar-meta' }, undoButton, redoButton, dirtyDot, identity),
   );
 
   const viewHost = el('main', { class: 'view-host' });
@@ -145,6 +163,11 @@ async function main(): Promise<void> {
     dirtyDot.classList.toggle('is-on', store.state.dirty);
     statusText.textContent = describePreflight(preflight);
     statusText.dataset.tone = preflight.ok ? 'ok' : 'error';
+
+    undoButton.disabled = !store.canUndo;
+    redoButton.disabled = !store.canRedo;
+    undoButton.title = store.undoLabel ? `Undo ${store.undoLabel} (Ctrl+Z)` : 'Nothing to undo';
+    redoButton.title = store.redoLabel ? `Redo ${store.redoLabel} (Ctrl+Shift+Z)` : 'Nothing to redo';
   }
 
   let teardown: (() => void) | undefined;
@@ -176,6 +199,24 @@ async function main(): Promise<void> {
   store.subscribe(updateStatus);
   window.addEventListener('hashchange', render);
   render();
+
+  // Undo/redo keys. Inside a form control the browser's own undo is what the
+  // operator means, so the shortcut deliberately stays out of the way there.
+  window.addEventListener('keydown', (event) => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+    const target = event.target instanceof HTMLElement ? event.target : undefined;
+    if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+
+    const key = event.key.toLowerCase();
+    if (key === 'z') {
+      event.preventDefault();
+      if (event.shiftKey) redo();
+      else undo();
+    } else if (key === 'y') {
+      event.preventDefault();
+      redo();
+    }
+  });
 
   // Exposed for the headless smoke test and for DevTools.
   (window as unknown as { __studio?: unknown }).__studio = {

@@ -460,6 +460,8 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     const link = el('a', { href: url, download: 'Assembly_Definition.json' });
     link.click();
     URL.revokeObjectURL(url);
+    // The marker means "changed since this document left Studio".
+    store.markExported();
   }
 
   async function loadExample(): Promise<void> {
