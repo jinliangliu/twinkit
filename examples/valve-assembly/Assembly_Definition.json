@@ -4,15 +4,17 @@
   "nodes": [
     {
       "id": "valve_body_01",
-      "assetId": "lib_valve_body_v1",
+      "assetId": "lib_valve_demo_v1",
+      "assetNodeId": "valve_body_01",
       "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0, 1] },
       "constraints": [{ "type": "fixed", "axis": [0, 1, 0] }]
     },
     {
       "id": "valve_stem_01",
-      "assetId": "lib_valve_stem_v1",
+      "assetId": "lib_valve_demo_v1",
+      "assetNodeId": "valve_stem_01",
       "parentId": "valve_body_01",
-      "transform": { "position": [0, 0.6, 0], "rotation": [0, 0, 0, 1] },
+      "transform": { "position": [0, 0.5, 0], "rotation": [0, 0, 0, 1] },
       "constraints": [
         {
           "type": "revolute",
@@ -24,9 +26,10 @@
     },
     {
       "id": "valve_handwheel_01",
-      "assetId": "lib_handwheel_standard_v1",
+      "assetId": "lib_valve_demo_v1",
+      "assetNodeId": "valve_handwheel_01",
       "parentId": "valve_stem_01",
-      "transform": { "position": [0, 0.9, 0], "rotation": [0, 0, 0, 1] },
+      "transform": { "position": [0, 0.4, 0], "rotation": [0, 0, 0, 1] },
       "constraints": [
         {
           "type": "revolute",
@@ -38,9 +41,10 @@
     },
     {
       "id": "pressure_sensor_01",
-      "assetId": "lib_pressure_sensor_v1",
+      "assetId": "lib_valve_demo_v1",
+      "assetNodeId": "pressure_sensor_01",
       "parentId": "valve_body_01",
-      "transform": { "position": [0.4, 0.5, 0], "rotation": [0, 0, 0, 1] },
+      "transform": { "position": [0.6, 0.4, 0], "rotation": [0, 0, 0, 1] },
       "constraints": []
     }
   ]

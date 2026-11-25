@@ -11,7 +11,8 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./schemas/assembly-definition.schema.json": "./schemas/assembly-definition.schema.json"
+    "./schemas/assembly-definition.schema.json": "./schemas/assembly-definition.schema.json",
+    "./schemas/asset-manifest.schema.json": "./schemas/asset-manifest.schema.json"
   },
   "files": [
     "dist",

@@ -60,6 +60,12 @@ TwinKit uses **luma.gl** with **WebGPU** instead of a traditional WebGL-only sta
 - `InstancedMesh` renders repeated parts such as bolts, valves and sensors without a draw call per instance.
 - The target for large repeated assemblies is 120 FPS on supported desktop GPUs; WebGL fallback is a compatibility target, not the performance baseline.
 
+### Camera uniforms in luma.gl 9
+
+glTF materials created by `createScenegraphsFromGLTF` read the `pbrProjection` uniform block (`modelViewProjectionMatrix`, `modelMatrix`, `normalMatrix`, `camera`), not the generic `projection` module. The host must set it per model each frame, using the world matrix that `scene.traverse(visitor, { worldMatrix })` accumulates — otherwise nested nodes such as a handwheel on a stem are misplaced, and setting `projection` silently renders a blank canvas.
+
+Because `ScenegraphNode.rotation` holds Euler angles, the joint solver writes a column-major `localMatrix` and the renderer applies it with `setMatrix()`; quaternions never round-trip through Euler angles.
+
 ### Macro / micro dual-engine handoff
 
 1. **Macro:** CesiumJS renders tilted photogrammetry, 3D Tiles and the plant network.
@@ -83,15 +89,17 @@ Each constraint may declare a `dataBinding`, a signal path resolved by the runti
 
 ## 5. Asynchronous asset pipeline
 
-The pipeline is Node.js based and runs outside the browser:
+The pipeline is Node.js based and runs outside the browser (`step2glb` on Node 22, no local CAD install):
 
-1. Parse STEP with OpenCASCADE and recover the assembly tree and connection sockets.
-2. Triangulate B-reps into meshes and normalize units and up-axis.
-3. Compress geometry with `gltf-transform` (Draco) and textures with KTX2.
-4. Extract socket metadata (position, normal, axis) into the asset catalog used by Studio snapping.
-5. Publish immutable asset versions to object storage; definitions reference asset IDs and versions.
+1. Parse STEP with OpenCASCADE (compiled to WebAssembly) and recover the assembly tree with stable occurrence IDs.
+2. Request metres from the reader and triangulate B-reps into meshes.
+3. Compress geometry with Draco (`web` / `high` presets).
+4. Measure world-space bounds from the produced GLB's `POSITION` accessors and node transforms.
+5. Emit `model.glb` plus an `asset.manifest.json` sidecar; publish immutable asset versions to object storage. Definitions reference asset IDs and the node inside each asset.
 
-Long-running conversions are asynchronous jobs. Failures must leave the previous asset version intact.
+The manifest is a contract, not a log: it carries the source and GLB hashes, units, triangle count, the occurrence tree and the measured bounds. The runtime rejects a manifest that is not in metres or whose transforms are malformed, then resolves every `assetId` / `assetNodeId` before loading a GLB — a renamed CAD part fails at load instead of rendering an empty scene.
+
+Structure-only STEP assemblies (occurrences referencing external part files) convert to a valid empty GLB. That is a property of the source file, not a pipeline bug; such assemblies must be exported with geometry or converted part by part.
 
 ## 6. Core data model: Assembly Definition
 
@@ -104,9 +112,11 @@ The definition is the only contract between design time and runtime. Positions u
   "nodes": [
     {
       "id": "valve_handwheel_01",
-      "assetId": "lib_handwheel_standard",
+      "assetId": "lib_valve_demo_v1",
+      "assetNodeId": "valve_handwheel_01",
+      "parentId": "valve_stem_01",
       "transform": {
-        "position": [0, 10, 0],
+        "position": [0, 0.4, 0],
         "rotation": [0, 0, 0, 1]
       },
       "constraints": [
@@ -122,7 +132,9 @@ The definition is the only contract between design time and runtime. Positions u
 }
 ```
 
-Authoritative schema: [`packages/protocol/schemas/assembly-definition.schema.json`](./packages/protocol/schemas/assembly-definition.schema.json). TypeScript contracts: [`packages/protocol/src/index.ts`](./packages/protocol/src/index.ts).
+`assetNodeId` is optional and only needed when one asset document carries several parts — which is the normal case for a STEP assembly. It is resolved against the manifest's stable occurrence id first, then against the authored name, so a rename in CAD keeps working through the hash-based id.
+
+Authoritative schemas: [`assembly-definition.schema.json`](./packages/protocol/schemas/assembly-definition.schema.json), [`asset-manifest.schema.json`](./packages/protocol/schemas/asset-manifest.schema.json). TypeScript contracts: [`packages/protocol/src/index.ts`](./packages/protocol/src/index.ts).
 
 ### Runtime payloads
 

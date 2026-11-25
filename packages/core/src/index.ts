@@ -7,6 +7,8 @@ import type { AssemblyDefinition, Constraint, Quat, Vec3 } from '@twinkit/protoc
 export interface SceneNode {
   id: string;
   assetId: string;
+  /** Node inside the asset document, when the asset carries several parts. */
+  assetNodeId?: string;
   parentId?: string;
   position: Vec3;
   rotation: Quat;
@@ -16,6 +18,7 @@ export interface SceneNode {
   localMatrix?: number[];
 }
 
+export * from './assets.js';
 export * from './joint-controller.js';
 
 /** Clamp a joint value to the constraint's declared range. */
@@ -32,6 +35,7 @@ export function buildSceneGraph(definition: AssemblyDefinition): SceneNode[] {
   return definition.nodes.map((node) => ({
     id: node.id,
     assetId: node.assetId,
+    ...(node.assetNodeId ? { assetNodeId: node.assetNodeId } : {}),
     ...(node.parentId ? { parentId: node.parentId } : {}),
     position: [...node.transform.position] as Vec3,
     rotation: [...node.transform.rotation] as Quat,

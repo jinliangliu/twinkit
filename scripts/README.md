@@ -1,17 +1,18 @@
 # Asset pipeline scripts
 
-## STEP → Draco GLB
+## STEP → Draco GLB + manifest
 
 ```bash
-pnpm convert -- -i assets/gate-valve.stp -o assets/gate-valve --preset web
+pnpm convert -- -i assets/gate-valve.stp -o assets/gate-valve \
+  --asset-id lib_gate_valve_v1 --display-name "Gate valve" --preset web
 ```
 
 Outputs:
 
-- `assets/gate-valve/model.glb` — Draco-compressed glTF binary in metres.
-- `assets/gate-valve/nodes.json` — assembly tree with stable IDs, source names, parent IDs and transform matrices.
+- `assets/gate-valve/model.glb` — Draco-compressed glTF binary, metres.
+- `assets/gate-valve/asset.manifest.json` — the sidecar defined by `packages/protocol/schemas/asset-manifest.schema.json`: source hashes, `units`, `triangleCount`, the STEP tree with stable occurrence IDs and source names, measured `bounds`, and compression bytes.
 
-`nodes.json` is the evidence that the parser captured the structure Studio needs for socket snapping and constraint binding. GLB node names match `nodes[].name` when no mapping file is used.
+The manifest is the only thing Studio and Runtime read when binding. GLB node names match `nodes[].name` unless a mapping file is used; stable `nodes[].id` values survive a rename in CAD, which is why the assembly definition can bind by either.
 
 ### Why step2glb
 
@@ -25,8 +26,21 @@ pnpm convert -- -i valve.stp -o out --mapping mapping.json \
 ```
 
 - `--mapping` renames occurrences and assigns semantic roles before export. Update `Assembly_Definition.json` to reference the mapped names.
-- `--baseline` is an optional uncompressed GLB. `nodes.json` then reports `compression.reductionPercent`. Do **not** claim a 70% reduction without a real baseline from the same source model; the converter reports bytes, not marketing numbers.
+- `--baseline` is an optional uncompressed GLB. The manifest then reports `compression.baselineBytes` and `compression.reductionPercent`. Do **not** claim a 70% reduction without a real baseline from the same source model.
+
+### Structure-only assemblies
+
+A STEP file that only references external part files (occurrences, no `ADVANCED_FACE`) converts successfully to an empty GLB — 0 triangles, one root node. That is correct, not a bug: there is no geometry in the file. Export a populated assembly or convert parts individually.
 
 ### Limits
 
 step2glb caps assemblies at 512 occurrences, 32 levels, 2M triangles/vertices and 16 MiB output. Larger plants must be split into per-equipment assets before conversion.
+
+## Demo assets
+
+```bash
+pnpm demo:glb     # regenerate examples/joint-animation/valve.glb
+pnpm demo:asset   # regenerate examples/joint-animation/valve.asset.json
+```
+
+The demo asset uses the same manifest contract as a converted STEP asset, so the browser example exercises the real binding path.

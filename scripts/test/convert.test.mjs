@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-import { toNodesDocument } from '../convert.js';
+import { defaultAssetId, toAssetManifest } from '../convert.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -37,30 +37,47 @@ const manifest = {
   ],
 };
 
-test('toNodesDocument exposes the assembly tree and stable IDs', () => {
-  const doc = toNodesDocument({
+const bounds = { min: [-0.5, -0.1, -0.5], max: [0.66, 1.54, 0.5] };
+
+test('toAssetManifest produces a bindable asset sidecar', () => {
+  const doc = toAssetManifest({
     manifest,
+    assetId: 'lib_gate_valve_v1',
+    version: '1.2.0',
+    displayName: 'Gate valve',
     sourceName: 'gate-valve.stp',
     glbName: 'model.glb',
-    preset: 'web',
     glbBytes: 300,
+    glbSha256: 'b'.repeat(64),
     baselineBytes: 1000,
+    bounds,
   });
 
+  assert.equal(doc.assetId, 'lib_gate_valve_v1');
+  assert.equal(doc.version, '1.2.0');
+  assert.equal(doc.units, 'm');
   assert.equal(doc.nodes.length, 2);
-  assert.equal(doc.nodes[0].id, 'occ_root');
   assert.equal(doc.nodes[0].parentId, undefined);
   assert.equal(doc.nodes[1].name, 'Handwheel');
   assert.equal(doc.nodes[1].parentId, 'occ_root');
+  assert.equal(doc.nodes[1].meshIndex, 0);
+  assert.equal(doc.source.sha256, 'a'.repeat(64));
+  assert.equal(doc.glb.bytes, 300);
   assert.equal(doc.compression.reductionPercent, 70);
-  assert.equal(doc.units, 'm');
+  assert.deepEqual(doc.bounds, bounds);
 });
 
-test('toNodesDocument rejects non-metre manifests', () => {
+test('toAssetManifest rejects non-metre manifests and missing sizes', () => {
   assert.throws(
-    () => toNodesDocument({ manifest: { ...manifest, units: 'mm' }, glbBytes: 1 }),
+    () => toAssetManifest({ manifest: { ...manifest, units: 'mm' }, glbBytes: 1 }),
     /requires metres/,
   );
+  assert.throws(() => toAssetManifest({ manifest, glbBytes: 0 }), TypeError);
+});
+
+test('defaultAssetId derives a stable library id from the source name', () => {
+  assert.equal(defaultAssetId('s1-c5-214.stp'), 'lib_s1_c5_214_v1');
+  assert.equal(defaultAssetId('Gate Valve.STEP'), 'lib_gate_valve_v1');
 });
 
 test('convert CLI exposes help without a STEP source', () => {
@@ -68,4 +85,5 @@ test('convert CLI exposes help without a STEP source', () => {
     encoding: 'utf8',
   });
   assert.match(output, /Usage: node scripts\/convert\.js/);
+  assert.match(output, /--asset-id/);
 });

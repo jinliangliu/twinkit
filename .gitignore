@@ -9,5 +9,6 @@ coverage/
 *.log
 .env
 .env.local
+.workbuddy/
 .DS_Store
 Thumbs.db

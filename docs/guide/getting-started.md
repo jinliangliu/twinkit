@@ -2,7 +2,7 @@
 
 ## Status
 
-Phase 0 ships the workspace layout, protocol contracts, a STEP conversion script, a luma.gl joint-rotation smoke test and infrastructure definitions. Studio UI, WebGPU production rendering and GIS handoff are not implemented. Do not connect this code to live equipment.
+Phase 1 alpha ships the workspace layout, both data contracts, the STEP → GLB + manifest pipeline, asset resolution, joint math and a luma.gl smoke test verified in a headless WebGL2 browser. Studio UI, WebGPU production rendering and GIS handoff are not implemented. Do not connect this code to live equipment.
 
 ## Prerequisites
 
@@ -18,14 +18,16 @@ pnpm build
 pnpm test
 ```
 
-`pnpm build` compiles the packages, the docs site and the browser example. `pnpm test` validates the assembly examples, protocol guards, joint math and converter document shape.
+`pnpm build` compiles the packages, the docs site and the browser example. `pnpm test` builds the packages first, then validates the protocol guards, asset resolution, joint math, GLB bounds, the converter sidecar and the runtime.
 
 Convert a CAD source and run the animation smoke test:
 
 ```bash
-pnpm convert -- -i assets/gate-valve.stp -o assets/gate-valve
+pnpm convert -- -i assets/gate-valve.stp -o assets/gate-valve --asset-id lib_gate_valve_v1
 pnpm --filter @twinkit/example-joint-animation dev
 ```
+
+The converter writes `model.glb` and `asset.manifest.json`; see the [asset pipeline](./asset-pipeline) for flags, guarantees and measured results.
 
 Start local infrastructure:
 

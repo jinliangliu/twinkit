@@ -1,0 +1,135 @@
+{
+  "schemaVersion": 1,
+  "assetId": "lib_valve_demo_v1",
+  "version": "1.0.0",
+  "displayName": "TwinKit demo valve",
+  "units": "m",
+  "rootId": "occ_valve_body_01",
+  "triangleCount": 48,
+  "glb": {
+    "uri": "valve.glb",
+    "bytes": 5968,
+    "sha256": "00dee6383a248e65dbf12cdf307e0157ff471443c92db9f253952e7bda7337ea"
+  },
+  "source": {
+    "type": "gltf",
+    "name": "valve.glb"
+  },
+  "bounds": {
+    "min": [
+      -0.5,
+      -0.1,
+      -0.5
+    ],
+    "max": [
+      0.72,
+      0.94,
+      0.5
+    ]
+  },
+  "nodes": [
+    {
+      "id": "occ_valve_body_01",
+      "name": "valve_body_01",
+      "kind": "part",
+      "meshIndex": 0,
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1
+      ]
+    },
+    {
+      "id": "occ_valve_stem_01",
+      "name": "valve_stem_01",
+      "parentId": "occ_valve_body_01",
+      "kind": "part",
+      "meshIndex": 1,
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0.5,
+        0,
+        1
+      ]
+    },
+    {
+      "id": "occ_valve_handwheel_01",
+      "name": "valve_handwheel_01",
+      "parentId": "occ_valve_stem_01",
+      "kind": "part",
+      "meshIndex": 2,
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0.4,
+        0,
+        1
+      ]
+    },
+    {
+      "id": "occ_pressure_sensor_01",
+      "name": "pressure_sensor_01",
+      "parentId": "occ_valve_body_01",
+      "kind": "part",
+      "meshIndex": 3,
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.6,
+        0.4,
+        0,
+        1
+      ]
+    }
+  ],
+  "compression": {
+    "preset": "none",
+    "glbBytes": 5968
+  }
+}

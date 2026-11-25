@@ -25,6 +25,11 @@ export interface Constraint {
 export interface AssemblyNode {
   id: string;
   assetId: string;
+  /**
+   * Node inside the referenced asset (glTF / step2glb occurrence name or id).
+   * Required when one asset document carries several parts.
+   */
+  assetNodeId?: string;
   parentId?: string;
   transform: Transform;
   constraints?: Constraint[];
@@ -57,6 +62,45 @@ export interface ControlRequestPayload {
 }
 
 export type SocketPayload = TelemetryPayload | ControlRequestPayload;
+
+/**
+ * Sidecar produced by the asset pipeline next to every GLB. It is the only
+ * thing the runtime may trust when resolving `AssemblyNode.assetNodeId`.
+ */
+export interface AssetManifestNode {
+  id: string;
+  name?: string;
+  parentId?: string;
+  kind: 'assembly' | 'part';
+  meshIndex: number | null;
+  /** Column-major local transform, 16 numbers. */
+  transform: number[];
+}
+
+export interface AssetBounds {
+  min: Vec3;
+  max: Vec3;
+}
+
+export interface AssetManifest {
+  schemaVersion: 1;
+  assetId: string;
+  version: string;
+  displayName?: string;
+  units: 'm';
+  rootId: string;
+  triangleCount: number;
+  glb: { uri: string; bytes: number; sha256?: string };
+  source: { type: 'step' | 'gltf'; name: string; sha256?: string };
+  bounds?: AssetBounds;
+  nodes: AssetManifestNode[];
+  compression?: {
+    preset: string;
+    glbBytes: number;
+    baselineBytes?: number;
+    reductionPercent?: number;
+  };
+}
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -95,6 +139,9 @@ const isAssemblyNode = (value: unknown): value is AssemblyNode => {
   if (!isObject(value)) return false;
   if (typeof value['id'] !== 'string' || value['id'].length === 0) return false;
   if (typeof value['assetId'] !== 'string' || value['assetId'].length === 0) return false;
+  if (value['assetNodeId'] !== undefined && (typeof value['assetNodeId'] !== 'string' || value['assetNodeId'].length === 0)) {
+    return false;
+  }
   if (value['parentId'] !== undefined && typeof value['parentId'] !== 'string') return false;
   if (!isTransform(value['transform'])) return false;
 
@@ -118,6 +165,20 @@ export function isAssemblyDefinition(value: unknown): value is AssemblyDefinitio
   for (const node of value['nodes'] as AssemblyNode[]) {
     if (ids.has(node.id)) return false;
     ids.add(node.id);
+  }
+  for (const node of value['nodes'] as AssemblyNode[]) {
+    if (node.parentId !== undefined && !ids.has(node.parentId)) return false;
+  }
+  // Reject self-references and cycles: a runtime walk would never terminate.
+  for (const node of value['nodes'] as AssemblyNode[]) {
+    const seen = new Set<string>([node.id]);
+    let parentId = node.parentId;
+    while (parentId !== undefined) {
+      if (seen.has(parentId)) return false;
+      seen.add(parentId);
+      const parent = (value['nodes'] as AssemblyNode[]).find((candidate) => candidate.id === parentId);
+      parentId = parent?.parentId;
+    }
   }
   return true;
 }
@@ -155,4 +216,67 @@ export function isControlRequestPayload(value: unknown): value is ControlRequest
 
 export function isSocketPayload(value: unknown): value is SocketPayload {
   return isTelemetryPayload(value) || isControlRequestPayload(value);
+}
+
+const isAssetManifestNode = (value: unknown): value is AssetManifestNode => {
+  if (!isObject(value)) return false;
+  if (typeof value['id'] !== 'string' || value['id'].length === 0) return false;
+  if (value['name'] !== undefined && typeof value['name'] !== 'string') return false;
+  if (value['parentId'] !== undefined && typeof value['parentId'] !== 'string') return false;
+  if (value['kind'] !== 'assembly' && value['kind'] !== 'part') return false;
+  if (value['meshIndex'] !== null && !Number.isInteger(value['meshIndex'])) return false;
+  const transform = value['transform'];
+  return Array.isArray(transform) && transform.length === 16 && transform.every(isNumber);
+};
+
+const isAssetBounds = (value: unknown): value is AssetBounds =>
+  isObject(value) && isVec3(value['min']) && isVec3(value['max']);
+
+/**
+ * Asset manifests arrive from the conversion pipeline, not from the CAD file,
+ * so they must be validated before the runtime uses node names or bounds.
+ */
+export function isAssetManifest(value: unknown): value is AssetManifest {
+  if (!isObject(value)) return false;
+  if (value['schemaVersion'] !== 1) return false;
+  if (typeof value['assetId'] !== 'string' || value['assetId'].length === 0) return false;
+  if (typeof value['version'] !== 'string' || !/^[0-9]+[.][0-9]+[.][0-9]+$/.test(value['version'])) {
+    return false;
+  }
+  if (value['displayName'] !== undefined && typeof value['displayName'] !== 'string') return false;
+  if (value['units'] !== 'm') return false;
+  if (typeof value['rootId'] !== 'string' || value['rootId'].length === 0) return false;
+  if (!Number.isInteger(value['triangleCount']) || (value['triangleCount'] as number) < 0) return false;
+
+  const glb = value['glb'];
+  if (!isObject(glb)) return false;
+  if (typeof glb['uri'] !== 'string' || glb['uri'].length === 0) return false;
+  if (!Number.isInteger(glb['bytes']) || (glb['bytes'] as number) < 1) return false;
+
+  const source = value['source'];
+  if (!isObject(source)) return false;
+  if (source['type'] !== 'step' && source['type'] !== 'gltf') return false;
+  if (typeof source['name'] !== 'string' || source['name'].length === 0) return false;
+
+  if (value['bounds'] !== undefined && !isAssetBounds(value['bounds'])) return false;
+
+  const nodes = value['nodes'];
+  if (!Array.isArray(nodes) || nodes.length === 0 || !nodes.every(isAssetManifestNode)) return false;
+
+  const ids = new Set<string>();
+  for (const node of nodes as AssetManifestNode[]) {
+    if (ids.has(node.id)) return false;
+    ids.add(node.id);
+  }
+  for (const node of nodes as AssetManifestNode[]) {
+    if (node.parentId !== undefined && !ids.has(node.parentId)) return false;
+  }
+  return true;
+}
+
+export function parseAssetManifest(value: unknown): AssetManifest {
+  if (!isAssetManifest(value)) {
+    throw new TypeError('Invalid asset manifest: it does not match the protocol contract.');
+  }
+  return value;
 }

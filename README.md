@@ -2,7 +2,7 @@
 
 **Assemble, bind, and control your industrial assets in the browser. Powered by WebGPU.**
 
-> **Status: Phase 0.** Architecture, contracts, workspace scaffolding, a STEP conversion script and a luma.gl joint-rotation smoke test are in place. Studio UI, CesiumJS integration and WebGPU production rendering are not implemented. Do not use it for production control.
+> **Status: Phase 1 alpha.** Contracts, asset pipeline, joint math and a browser smoke test are working: STEP converts to a Draco GLB plus a validated asset manifest, and the example renders it with luma.gl while a `JointController` rotates the handwheel. Studio UI, CesiumJS integration and WebGPU production rendering are not implemented. Do not use it for production control.
 
 TwinKit is an Apache-2.0 open-source toolkit for building industrial digital twins. It turns CAD-derived assets into semantically assembled, data-driven 3D scenes, and connects macro GIS views with micro equipment views through one versioned definition file.
 
@@ -46,48 +46,61 @@ twinkit/
 ├── examples/
 │   ├── valve-assembly/   # reference definition
 │   └── joint-animation/  # luma.gl + GLTFLoader smoke test
-├── scripts/           # STEP -> Draco GLB + nodes.json pipeline
+├── scripts/           # STEP -> Draco GLB + asset.manifest.json pipeline
 ├── docs/              # VitePress documentation site
 ├── docker-compose.yml # local PostgreSQL + Redis
 └── README.md
 ```
 
+## Quick start
+
+```bash
+pnpm install
+pnpm build
+pnpm test          # contract, asset resolution, joint math, GLB and runtime tests
+
+# 1. Convert a STEP file into a web asset (Draco GLB + manifest)
+pnpm convert -- -i path/to/valve.stp -o assets/valve --asset-id lib_valve_v1 --display-name "Gate valve"
+
+# 2. Run the browser smoke test
+pnpm --filter @twinkit/example-joint-animation dev
+```
+
+Verified on a real CAx-IF AP214 part: `sg1-c5-214.stp` 23,354 B → `model.glb` 4,128 B (1,952 triangles, −82.3%), with the STEP tree preserved in the manifest. See [asset pipeline](./docs/guide/asset-pipeline.md).
+
 ## Packages
 
 | Package | Responsibility | Status |
 | --- | --- | --- |
-| `@twinkit/protocol` | Assembly definition types, JSON Schema, telemetry/command payloads | Guards and validator available |
-| `@twinkit/core` | Scene graph, constraint math, WebGPU rendering primitives | Graph helpers + `JointController` available; renderer pending |
-| `@twinkit/runtime` | Definition loading, data binding, GIS/micro camera handoff | Validation, telemetry binding and guarded control transport available; GIS pending |
+| `@twinkit/protocol` | Assembly definition and asset manifest contracts, guards, telemetry/command payloads | Schema + `parseAssemblyDefinition` / `parseAssetManifest` available |
+| `@twinkit/core` | Scene graph, constraint math, asset binding, WebGPU rendering primitives | Graph helpers, `resolveAssets`, bounds and `JointController` available; renderer pending |
+| `@twinkit/runtime` | Definition + asset loading, data binding, GIS/micro camera handoff | Validated loading, asset resolution, telemetry binding and guarded control transport available; GIS pending |
 | `apps/studio` | Asset library, 3D assembly viewport, binding inspector | Planned |
 
-## Assembly contract
+## Asset contract
 
-`Assembly_Definition.json` is the only contract between Studio and Runtime. A node references an existing asset, declares its transform, and may carry constraints bound to a signal path.
+Every GLB ships with an `asset.manifest.json` sidecar (schema: [`asset-manifest.schema.json`](./packages/protocol/schemas/asset-manifest.schema.json)). It records the source file hash, metres, triangle count, the STEP/glTF node tree and the world-space bounds, so the runtime can bind a definition node to a concrete mesh node and frame the camera without decoding geometry.
+
+An assembly node references one asset document and, when that document holds several parts, the node inside it:
 
 ```json
 {
-  "assemblyId": "tyz_station_001",
-  "version": "1.0.0",
-  "nodes": [
-    {
-      "id": "valve_handwheel_01",
-      "assetId": "lib_handwheel_standard",
-      "transform": { "position": [0, 10, 0], "rotation": [0, 0, 0, 1] },
-      "constraints": [
-        {
-          "type": "revolute",
-          "axis": [0, 1, 0],
-          "limits": [0, 90],
-          "dataBinding": "PLC.valve_01_status"
-        }
-      ]
-    }
-  ]
+  "id": "valve_handwheel_01",
+  "assetId": "lib_valve_demo_v1",
+  "assetNodeId": "valve_handwheel_01",
+  "parentId": "valve_stem_01",
+  "transform": { "position": [0, 0.4, 0], "rotation": [0, 0, 0, 1] },
+  "constraints": [{ "type": "revolute", "axis": [0, 1, 0], "limits": [0, 90], "dataBinding": "PLC.valve_01_status" }]
 }
 ```
 
-The authoritative schema is [`packages/protocol/schemas/assembly-definition.schema.json`](./packages/protocol/schemas/assembly-definition.schema.json).
+`TwinRuntime` validates both documents, resolves every binding before a GLB is loaded, and fails with `Unresolved asset bindings: …` instead of rendering nothing when a STEP part was renamed.
+
+## Assembly contract
+
+`Assembly_Definition.json` is the only contract between Studio and Runtime. It is deliberately small: node ids, asset references, transforms, constraints and signal bindings. Binary assets are referenced, never embedded. The authoritative schema is [`assembly-definition.schema.json`](./packages/protocol/schemas/assembly-definition.schema.json); the reference document is [`examples/valve-assembly/Assembly_Definition.json`](./examples/valve-assembly/Assembly_Definition.json).
+
+Both contracts are guarded at runtime: duplicate node ids, dangling `parentId`, cycles, non-metre units and malformed transforms are rejected before they reach the renderer.
 
 ## Non-negotiable safety rules
 

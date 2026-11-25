@@ -1,18 +1,25 @@
 #!/usr/bin/env node
 /**
- * STEP -> Draco GLB + nodes.json.
+ * STEP -> Draco GLB + asset manifest.
  *
  * Uses step2glb as the parser: it is a real npm package, runs locally, requests
  * metres from the STEP reader and emits stable IDs for every occurrence.
  * No CAD parsing is implemented here.
+ *
+ * Output per asset:
+ *   <outDir>/model.glb             Draco-compressed glTF 2.0 binary
+ *   <outDir>/asset.manifest.json   asset-manifest.schema.json document
  */
+import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { mkdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+
+import { computeGlbBounds, readGlbJson, roundBounds } from './lib/glb.js';
 
 const execFileAsync = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -20,21 +27,62 @@ const require = createRequire(import.meta.url);
 const USAGE = `Usage: node scripts/convert.js -i <model.step> -o <outDir> [options]
 
 Options:
-  -i, --input <path>      STEP or GLB source file
-  -o, --out <dir>         Output directory (writes model.glb and nodes.json)
-      --preset <name>     step2glb preset: web (default) or high
-      --mapping <path>    Optional step2glb occurrence mapping JSON
-      --baseline <path>   Optional uncompressed GLB used to report size reduction
-  -h, --help              Show this help
+  -i, --input <path>       STEP or GLB source file
+  -o, --out <dir>          Output directory (writes model.glb and asset.manifest.json)
+      --asset-id <id>      Asset library id used by Assembly_Definition.assetId
+      --asset-version <v>  Asset version, semver (default: 1.0.0)
+      --display-name <s>   Human readable asset name shown in Studio
+      --preset <name>      step2glb preset: web (default) or high
+      --mapping <path>     Optional step2glb occurrence mapping JSON
+      --baseline <path>    Optional uncompressed GLB used to report size reduction
+  -h, --help               Show this help
 `;
 
-/** Normalize a step2glb manifest into the asset catalog document used by Studio. */
-export function toNodesDocument({ manifest, sourceName, glbName, preset, glbBytes, baselineBytes }) {
+const sha256 = (buffer) => createHash('sha256').update(buffer).digest('hex');
+
+function slugify(value) {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '') || 'asset';
+}
+
+/** Default library id, so a conversion never produces an unbindable asset. */
+export function defaultAssetId(sourceName) {
+  return `lib_${slugify(path.parse(sourceName).name)}_v1`;
+}
+
+function sourceTypeOf(fileName) {
+  const extension = path.extname(fileName).toLowerCase();
+  return extension === '.glb' || extension === '.gltf' ? 'gltf' : 'step';
+}
+
+/**
+ * Normalize a step2glb manifest into the asset sidecar consumed by Studio and
+ * Runtime. Bounds are measured from the produced GLB, never trusted from input.
+ */
+export function toAssetManifest({
+  manifest,
+  assetId = defaultAssetId('asset'),
+  version = '1.0.0',
+  displayName,
+  sourceName = 'source.step',
+  sourceType = 'step',
+  glbName = 'model.glb',
+  glbBytes,
+  glbSha256,
+  preset = 'web',
+  baselineBytes,
+  bounds,
+}) {
   if (!manifest || !Array.isArray(manifest.occurrences)) {
     throw new TypeError('Invalid step2glb manifest: occurrences must be an array.');
   }
   if (manifest.units !== 'm') {
     throw new Error(`Unsupported manifest units: ${manifest.units}. TwinKit requires metres.`);
+  }
+  if (!Number.isInteger(glbBytes) || glbBytes < 1) {
+    throw new TypeError('glbBytes must be a positive integer.');
   }
 
   const reductionPercent = baselineBytes && baselineBytes > 0
@@ -43,24 +91,33 @@ export function toNodesDocument({ manifest, sourceName, glbName, preset, glbByte
 
   return {
     schemaVersion: 1,
-    generator: 'step2glb',
-    source: sourceName,
-    sourceSha256: manifest.source_sha256,
+    assetId,
+    version,
+    ...(displayName ? { displayName } : {}),
     units: manifest.units,
-    preset,
-    glb: glbName,
     rootId: manifest.root_id,
     triangleCount: manifest.triangle_count,
+    glb: {
+      uri: glbName,
+      bytes: glbBytes,
+      ...(glbSha256 ? { sha256: glbSha256 } : {}),
+    },
+    source: {
+      type: sourceType,
+      name: sourceName,
+      ...(manifest.source_sha256 ? { sha256: manifest.source_sha256 } : {}),
+    },
+    ...(bounds ? { bounds } : {}),
     nodes: manifest.occurrences.map((occurrence) => ({
       id: occurrence.id,
-      name: occurrence.source_name,
+      ...(occurrence.source_name ? { name: occurrence.source_name } : {}),
       ...(occurrence.parent_id ? { parentId: occurrence.parent_id } : {}),
-      definitionId: occurrence.definition_id,
       kind: occurrence.node_kind,
-      meshIndex: occurrence.mesh_index,
+      meshIndex: occurrence.mesh_index ?? null,
       transform: occurrence.transform,
     })),
     compression: {
+      preset,
       glbBytes,
       ...(baselineBytes ? { baselineBytes } : {}),
       ...(reductionPercent === undefined ? {} : { reductionPercent }),
@@ -87,33 +144,55 @@ async function runStep2glb(args) {
   }
 }
 
-/** Convert one source into <outDir>/model.glb and <outDir>/nodes.json. */
-export async function convert({ input, outDir, preset = 'web', mapping, baselinePath }) {
+/** Convert one source into <outDir>/model.glb and <outDir>/asset.manifest.json. */
+export async function convert({
+  input,
+  outDir,
+  preset = 'web',
+  mapping,
+  baselinePath,
+  assetId,
+  assetVersion = '1.0.0',
+  displayName,
+}) {
   if (preset !== 'web' && preset !== 'high') {
     throw new Error(`Unknown preset: ${preset}. Use web or high.`);
   }
 
   await mkdir(outDir, { recursive: true });
+  const sourceName = path.basename(input);
   const manifestText = await runStep2glb(['inspect', input]);
   const manifest = JSON.parse(manifestText);
 
   const glbName = 'model.glb';
-  const buildArgs = ['build', input, '--out', path.join(outDir, glbName), '--preset', preset];
+  const glbPath = path.join(outDir, glbName);
+  const buildArgs = ['build', input, '--out', glbPath, '--preset', preset];
   if (mapping) buildArgs.push('--mapping', mapping);
   await runStep2glb(buildArgs);
 
-  const glbBytes = (await stat(path.join(outDir, glbName))).size;
+  const glbBytes = (await stat(glbPath)).size;
+  const glbBuffer = await readFile(glbPath);
   const baselineBytes = baselinePath ? (await stat(baselinePath)).size : undefined;
-  const document = toNodesDocument({
+
+  const document = toAssetManifest({
     manifest,
-    sourceName: path.basename(input),
+    assetId: assetId ?? defaultAssetId(sourceName),
+    version: assetVersion,
+    ...(displayName ? { displayName } : {}),
+    sourceName,
+    sourceType: sourceTypeOf(sourceName),
     glbName,
-    preset,
     glbBytes,
+    glbSha256: sha256(glbBuffer),
+    preset,
     baselineBytes,
+    bounds: roundBounds(computeGlbBounds(readGlbJson(glbBuffer))),
   });
 
-  await writeFile(path.join(outDir, 'nodes.json'), `${JSON.stringify(document, null, 2)}\n`);
+  await writeFile(
+    path.join(outDir, 'asset.manifest.json'),
+    `${JSON.stringify(document, null, 2)}\n`,
+  );
   return document;
 }
 
@@ -127,6 +206,9 @@ function main() {
     options: {
       input: { type: 'string', short: 'i' },
       out: { type: 'string', short: 'o' },
+      'asset-id': { type: 'string' },
+      'asset-version': { type: 'string', default: '1.0.0' },
+      'display-name': { type: 'string' },
       preset: { type: 'string', default: 'web' },
       mapping: { type: 'string' },
       baseline: { type: 'string' },
@@ -150,6 +232,9 @@ function main() {
     preset: values.preset,
     mapping: values.mapping,
     baselinePath: values.baseline,
+    assetId: values['asset-id'],
+    assetVersion: values['asset-version'],
+    displayName: values['display-name'],
   })
     .then((document) => {
       process.stdout.write(`${JSON.stringify(document, null, 2)}\n`);

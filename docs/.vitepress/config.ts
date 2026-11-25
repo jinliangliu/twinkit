@@ -17,6 +17,7 @@ export default defineConfig({
         text: 'Guide',
         items: [
           { text: 'Getting started', link: '/guide/getting-started' },
+          { text: 'Asset pipeline', link: '/guide/asset-pipeline' },
           { text: 'Architecture', link: '/guide/architecture' },
         ],
       },

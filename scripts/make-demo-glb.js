@@ -66,7 +66,7 @@ function main() {
 
   const body = createBox(doc, buffer, material, 'valve_body_01', [0.5, 0.1, 0.5], [0, 0, 0]);
   const stem = createBox(doc, buffer, material, 'valve_stem_01', [0.06, 0.4, 0.06], [0, 0.5, 0], body);
-  createBox(doc, buffer, material, 'valve_handwheel_01', [0.35, 0.04, 0.35], [0, 1, 0], stem);
+  createBox(doc, buffer, material, 'valve_handwheel_01', [0.35, 0.04, 0.35], [0, 0.4, 0], stem);
   createBox(doc, buffer, material, 'pressure_sensor_01', [0.12, 0.12, 0.12], [0.6, 0.4, 0], body);
 
   doc.createScene('TwinKitValveDemo').addChild(body);
