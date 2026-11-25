@@ -20,6 +20,7 @@ import {
 import { createScenegraphsFromGLTF } from '@luma.gl/gltf';
 import { webgl2Adapter } from '@luma.gl/webgl';
 import { Matrix4 } from '@math.gl/core';
+import { configureDraco } from './draco';
 import { assetsBounds, boundsCenter, boundsRadius, composeLocalMatrix, findAssetNode } from '@twinkit/core';
 import type { AssemblyDefinition, AssetManifest, Vec3 } from '@twinkit/protocol';
 
@@ -119,6 +120,8 @@ export class ViewerScene {
       assets.map(async (asset) => {
         if (this.assets.has(asset.assetId)) return;
         try {
+          // Same decoder path as Studio: served from this origin, no CDN.
+          await configureDraco();
           const container = await load(asset.glbUrl, GLTFLoader);
           const gltf = postProcessGLTF(container) as Parameters<typeof createScenegraphsFromGLTF>[1];
           const scenegraphs = createScenegraphsFromGLTF(this.device, gltf, { useByteColors: false });

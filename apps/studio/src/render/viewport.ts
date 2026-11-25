@@ -25,6 +25,7 @@ import { createScenegraphsFromGLTF, type GLTFScenegraphs } from '@luma.gl/gltf';
 import { webgl2Adapter } from '@luma.gl/webgl';
 import { Matrix4 } from '@math.gl/core';
 import type { DraftNode } from '@twinkit/authoring';
+import { configureDraco } from './draco';
 import { assetsBounds, boundsCenter, boundsRadius, findAssetNode, poseJointWithConstraint } from '@twinkit/core';
 import type { AssetBounds, AssetManifest, Constraint, Vec3 } from '@twinkit/protocol';
 
@@ -128,6 +129,9 @@ export class StudioViewport {
       assets.map(async (asset) => {
         if (this.assets.has(asset.assetId)) return;
         try {
+          // Draco assets are the norm (step2glb always compresses), so the
+          // decoder is wired in before the first load: no CDN, no worker.
+          await configureDraco();
           const container = await load(asset.glbUrl, GLTFLoader);
           const gltf = postProcessGLTF(container) as Parameters<typeof createScenegraphsFromGLTF>[1];
           const scenegraphs: GLTFScenegraphs = createScenegraphsFromGLTF(this.device, gltf, { useByteColors: false });

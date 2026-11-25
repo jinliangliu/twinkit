@@ -25,3 +25,7 @@ the viewer applies verbatim: it computes no joints, so what you see is what the 
 Like Studio it builds the scene from the document rather than the GLB hierarchy, so parts that the
 definition places appear where the document says. Unlike Studio it has no editing, no preflight and no
 publish: a viewer that could change the assembly would be a second editor.
+
+The Draco decoder is served from `public/draco/` (`src/draco.ts`) rather than a
+CDN, so the viewer works on a network with no internet — which is where twins
+usually live.

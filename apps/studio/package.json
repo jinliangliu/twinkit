@@ -6,8 +6,8 @@
   "description": "Design-time assembly authoring for TwinKit",
   "scripts": {
     "library": "node ../../scripts/build-studio-library.js",
-    "dev": "node ../../scripts/build-studio-library.js && vite --host 127.0.0.1 --port 5180 --strictPort",
-    "build": "node ../../scripts/build-studio-library.js && vite build",
+    "dev": "node ../../scripts/copy-draco-decoder.js && node ../../scripts/build-studio-library.js && vite --host 127.0.0.1 --port 5180 --strictPort",
+    "build": "node ../../scripts/copy-draco-decoder.js && node ../../scripts/build-studio-library.js && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 5180 --strictPort",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
@@ -18,6 +18,7 @@
   },
   "devDependencies": {
     "@loaders.gl/core": "^4.5.5",
+    "@loaders.gl/draco": "^4.5.5",
     "@loaders.gl/gltf": "^4.5.5",
     "@luma.gl/core": "^9.4.2",
     "@luma.gl/engine": "^9.4.2",

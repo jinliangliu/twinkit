@@ -112,6 +112,18 @@ ln -sfn /etc/nginx/sites-available/twinkit /etc/nginx/sites-enabled/twinkit
 nginx -t
 systemctl reload nginx
 
+# A reload that does not land leaves the old config serving happily: every
+# health endpoint still answers, so the only way to notice is to probe
+# something the new config changes. A missing asset must be a 404, not the SPA
+# shell — before this rule existed it was a 200 with HTML.
+LOOPBACK_PORT=8088
+probe=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${LOOPBACK_PORT}/twinkit/library/glb/__missing__.glb" || true)
+if [ "$probe" != "404" ]; then
+  echo "nginx is not serving the config in this file (missing asset answered $probe, expected 404)" >&2
+  exit 1
+fi
+echo "nginx picked up the config (missing asset -> 404)"
+
 say "status"
 systemctl is-active twinkit-registry twinkit-twin
 curl -fsS http://127.0.0.1:8790/health; echo

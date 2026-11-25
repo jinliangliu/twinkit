@@ -117,6 +117,28 @@ rather than from a hostname check: on `127.0.0.1` a "is this localhost?" test
 would wrongly assume the Vite dev server and point at a port that does not
 exist. Only `import.meta.env.DEV` means dev; everything else is same-origin.
 
+## Two things nginx must get right
+
+**Data files must 404.** A hash-routed SPA answers unknown paths with
+`index.html`, which is right for `/twinkit/#/assembly` and wrong for
+`/twinkit/library/glb/missing.glb`: the browser gets a 200 and a body of HTML, and
+the console says `Unexpected token '<'` instead of naming the file. The site
+therefore has a regex location for `library|draco|assets` that ends in `=404`.
+
+**A reload that does not land looks healthy.** Every health endpoint keeps
+answering from the old config, so `install.sh` probes a path whose behaviour only
+the new config produces (a missing asset must answer 404) and fails loudly
+otherwise. It caught a genuinely stale reload during this deployment.
+
+## The Draco decoder is ours
+
+`@loaders.gl/gltf` pulls the Draco decoder from `gstatic` and its worker from
+`unpkg` by default. That works on the open internet and fails silently on a plant
+network — the exact environment a twin is for. `scripts/copy-draco-decoder.js`
+copies both files into each app's `public/draco/` at build time, and the apps hand
+them to the loader through `modules.draco3d`. `/twinkit/draco/*` is served by the
+same nginx block, so a browser needs nothing but this host.
+
 ## Operating it
 
 ```bash

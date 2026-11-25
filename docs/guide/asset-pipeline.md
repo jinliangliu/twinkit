@@ -63,6 +63,20 @@ For a second part (`TAIL_TURBINE.stp`, 39,730 B) the GLB is 2,840 B with 328 tri
 2. **Names come from the CAD tree.** A part may be named `unnamed` when the STEP has no product name. Bind by occurrence id when the name is unstable.
 3. **Compression numbers are end-to-end.** The reduction above compares the STEP file with the Draco GLB; it includes tessellation and quantisation, not Draco alone.
 
+## The decoder is part of the deployment
+
+Every GLB this pipeline writes is Draco-compressed. `@loaders.gl/gltf` would
+decode it by fetching a decoder from `gstatic` and a worker from `unpkg` — fine
+on the open internet, and silently fatal on a plant network, where every part
+renders as nothing.
+
+So the decoder ships with the app: `scripts/copy-draco-decoder.js` copies
+`draco_wasm_wrapper.js` and `draco_decoder.wasm` out of `@loaders.gl/draco` into
+each app's `public/draco/`, and `configureDraco()` hands them to the loader
+through `modules.draco3d`, which never touches the network. Studio and the viewer
+both call it before the first asset loads, and the browser test asserts that a
+Draco asset renders with **zero** third-party requests.
+
 ## Demo asset
 
 `examples/joint-animation/valve.glb` is generated, not converted, so it ships its own manifest:

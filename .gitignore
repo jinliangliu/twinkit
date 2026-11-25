@@ -22,3 +22,7 @@ apps/studio/public/library/
 # often under a vendor licence — keep them local. Commit deliberately if you
 # want a part to ship with the repo.
 assets/
+
+# Draco decoder, copied from @loaders.gl/draco by scripts/copy-draco-decoder.js
+apps/studio/public/draco/
+apps/viewer/public/draco/

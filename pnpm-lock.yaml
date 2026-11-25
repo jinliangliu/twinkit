@@ -46,6 +46,9 @@ importers:
       '@loaders.gl/core':
         specifier: ^4.5.5
         version: 4.5.5
+      '@loaders.gl/draco':
+        specifier: ^4.5.5
+        version: 4.5.5(@loaders.gl/core@4.5.5)
       '@loaders.gl/gltf':
         specifier: ^4.5.5
         version: 4.5.5(@loaders.gl/core@4.5.5)(texture-compressor@1.0.2)
@@ -102,6 +105,9 @@ importers:
       '@loaders.gl/core':
         specifier: ^4.5.5
         version: 4.5.5
+      '@loaders.gl/draco':
+        specifier: ^4.5.5
+        version: 4.5.5(@loaders.gl/core@4.5.5)
       '@loaders.gl/gltf':
         specifier: ^4.5.5
         version: 4.5.5(@loaders.gl/core@4.5.5)(texture-compressor@1.0.2)

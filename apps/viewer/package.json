@@ -5,8 +5,8 @@
   "description": "Read-only viewer for a TwinKit twin service",
   "type": "module",
   "scripts": {
-    "dev": "vite --host 127.0.0.1 --port 5182 --strictPort",
-    "build": "vite build",
+    "dev": "node ../../scripts/copy-draco-decoder.js && vite --host 127.0.0.1 --port 5182 --strictPort",
+    "build": "node ../../scripts/copy-draco-decoder.js && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 5182 --strictPort",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
@@ -16,6 +16,7 @@
   },
   "devDependencies": {
     "@loaders.gl/core": "^4.5.5",
+    "@loaders.gl/draco": "^4.5.5",
     "@loaders.gl/gltf": "^4.5.5",
     "@luma.gl/core": "^9.4.2",
     "@luma.gl/engine": "^9.4.2",
