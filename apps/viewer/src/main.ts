@@ -13,7 +13,7 @@
  */
 import { parseAssemblyDefinition, type AssemblyDefinition, type AssetManifest } from '@twinkit/protocol';
 
-import { ViewerScene, type StandardView } from './scene';
+import { ViewerScene, type SectionState, type StandardView } from './scene';
 import { ViewerTree } from './tree';
 
 import './styles.css';
@@ -88,7 +88,7 @@ async function main(): Promise<void> {
 
   const workspace = el('div', 'workspace');
   const stage = el('div', 'stage');
-  const hint = el('div', 'hint', 'Click a part · drag to orbit · 1–7 views · Home fits');
+  const hint = el('div', 'hint', 'Click a part · drag to orbit · 1–7 views · Home fits · S sections');
 
   const selectionLine = el('div', 'stage-hud');
   selectionLine.hidden = true;
@@ -115,9 +115,34 @@ async function main(): Promise<void> {
   fitButton.title = 'Frame every visible part (Home)';
   viewBar.append(fitButton);
 
+  const sectionButton = el('button', 'view-button is-section', 'Section');
+  sectionButton.type = 'button';
+  sectionButton.title = 'Cut the assembly with a plane (S)';
+  viewBar.append(sectionButton);
+
+  const sectionBar = el('div', 'section-bar');
+  const axisButtons = (['x', 'y', 'z'] as const).map((axis) => {
+    const element = el('button', 'section-axis', axis.toUpperCase());
+    element.type = 'button';
+    element.dataset.axis = axis;
+    element.title = `Cut along ${axis.toUpperCase()}`;
+    return element;
+  });
+
+  const offsetInput = el('input', 'section-offset');
+  offsetInput.type = 'range';
+  offsetInput.min = '-1';
+  offsetInput.max = '1';
+  offsetInput.step = '0.01';
+  offsetInput.value = '0';
+  offsetInput.title = 'Move the plane through the model';
+
+  sectionBar.append(...axisButtons, offsetInput);
+  sectionBar.hidden = true;
+
   mount.append(header, workspace);
   workspace.append(stage);
-  stage.append(hint, selectionLine, viewBar);
+  stage.append(hint, selectionLine, viewBar, sectionBar);
 
   let definition: AssemblyDefinition | undefined;
   let selectedId: string | undefined;
@@ -183,6 +208,32 @@ async function main(): Promise<void> {
     refresh();
   }
 
+  function renderSection(state: SectionState): void {
+    sectionBar.hidden = !state.enabled;
+    sectionButton.classList.toggle('is-active', state.enabled);
+    for (const element of axisButtons) {
+      element.classList.toggle('is-active', element.dataset.axis === state.axis);
+    }
+    offsetInput.value = String(state.offset);
+  }
+
+  scene.onSectionChange = renderSection;
+  renderSection(scene.sectionState);
+
+  sectionButton.addEventListener('click', () => {
+    scene.setSection({ enabled: !scene.sectionState.enabled });
+  });
+
+  for (const element of axisButtons) {
+    element.addEventListener('click', () => {
+      scene.setSection({ axis: element.dataset.axis as SectionState['axis'], enabled: true });
+    });
+  }
+
+  offsetInput.addEventListener('input', () => {
+    scene.setSection({ offset: Number(offsetInput.value) });
+  });
+
   scene.onViewChange = (view) => {
     for (const element of viewBar.querySelectorAll<HTMLButtonElement>('button[data-view]')) {
       element.classList.toggle('is-active', element.dataset.view === view);
@@ -218,6 +269,9 @@ async function main(): Promise<void> {
       event.preventDefault();
     } else if (event.key === 'f' || event.key === 'F') {
       act('focus');
+      event.preventDefault();
+    } else if (event.key === 's' || event.key === 'S') {
+      scene.setSection({ enabled: !scene.sectionState.enabled });
       event.preventDefault();
     } else if (event.key === 'Home' || event.key === '0') {
       scene.fit();
@@ -284,6 +338,7 @@ async function main(): Promise<void> {
       selected: () => selectedId,
       hidden: () => scene.hiddenCount,
       isolated: () => scene.isolated,
+      section: () => scene.sectionState,
     };
   } catch (error) {
     label.textContent = `twin ${twinUrl}`;

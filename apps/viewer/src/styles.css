@@ -192,6 +192,47 @@ body {
   border-color: #25424d;
 }
 
+.view-button.is-section {
+  border-left: 1px solid var(--line);
+  margin-left: 3px;
+  padding-left: 9px;
+}
+
+.section-bar {
+  position: absolute;
+  top: 48px;
+  right: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: rgba(12, 17, 22, 0.9);
+  border: 1px solid var(--line);
+}
+
+.section-axis {
+  width: 24px;
+  padding: 3px 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #151d26;
+  color: var(--dim);
+  font: 11px/1 var(--mono);
+  cursor: pointer;
+}
+
+.section-axis.is-active {
+  background: #17303a;
+  color: #5eead4;
+  border-color: #25424d;
+}
+
+.section-offset {
+  width: 130px;
+  accent-color: #5eead4;
+}
+
 .view-button.is-fit {
   border-left: 1px solid var(--line);
   margin-left: 3px;

@@ -67,6 +67,17 @@ const VIEW_ANGLES: Record<StandardView, { yaw: number; pitch: number }> = {
   bottom: { yaw: 0, pitch: -89.9 },
 };
 
+/** A section plane: axis-aligned, moved by a normalised offset across the model. */
+export interface SectionState {
+  enabled: boolean;
+  axis: 'x' | 'y' | 'z';
+  /**
+   * -1..1 across the model along `axis`: -1 leaves it intact, +1 cuts it away.
+   * The half nearer the camera is what goes.
+   */
+  offset: number;
+}
+
 interface Transition {
   from: Orbit;
   to: Orbit;
@@ -98,6 +109,9 @@ export class ViewerScene {
   private orbit: Orbit = { target: [0, 0.4, 0], yaw: 45, pitch: 35.264, distance: 3.4 };
   private transition: Transition | undefined;
   private currentView: StandardView | undefined;
+  private section: SectionState = { enabled: false, axis: 'y', offset: 0 };
+  /** World bounds of everything mounted, for mapping the section offset. */
+  private modelBounds: { min: Vec3; max: Vec3 } | undefined;
   private dragging = false;
   private lastPointer = { x: 0, y: 0 };
   /** Where the pointer went down, to tell an orbit drag from a click. */
@@ -108,6 +122,8 @@ export class ViewerScene {
   onSelect: ((nodeId: string | undefined) => void) | undefined;
   /** Called when a named view is entered, or left by taking over the camera. */
   onViewChange: ((view: StandardView | undefined) => void) | undefined;
+  /** Called when the section plane changes. */
+  onSectionChange: ((state: SectionState) => void) | undefined;
 
   private constructor(host: HTMLDivElement, device: Device) {
     this.device = device;
@@ -245,6 +261,7 @@ export class ViewerScene {
       (parent ?? this.root).add(group);
     }
 
+    this.modelBounds = this.computeModelBounds();
     this.frameAll();
   }
 
@@ -401,7 +418,11 @@ export class ViewerScene {
     return matrix;
   }
 
-  private cameraMatrices(width: number, height: number): { eye: Vec3; viewProjection: Matrix4 } {
+  private cameraMatrices(
+    width: number,
+    height: number,
+    section = false,
+  ): { eye: Vec3; viewProjection: Matrix4 } {
     const { eye, target } = this.eye();
     const view = new Matrix4().lookAt({ eye, center: target, up: [0, 1, 0] });
     const projection = new Matrix4().perspective({
@@ -410,7 +431,73 @@ export class ViewerScene {
       near: Math.max(0.01, this.orbit.distance / 500),
       far: this.orbit.distance * 200 + 100,
     });
+
+    if (section && this.section.enabled) {
+      // WebGL has no glClipPlane; moving the near plane onto the section plane
+      // is the standard replacement and needs no shader edits. The x/y clip
+      // coordinates are untouched, so picking and the selection box still match.
+      const plane = this.sectionPlaneView(view);
+      if (plane) obliqueNearPlane(projection, plane);
+    }
+
     return { eye, viewProjection: projection.multiplyRight(view) };
+  }
+
+  /** World bounds of every mounted part. */
+  private computeModelBounds(): { min: Vec3; max: Vec3 } | undefined {
+    let min: Vec3 = [Infinity, Infinity, Infinity];
+    let max: Vec3 = [-Infinity, -Infinity, -Infinity];
+    let found = false;
+
+    for (const nodeId of this.groups.keys()) {
+      const box = this.worldBox(nodeId);
+      if (!box) continue;
+      min = [Math.min(min[0], box.min[0]), Math.min(min[1], box.min[1]), Math.min(min[2], box.min[2])];
+      max = [Math.max(max[0], box.max[0]), Math.max(max[1], box.max[1]), Math.max(max[2], box.max[2])];
+      found = true;
+    }
+    return found ? { min, max } : undefined;
+  }
+
+  /**
+   * The section plane in view space, as `[nx, ny, nz, d]`.
+   *
+   * The oblique projection expects the normal to point *away* from the camera,
+   * so the kept half-space is `n·p + d > 0`. Passing the other orientation
+   * still clips something, but for a plane that is oblique to the view it
+   * collapses the depth range into a slab, which looks like the model was
+   * sliced into a thin sheet rather than in half.
+   */
+  private sectionPlaneView(view: Matrix4): [number, number, number, number] | undefined {
+    const bounds = this.modelBounds;
+    if (!bounds) return undefined;
+
+    const axis = this.section.axis === 'x' ? 0 : this.section.axis === 'y' ? 1 : 2;
+    const center = (bounds.min[axis]! + bounds.max[axis]!) / 2;
+    const half = Math.max(1e-3, (bounds.max[axis]! - bounds.min[axis]!) / 2);
+    // Sliding right cuts more: +1 is the near edge (everything gone), -1 the far
+    // edge (nothing gone). The plane's "keep" side is the one away from +offset.
+    // The ends of the slider sit outside the model, so -1 really is "off" and +1
+    // really is "gone" rather than grazing the outer faces.
+    const position = center - this.section.offset * half * 1.15;
+
+    const point: Vec3 = [0, 0, 0];
+    point[axis] = position;
+    const normal: Vec3 = [0, 0, 0];
+    normal[axis] = 1;
+
+    const pointView = view.transformAsPoint(point) as [number, number, number];
+    const normalView = view.transformAsVector(normal) as [number, number, number];
+    const length = Math.hypot(normalView[0], normalView[1], normalView[2]) || 1;
+    const nx = normalView[0] / length;
+    const ny = normalView[1] / length;
+    const nz = normalView[2] / length;
+    let d = -(nx * pointView[0] + ny * pointView[1] + nz * pointView[2]);
+
+    // Point it away from the camera: the camera is at the origin of view space,
+    // so a positive d would mean the normal faces it.
+    if (d > 0) return [-nx, -ny, -nz, -d];
+    return [nx, ny, nz, d];
   }
 
   /**
@@ -470,6 +557,16 @@ export class ViewerScene {
     this.currentView = view;
     this.onViewChange?.(view);
     this.moveTo({ ...this.orbit, yaw: angle.yaw, pitch: angle.pitch }, animate);
+  }
+
+  get sectionState(): SectionState {
+    return { ...this.section };
+  }
+
+  /** Turn the section plane on/off or move it. Clearing it restores the view. */
+  setSection(patch: Partial<SectionState>): void {
+    this.section = { ...this.section, ...patch };
+    this.onSectionChange?.(this.sectionState);
   }
 
   /** The named view currently in effect, if the camera has not been moved since. */
@@ -607,7 +704,7 @@ export class ViewerScene {
 
     this.stepTransition(performance.now());
 
-    const { eye, viewProjection } = this.cameraMatrices(width, height);
+    const { eye, viewProjection } = this.cameraMatrices(width, height, true);
 
     this.root.traverse((node, { worldMatrix }) => {
       if (!(node instanceof ModelNode)) return;
@@ -805,4 +902,33 @@ function rayBox(origin: Vec3, direction: Vec3, min: Vec3, max: Vec3): number | u
 
   if (exit < 0) return undefined;
   return enter >= 0 ? enter : 0;
+}
+
+/**
+ * Replace the near plane of `projection` with `plane` (view space, normal facing
+ * the camera). Lengyel's oblique frustum: `z_clip + w_clip` becomes proportional
+ * to the signed distance to the plane, so the rasteriser clips there instead of
+ * at the near plane, with no shader change.
+ */
+function obliqueNearPlane(projection: Matrix4, plane: [number, number, number, number]): void {
+  const m = projection.toArray();
+  const [a, b, c, d] = plane;
+
+  // Clip-space point that projects to the far plane at the plane's corners.
+  const qx = (Math.sign(a) + m[8]!) / m[0]!;
+  const qy = (Math.sign(b) + m[9]!) / m[5]!;
+  const qz = -1;
+  const qw = (1 + m[10]!) / m[14]!;
+
+  const dot = a * qx + b * qy + c * qz + d * qw;
+  if (!Number.isFinite(dot) || Math.abs(dot) < 1e-9) return;
+  const scale = 2 / dot;
+
+  // Third row (column-major indices 2, 6, 10, 14) is what produces clip.z.
+  m[2] = a * scale;
+  m[6] = b * scale;
+  m[10] = c * scale + 1;
+  m[14] = d * scale;
+
+  projection.fromArray(m);
 }

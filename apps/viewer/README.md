@@ -32,6 +32,15 @@ viewer also owns presentation state:
 | Clear | `Esc` | leaves isolation, then clears the selection |
 | Standard views | `1`–`7`, or the bar top-right | isometric, front, back, left, right, top, bottom |
 | Fit | `Home` | frames every visible part |
+| Section | `S`, or the bar top-right | cuts the near half away with a plane on X, Y or Z |
+
+**Section** is a near-plane replacement, not a shader: WebGL has no `glClipPlane`, so the projection
+matrix is rewritten (Lengyel's oblique frustum) to clip at the plane. That keeps it independent of
+material and decoder, and because only the z row changes, picking and the selection box still line up.
+The geometry is hollow where it is cut — a mesh has no cap — which is stated rather than faked. The
+plane's normal must point *away* from the camera; passing the other orientation still clips
+something, but for an oblique plane it collapses the depth range into a thin sheet, which is how the
+first version looked. The slider's ends sit outside the model, so -1 is "off" and +1 is "gone".
 
 Camera moves animate over ~320 ms and respect `prefers-reduced-motion`. `Fit` frames what is *visible*,
 so isolating a part and pressing `Home` zooms into it. Taking the mouse mid-flight cancels the
