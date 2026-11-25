@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+.turbo/
+.vitepress/cache/
+.vitepress/dist/
+*.tsbuildinfo
+*.log
+.env
+.env.local
+.DS_Store
+Thumbs.db

@@ -1,0 +1,156 @@
+# TwinKit Architecture
+
+> This document describes the target architecture. Implementation status is tracked per package in [`README.md`](./README.md).
+
+## 1. Architectural principles
+
+| Principle | Consequence |
+| --- | --- |
+| Design time / runtime isolation | Studio never executes against live equipment. It only emits a versioned definition. |
+| One contract, many renderers | `Assembly_Definition.json` is the sole hand-off artifact between authoring and playback. |
+| Dual engines | CesiumJS owns the macro GIS view; luma.gl/WebGPU owns the micro equipment view. |
+| Assets are referenced, never regenerated | Publishing writes JSON, not a new binary model. |
+| Control is never client-authoritative | The browser renders and requests; the backend authorizes and the gateway actuates. |
+
+```mermaid
+flowchart TB
+    subgraph Design[Design time]
+        STEP[STEP / CAD] --> PIPE[Asset Pipeline]
+        PIPE -->|glTF + Draco/KTX2 + sockets| LIB[Asset Library]
+        LIB --> STUDIO[Studio]
+        STUDIO --> DEF[Assembly_Definition.json]
+    end
+    subgraph Run[Runtime]
+        DEF --> LOAD[Definition Loader]
+        LOAD --> CORE[TwinKit Core<br/>scene graph + constraints]
+        TELEMETRY[Telemetry stream] --> BIND[Data Binding]
+        BIND --> CORE
+        GIS[CesiumJS 3D Tiles] --> SWITCH[Macro / micro handoff]
+        SWITCH --> CORE
+        CORE --> VIEW[WebGPU viewport]
+    end
+    DEF -->|versioned publish| LOAD
+    VIEW -->|user action| API[Business Backend]
+    API --> GW[OPC UA / Industrial Gateway]
+```
+
+## 2. Repository structure
+
+```text
+twinkit/
+├── packages/
+│   ├── core/          # luma.gl/WebGPU engine: scene graph, constraints, animation
+│   ├── runtime/       # production runtime: definition loading, binding, GIS handoff
+│   └── protocol/      # types, JSON Schema, WebSocket payload contracts
+├── apps/
+│   └── studio/        # asset library + 3D assembly workspace
+├── examples/          # reference assemblies, e.g. single valve
+├── docs/              # VitePress documentation site
+├── docker-compose.yml # local PostgreSQL + Redis
+└── README.md
+```
+
+The workspace uses pnpm workspaces. Dependency direction is strictly `apps → runtime → core → protocol`. `protocol` must not import any rendering or storage package.
+
+## 3. Rendering foundation
+
+TwinKit uses **luma.gl** with **WebGPU** instead of a traditional WebGL-only stack.
+
+- Compute shaders process high-volume sensor streams before they reach the scene graph.
+- `InstancedMesh` renders repeated parts such as bolts, valves and sensors without a draw call per instance.
+- The target for large repeated assemblies is 120 FPS on supported desktop GPUs; WebGL fallback is a compatibility target, not the performance baseline.
+
+### Macro / micro dual-engine handoff
+
+1. **Macro:** CesiumJS renders tilted photogrammetry, 3D Tiles and the plant network.
+2. **Locate:** Each twin publishes an ENU (East-North-Up) anchor relative to its parent geodetic position.
+3. **Transition:** On camera approach, the runtime builds an ENU-to-local transform matrix and aligns the TwinKit scene origin with the Cesium camera frame.
+4. **Micro:** The WebGPU viewport takes over rendering of the equipment; the Cesium layer stays as a background or is suspended when fully zoomed in.
+
+The handoff is a coordinate-frame problem, not a model conversion problem. Both engines render the same asset definitions; only the camera and coordinate frames change.
+
+## 4. Lightweight semantic constraints
+
+TwinKit deliberately avoids embedding a full physics engine. A matrix/quaternion-based solver covers the three constraint classes that dominate industrial assembly:
+
+| Constraint | Degrees of freedom | Limits |
+| --- | --- | --- |
+| `fixed` | none | n/a |
+| `revolute` | rotation around a local axis | angular range in degrees |
+| `prismatic` | translation along a local axis | linear travel range |
+
+Each constraint may declare a `dataBinding`, a signal path resolved by the runtime at load time. Telemetry updates the joint value; the solver clamps it to the declared limits before applying it to the scene node. The solver never infers or writes physical state on its own.
+
+## 5. Asynchronous asset pipeline
+
+The pipeline is Node.js based and runs outside the browser:
+
+1. Parse STEP with OpenCASCADE and recover the assembly tree and connection sockets.
+2. Triangulate B-reps into meshes and normalize units and up-axis.
+3. Compress geometry with `gltf-transform` (Draco) and textures with KTX2.
+4. Extract socket metadata (position, normal, axis) into the asset catalog used by Studio snapping.
+5. Publish immutable asset versions to object storage; definitions reference asset IDs and versions.
+
+Long-running conversions are asynchronous jobs. Failures must leave the previous asset version intact.
+
+## 6. Core data model: Assembly Definition
+
+The definition is the only contract between design time and runtime. Positions use metres; rotations are quaternions `[x, y, z, w]`; constraint axes are local-space unit vectors.
+
+```json
+{
+  "assemblyId": "tyz_station_001",
+  "version": "1.0.0",
+  "nodes": [
+    {
+      "id": "valve_handwheel_01",
+      "assetId": "lib_handwheel_standard",
+      "transform": {
+        "position": [0, 10, 0],
+        "rotation": [0, 0, 0, 1]
+      },
+      "constraints": [
+        {
+          "type": "revolute",
+          "axis": [0, 1, 0],
+          "limits": [0, 90],
+          "dataBinding": "PLC.valve_01_status"
+        }
+      ]
+    }
+  ]
+}
+```
+
+Authoritative schema: [`packages/protocol/schemas/assembly-definition.schema.json`](./packages/protocol/schemas/assembly-definition.schema.json). TypeScript contracts: [`packages/protocol/src/index.ts`](./packages/protocol/src/index.ts).
+
+### Runtime payloads
+
+The protocol package also defines the WebSocket boundary:
+
+```json
+{ "type": "telemetry", "signal": "PLC.valve_01_status", "value": 37.5, "ts": 1730000000000 }
+```
+
+```json
+{ "type": "control.request", "nodeId": "valve_handwheel_01", "command": "setAngle", "value": 45, "nonce": "5b8c..." }
+```
+
+`nonce` is required for server-side idempotency. The runtime treats telemetry as read-only state and control as a request, never as a direct write to equipment.
+
+## 7. Publishing and versioning
+
+- Definitions are immutable once published; a change creates a new semantic version.
+- Binary assets are content-addressed and referenced by ID + version.
+- PostgreSQL stores definition metadata, versions and binding rules; Redis caches the active definition and recent telemetry snapshots.
+- Rollback means pointing a runtime at an older definition version. No model conversion is involved.
+
+## 8. Industrial safety boundary
+
+1. **Zero-trust control chain.** A browser click never reaches a PLC directly. Backend validates token, permissions and business state; an industrial gateway (e.g. OPC UA) performs the actuation.
+2. **Throttling and idempotency.** Client throttles continuous input; backend deduplicates by `nonce` and rejects stale or out-of-order commands.
+3. **Model confidentiality.** Open-source distribution ships generic test models. Real CAD assets stay in private storage with signed, time-limited URLs.
+
+## 9. Local infrastructure
+
+`docker-compose.yml` starts development-only PostgreSQL 16 and Redis 7. Default credentials are for local development and must not be reused in any deployed environment.

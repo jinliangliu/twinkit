@@ -1,0 +1,27 @@
+{
+  "name": "@twinkit/protocol",
+  "version": "0.1.0",
+  "description": "Shared TwinKit contracts: assembly definitions, telemetry and control payloads",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./schemas/assembly-definition.schema.json": "./schemas/assembly-definition.schema.json"
+  },
+  "files": [
+    "dist",
+    "schemas"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}
