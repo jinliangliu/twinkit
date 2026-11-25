@@ -33,6 +33,7 @@ viewer also owns presentation state:
 | Standard views | `1`–`7`, or the bar top-right | isometric, front, back, left, right, top, bottom |
 | Fit | `Home` | frames every visible part |
 | Section | `S`, or the bar top-right | cuts the near half away with a plane on X, Y or Z |
+| Explode | `E`, or the bar top-right | separates the parts along their assembly axes |
 
 **Section** is a near-plane replacement, not a shader: WebGL has no `glClipPlane`, so the projection
 matrix is rewritten (Lengyel's oblique frustum) to clip at the plane. That keeps it independent of
@@ -41,6 +42,13 @@ The geometry is hollow where it is cut — a mesh has no cap — which is stated
 plane's normal must point *away* from the camera; passing the other orientation still clips
 something, but for an oblique plane it collapses the depth range into a thin sheet, which is how the
 first version looked. The slider's ends sit outside the model, so -1 is "off" and +1 is "gone".
+
+**Explode** moves each part along the line from the assembly centre to that part, scaled to a third of
+the model's radius. Because the document is a tree, a child inherits its parent's motion, so the local
+translation is `own - parent` rotated into the parent's frame — using just its own offset would push
+the handwheel twice and fling it out of the frame. Directions come from the authored transforms, so a
+part held mid-stroke by telemetry separates along the axis it was designed on. Toggling the button
+reframes afterwards; dragging the slider does not, because that would fight the drag.
 
 Camera moves animate over ~320 ms and respect `prefers-reduced-motion`. `Fit` frames what is *visible*,
 so isolating a part and pressing `Home` zooms into it. Taking the mouse mid-flight cancels the

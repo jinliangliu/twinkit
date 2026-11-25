@@ -88,7 +88,7 @@ async function main(): Promise<void> {
 
   const workspace = el('div', 'workspace');
   const stage = el('div', 'stage');
-  const hint = el('div', 'hint', 'Click a part · drag to orbit · 1–7 views · Home fits · S sections');
+  const hint = el('div', 'hint', 'Click a part · drag to orbit · 1–7 views · Home fits · S section · E explode');
 
   const selectionLine = el('div', 'stage-hud');
   selectionLine.hidden = true;
@@ -140,9 +140,25 @@ async function main(): Promise<void> {
   sectionBar.append(...axisButtons, offsetInput);
   sectionBar.hidden = true;
 
+  const explodeButton = el('button', 'view-button is-section', 'Explode');
+  explodeButton.type = 'button';
+  explodeButton.title = 'Separate the parts along their assembly axis (E)';
+  viewBar.append(explodeButton);
+
+  const explodeBar = el('div', 'section-bar explode-bar');
+  const explodeInput = el('input', 'explode-offset');
+  explodeInput.type = 'range';
+  explodeInput.min = '0';
+  explodeInput.max = '1';
+  explodeInput.step = '0.01';
+  explodeInput.value = '0';
+  explodeInput.title = 'How far the parts separate';
+  explodeBar.append(explodeInput);
+  explodeBar.hidden = true;
+
   mount.append(header, workspace);
   workspace.append(stage);
-  stage.append(hint, selectionLine, viewBar, sectionBar);
+  stage.append(hint, selectionLine, viewBar, sectionBar, explodeBar);
 
   let definition: AssemblyDefinition | undefined;
   let selectedId: string | undefined;
@@ -220,6 +236,25 @@ async function main(): Promise<void> {
   scene.onSectionChange = renderSection;
   renderSection(scene.sectionState);
 
+  function renderExplode(amount: number): void {
+    explodeBar.hidden = amount === 0 && !explodeButton.classList.contains('is-on');
+    explodeButton.classList.toggle('is-active', amount > 0);
+    if (Number(explodeInput.value) !== amount) explodeInput.value = String(amount);
+  }
+
+  scene.onExplodeChange = (amount) => renderExplode(amount);
+
+  explodeButton.addEventListener('click', () => {
+    const next = scene.explode > 0 ? 0 : 1;
+    scene.setExplode(next);
+    // Exploding moves parts outward; reframe so nothing leaves the viewport.
+    if (next > 0) scene.fit();
+  });
+
+  explodeInput.addEventListener('input', () => {
+    scene.setExplode(Number(explodeInput.value));
+  });
+
   sectionButton.addEventListener('click', () => {
     scene.setSection({ enabled: !scene.sectionState.enabled });
   });
@@ -269,6 +304,9 @@ async function main(): Promise<void> {
       event.preventDefault();
     } else if (event.key === 'f' || event.key === 'F') {
       act('focus');
+      event.preventDefault();
+    } else if (event.key === 'e' || event.key === 'E') {
+      scene.setExplode(scene.explode > 0 ? 0 : 1);
       event.preventDefault();
     } else if (event.key === 's' || event.key === 'S') {
       scene.setSection({ enabled: !scene.sectionState.enabled });
@@ -339,6 +377,7 @@ async function main(): Promise<void> {
       hidden: () => scene.hiddenCount,
       isolated: () => scene.isolated,
       section: () => scene.sectionState,
+      explode: () => scene.explode,
     };
   } catch (error) {
     label.textContent = `twin ${twinUrl}`;

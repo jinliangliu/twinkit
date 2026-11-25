@@ -21,8 +21,17 @@ import { createScenegraphsFromGLTF } from '@luma.gl/gltf';
 import { webgl2Adapter } from '@luma.gl/webgl';
 import { Matrix4 } from '@math.gl/core';
 import { configureDraco } from './draco';
-import { assetsBounds, boundsCenter, boundsRadius, composeLocalMatrix, findAssetNode } from '@twinkit/core';
-import type { AssemblyDefinition, AssetManifest, Vec3 } from '@twinkit/protocol';
+import {
+  assetsBounds,
+  boundsCenter,
+  boundsRadius,
+  composeLocalMatrix,
+  conjugateQuaternion,
+  findAssetNode,
+  multiplyQuaternion,
+  rotateVectorByQuaternion,
+} from '@twinkit/core';
+import type { AssemblyDefinition, AssetManifest, Quat, Vec3 } from '@twinkit/protocol';
 
 const FOV = Math.PI / 4;
 const LIGHTING = {
@@ -110,6 +119,13 @@ export class ViewerScene {
   private transition: Transition | undefined;
   private currentView: StandardView | undefined;
   private section: SectionState = { enabled: false, axis: 'y', offset: 0 };
+  /** 0 = assembled, 1 = fully separated. */
+  private explodeAmount = 0;
+  /** Local matrix from the definition or the twin, before any explode offset. */
+  private readonly baseLocal = new Map<string, Matrix4>();
+  /** Authored world rotation of each node's parent, for converting offsets. */
+  private readonly parentRotation = new Map<string, [number, number, number, number]>();
+  private readonly explodeOffset = new Map<string, Vec3>();
   /** World bounds of everything mounted, for mapping the section offset. */
   private modelBounds: { min: Vec3; max: Vec3 } | undefined;
   private dragging = false;
@@ -124,6 +140,8 @@ export class ViewerScene {
   onViewChange: ((view: StandardView | undefined) => void) | undefined;
   /** Called when the section plane changes. */
   onSectionChange: ((state: SectionState) => void) | undefined;
+  /** Called when the explode amount changes. */
+  onExplodeChange: ((amount: number) => void) | undefined;
 
   private constructor(host: HTMLDivElement, device: Device) {
     this.device = device;
@@ -251,6 +269,7 @@ export class ViewerScene {
 
       this.groups.set(node.id, group);
       this.mounted.set(node.id, source);
+      this.baseLocal.set(node.id, group.matrix.clone());
     }
 
     for (const node of definition.nodes) {
@@ -262,14 +281,113 @@ export class ViewerScene {
     }
 
     this.modelBounds = this.computeModelBounds();
+    this.computeExplodeVectors(definition);
     this.frameAll();
   }
 
   /** Apply the twin's poses. Nodes without a matrix keep their authored one. */
   applyPose(joints: readonly { nodeId: string; localMatrix?: number[] }[]): void {
     for (const joint of joints) {
-      const group = this.groups.get(joint.nodeId);
-      if (group && joint.localMatrix) group.setMatrix(new Matrix4(joint.localMatrix));
+      if (!joint.localMatrix) continue;
+      const matrix = new Matrix4(joint.localMatrix);
+      this.baseLocal.set(joint.nodeId, matrix);
+      this.place(joint.nodeId, matrix);
+    }
+  }
+
+  /**
+   * Separate the parts along the line from the assembly centre to each part,
+   * 0..1. Presentation only: the document and the twin's poses are untouched.
+   */
+  setExplode(amount: number): void {
+    this.explodeAmount = Math.min(1, Math.max(0, amount));
+    for (const [nodeId, matrix] of this.baseLocal) this.place(nodeId, matrix);
+    this.onExplodeChange?.(this.explodeAmount);
+  }
+
+  get explode(): number {
+    return this.explodeAmount;
+  }
+
+  /** Apply a node's base pose plus its share of the explosion. */
+  private place(nodeId: string, base: Matrix4): void {
+    const group = this.groups.get(nodeId);
+    if (!group) return;
+
+    const offset = this.explodeOffset.get(nodeId);
+    if (this.explodeAmount === 0 || !offset) {
+      group.setMatrix(base);
+      return;
+    }
+    const matrix = base.clone();
+    matrix.multiplyRight(
+      new Matrix4().translate([
+        offset[0] * this.explodeAmount,
+        offset[1] * this.explodeAmount,
+        offset[2] * this.explodeAmount,
+      ]),
+    );
+    group.setMatrix(matrix);
+  }
+
+  /**
+   * Per-node offsets in the parent's frame.
+   *
+   * A draft is a tree, so a child inherits its parent's motion: the local
+   * translation has to be `own - parent`, rotated into the parent's frame. Using
+   * the parent's *own* offset instead would push the handwheel twice.
+   */
+  private computeExplodeVectors(definition: AssemblyDefinition): void {
+    this.explodeOffset.clear();
+    this.parentRotation.clear();
+
+    const bounds = this.modelBounds;
+    const center: Vec3 = bounds
+      ? [(bounds.min[0] + bounds.max[0]) / 2, (bounds.min[1] + bounds.max[1]) / 2, (bounds.min[2] + bounds.max[2]) / 2]
+      : [0, 0, 0];
+    const radius = bounds
+      ? 0.5 * Math.hypot(bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1], bounds.max[2] - bounds.min[2])
+      : 1;
+
+    // Authored world transforms, in definition order (parents come first).
+    const world = new Map<string, { position: Vec3; rotation: Quat }>();
+    for (const node of definition.nodes) {
+      const parent = node.parentId ? world.get(node.parentId) : undefined;
+      const local = node.transform.rotation as Quat;
+      const rotation = parent ? multiplyQuaternion(parent.rotation, local) : local;
+      const moved = rotateVectorByQuaternion(parent?.rotation ?? [0, 0, 0, 1], node.transform.position);
+      const position: Vec3 = parent
+        ? [parent.position[0] + moved[0], parent.position[1] + moved[1], parent.position[2] + moved[2]]
+        : [moved[0], moved[1], moved[2]];
+      world.set(node.id, { position, rotation });
+    }
+
+    const worldOffset = new Map<string, Vec3>();
+    for (const [nodeId, pose] of world) {
+      const direction: Vec3 = [
+        pose.position[0] - center[0],
+        pose.position[1] - center[1],
+        pose.position[2] - center[2],
+      ];
+      const length = Math.hypot(...direction);
+      // A part sitting exactly at the centre still needs somewhere to go.
+      const unit: Vec3 = length < 1e-4 ? [0, 1, 0] : [direction[0] / length, direction[1] / length, direction[2] / length];
+      // A third of the model's radius keeps the assembly readable: at 1.0 the
+      // parts are clearly apart without leaving the frame.
+      worldOffset.set(nodeId, [unit[0] * radius * 0.35, unit[1] * radius * 0.35, unit[2] * radius * 0.35]);
+    }
+
+    for (const node of definition.nodes) {
+      const parentId = node.parentId;
+      const parentPose = parentId ? world.get(parentId) : undefined;
+      const own = worldOffset.get(node.id) ?? [0, 0, 0];
+      const inherited = parentId ? (worldOffset.get(parentId) ?? [0, 0, 0]) : ([0, 0, 0] as Vec3);
+      const delta: Vec3 = [own[0] - inherited[0], own[1] - inherited[1], own[2] - inherited[2]];
+
+      // World -> parent space: the inverse of the parent's rotation.
+      const rotation = parentPose?.rotation ?? [0, 0, 0, 1];
+      this.parentRotation.set(node.id, rotation);
+      this.explodeOffset.set(node.id, rotateVectorByQuaternion(conjugateQuaternion(rotation), delta));
     }
   }
 

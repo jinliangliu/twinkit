@@ -198,6 +198,16 @@ body {
   padding-left: 9px;
 }
 
+.explode-bar {
+  top: 86px;
+}
+
+/* `hidden` loses to an author `display` rule; say it explicitly. */
+.section-bar[hidden],
+.stage-hud[hidden] {
+  display: none;
+}
+
 .section-bar {
   position: absolute;
   top: 48px;
@@ -228,7 +238,8 @@ body {
   border-color: #25424d;
 }
 
-.section-offset {
+.section-offset,
+.explode-offset {
   width: 130px;
   accent-color: #5eead4;
 }
