@@ -1,0 +1,80 @@
+# Studio
+
+Studio is the design-time half of TwinKit: it produces `Assembly_Definition.json` and nothing else.
+It has no telemetry client, no gateway client and no way to command equipment.
+
+```bash
+pnpm --filter @twinkit/studio dev      # http://127.0.0.1:5180
+pnpm studio:build                      # static build in apps/studio/dist
+```
+
+## Two views, one draft
+
+**Asset library** lists every validated manifest in `apps/studio/public/library/` — version,
+triangles, GLB size, compression ratio, bounds and the parts each asset exposes. A part can be added
+on its own or the whole asset tree can be imported; imported children are grafted onto their asset
+parents, so an import arrives in the same shape as the source CAD.
+
+**Assembly workspace** is a scene tree, a viewport and an inspector over the same draft object. The
+tree shows parent/child structure and badges for joints and bindings. The inspector edits the parent,
+position, authored rotation, joint type, axis, travel limits and telemetry signal. Selecting a joint
+also reveals a preview slider that poses the part without touching the document.
+
+## The library is data
+
+`public/library/` is generated, not committed:
+
+```bash
+node scripts/build-studio-library.js            # the bundled reference asset
+node scripts/build-studio-library.js path/to/asset.manifest.json
+```
+
+The script copies each GLB next to `catalog.json`, rewrites `glb.uri` to the copy, and adds the
+reference document for **Load example**. A manifest that fails validation is reported in the library
+panel instead of breaking the page, so an operator can see which asset is wrong.
+
+## Why the viewport renders from the draft
+
+A GLB carries its own node hierarchy. Studio deliberately ignores it: every draft node gets a
+wrapper group, the asset's own transform is lifted onto that wrapper, and the wrappers are attached
+in draft order. The consequences matter:
+
+- Reparenting a part in the tree moves it in the tree, not across the scene. The wrapper keeps its
+  world pose by rewriting the local offset (`apps/studio/src/store.ts` → `moveNode` in
+  `@twinkit/authoring`).
+- A part that the draft does not reference is never attached, so an asset with four parts can be
+  instantiated one at a time.
+- A part referenced by two draft nodes is mounted once and reported as a warning, because one GLB
+  node cannot be in two places.
+
+The camera is framed from the manifest bounds, never from hardcoded coordinates.
+
+## Publishing
+
+Preflight runs the runtime's own checks before any file is offered:
+
+| Check | Effect |
+| --- | --- |
+| `validateAssemblyDefinition` | Duplicate ids, cycles, dangling parents, bad transforms, non-metre units |
+| `resolveAssets` | Every `assetId` / `assetNodeId` resolves against the library |
+| Duplicate part reference | Warning: renders once |
+| Joint without `dataBinding` | Warning: never moves in the twin |
+| Joint without limits | Warning: any incoming value is applied unchanged |
+
+The export button stays available when a check fails — with a warning — because an operator may need
+to hand a draft to someone else. The status bar and the publish panel both say whether the runtime
+will accept it.
+
+## Safety boundary
+
+Studio reads manifests and GLBs, writes a JSON file, and stores the draft in `localStorage`. There is
+no network client other than those two `fetch` calls, no socket, and no control endpoint. The
+`README` of the workspace and the `twinkit://safety` MCP resource say the same thing in their own
+vocabulary, so an agent reading either one gets the same answer.
+
+## Not built yet
+
+- 3D picking and socket snapping (the pipeline does not extract sockets yet; placement is numeric)
+- Undo/redo (the draft is a plain object, ready for a command log)
+- Instancing one GLB node from two nodes
+- Server-side versioning and multi-user editing

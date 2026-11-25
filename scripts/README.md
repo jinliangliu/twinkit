@@ -50,6 +50,18 @@ Publishes `TelemetryPayload` frames on `PLC.valve_01_status` over a zero-depende
 The gateway is a **sensor simulator**: it emits telemetry and accepts no commands, so running it does
 not create a control path to anything. Use `--port 0` in tests to get a free port.
 
+## Studio asset library
+
+```bash
+node scripts/build-studio-library.js                                  # bundled reference asset
+node scripts/build-studio-library.js path/to/asset.manifest.json ...  # extra assets
+```
+
+Copies each manifest's GLB into `apps/studio/public/library/glb/`, rewrites `glb.uri` to the copy,
+writes `catalog.json` and drops the reference `Assembly_Definition.json` next to it. Studio's `dev`
+and `build` scripts run this first; `public/library/` is git-ignored so the library is never a second
+source of truth.
+
 ## Demo assets
 
 ```bash

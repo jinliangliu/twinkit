@@ -2,11 +2,11 @@
 
 **在浏览器中组装、绑定并控制工业资产。由 WebGPU 驱动。**
 
-> 当前处于 **Phase 1 alpha**：P0 闭环已打通——STEP 可转出 Draco GLB 与受校验的资产清单，示例用 luma.gl 渲染，关节既能由 `JointController` 驱动，也能跟随 WebSocket 实时遥测（含断线重连与陈旧检测）。Studio 界面、CesiumJS 融合与 WebGPU 生产渲染尚未实现，不可用于生产控制链路。
+> 当前处于 **Phase 1 alpha**：P0 闭环已打通，并已由 Studio 接管创作侧——STEP 可转出 Draco GLB 与受校验的资产清单，Studio 把这些零件组装成带版本的 `Assembly_Definition.json`，示例用 luma.gl 渲染，关节既能由 `JointController` 驱动，也能跟随 WebSocket 实时遥测（含断线重连与陈旧检测）。CesiumJS 融合、WebGPU 生产渲染与三维吸附尚未实现，不可用于生产控制链路。
 
 TwinKit 是一套 Apache-2.0 开源工业数字孪生套件。它把 CAD 衍生的资产变成可语义化组装、可被实时信号驱动的三维场景，并通过同一份版本化定义文件打通宏观 GIS 视图与微观设备视图。
 
-[架构说明（英文）](./ARCHITECTURE.md) · [实时遥测](./docs/guide/telemetry.md) · [装配示例](./examples/valve-assembly/Assembly_Definition.json)
+[架构说明（英文）](./ARCHITECTURE.md) · [Studio](./apps/studio/README.md) · [实时遥测](./docs/guide/telemetry.md) · [装配示例](./examples/valve-assembly/Assembly_Definition.json)
 
 ## 解决的问题
 
@@ -30,9 +30,10 @@ twinkit/
 ├── packages/
 │   ├── core/          # 渲染引擎：场景图、约束、动画（luma.gl / WebGPU）
 │   ├── runtime/       # 生产运行态：CesiumJS 与微观场景切换
+│   ├── authoring/     # 设计态模型：草稿节点、资产目录、发布预检
 │   ├── mcp/           # 面向智能体的 Model Context Protocol 服务
 │   └── protocol/      # 共享类型、JSON Schema、WebSocket 载荷契约
-├── apps/studio/       # 可视化组装操作间（规划中）
+├── apps/studio/       # 可视化组装操作间（Vite + luma.gl）
 ├── scripts/           # STEP 转换管线、模拟遥测网关
 ├── examples/          # 参考装配示例
 ├── docs/              # VitePress 文档站
@@ -56,13 +57,16 @@ pnpm test    # 契约、资产解析、关节数学、GLB 包围盒与 runtime
 # 1. STEP 转 Web 资产（Draco GLB + 清单）
 pnpm convert -- -i path/to/valve.stp -o assets/valve --asset-id lib_valve_v1
 
-# 2. 跑浏览器冒烟测试
+# 2. 组装一台设备
+pnpm studio                       # http://127.0.0.1:5180
+
+# 3. 跑浏览器冒烟测试
 pnpm --filter @twinkit/example-joint-animation dev
 
-# 3. 以 MCP 方式把工作区暴露给智能体（stdio）
+# 4. 以 MCP 方式把工作区暴露给智能体（stdio）
 pnpm mcp
 
-# 4. 发布模拟遥测，让示例跟随实时数据
+# 5. 发布模拟遥测，让示例跟随实时数据
 pnpm gateway                       # ws://127.0.0.1:8787，10 Hz
 pnpm --filter @twinkit/example-joint-animation dev
 # http://127.0.0.1:5173/?ws=ws://127.0.0.1:8787
@@ -71,6 +75,24 @@ pnpm --filter @twinkit/example-joint-animation dev
 真实 AP214 零件实测：`sg1-c5-214.stp` 23,354 B → `model.glb` 4,128 B（1,952 三角形，体积 −82.3%），装配树完整保留。详见 [资产管线](./docs/guide/asset-pipeline.md)。
 
 无头 Chromium 实测（生产构建）：真实 WebSocket 数据流在 1.6 秒内把手轮从 16.1° 转到 85.7°（29/29 帧全部应用，0 次拒绝）；杀掉网关后链路切到 `retrying`，重启后自动重连并继续跟随至 41.1°。详见 [实时遥测](./docs/guide/telemetry.md)。
+
+## Studio
+
+`apps/studio` 是产出上面这份契约的编辑器：资产库、由草稿驱动的三维视口、约束与绑定检查器，以及一个跑运行时同款校验的发布面板。
+
+```bash
+pnpm studio        # http://127.0.0.1:5180
+```
+
+三条规则让它不只是"能点"，而是可信：
+
+- **草稿是唯一事实来源。** 每个草稿节点配一个包裹组，资产自带的变换被提升到该组上，因此在树里换父节点只会改变树，不会让零件在场景里乱飞。
+- **树操作保持世界位姿。** 换父与删除都按设计态旋转重写局部变换（`局部 = 父⁻¹ ∘ 世界`），旋转父节点下的子节点仍落在原处。
+- **发布是一道闸门。** 预检跑 `validateAssemblyDefinition` 与 `resolveAssets`：失败会拦住，仅编辑器能发现的问题（关节没绑信号、同一零件被引用两次）只警告。预览角度永不进入文档。
+
+资产库是数据：`scripts/build-studio-library.js` 把清单与 GLB 复制到 `apps/studio/public/library/` 并写出 `catalog.json`，新增资产只是放文件。Studio 只读这些文件并下载一份 JSON，没有 socket，也没有控制通道。详见 [apps/studio](./apps/studio/README.md) 与 [指南](./docs/guide/studio.md)。
+
+无头 Edge 实测（生产构建）：预置的参考装配可渲染，2 个关节与 2 条绑定在往返中保持；导出得到 4 节点文档并再次通过校验；把手轮从阀杆换父到阀体后世界坐标仍为 `0.000, 0.900, 0.000`；预览滑块把零件转到 45° 再回到单位旋转。
 
 ## 智能体接入（MCP）
 
@@ -109,7 +131,8 @@ pnpm --filter @twinkit/example-joint-animation dev
 - **P0 核心闭环（已完成）**：STEP → glTF 轻量化；资产清单与绑定解析；luma.gl 场景树与旋转动画；受保护的控制回调。
 - **P1 智能体接入（已完成）**：MCP 服务暴露校验、绑定解析、关节与遥测模拟、控制草案。
 - **P1 数据驱动（已完成）**：WebSocket 遥测驱动阀门，含帧校验、乱序丢弃、断线重连与陈旧判定。
-- **P1 Studio**：资产库与装配视图、锚点吸附。
+- **P1 Studio alpha（已完成）**：资产库、草稿驱动视口、约束与绑定检查器、发布预检。
+- **P1 平台化**：Studio 的三维拾取与锚点吸附、基于 PostgreSQL 的版本管理、生产运行态。
 - **P1 平台落地**：Studio 锚点吸附与资产库；PostgreSQL 装配版本管理；生产运行态。
 - **P2 GIS 与计算增强**：CesiumJS 宏微观穿透；WebGPU Compute Shader 处理压力云图与流场渲染。
 

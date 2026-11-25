@@ -1,0 +1,10 @@
+/**
+ * TwinKit authoring model.
+ *
+ * DOM-free by design: Studio, a CLI or an agent tool can all drive the same
+ * draft, and every rule (world-preserving reparenting, publish preflight) is
+ * testable without a browser.
+ */
+export * from './catalog.js';
+export * from './draft.js';
+export * from './publish.js';

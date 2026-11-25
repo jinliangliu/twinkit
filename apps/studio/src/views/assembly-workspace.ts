@@ -1,0 +1,519 @@
+/**
+ * Assembly workspace: tree, viewport, inspector, publish.
+ *
+ * The three panels never disagree because they all read the same draft and the
+ * viewport is re-posed from it after every edit. Publishing is the only path
+ * out, and it runs the runtime's own validator before offering a file.
+ */
+import { authoredAxisAngle, bumpVersion, isDescendant, serializeDefinition, worldPose } from '@twinkit/authoring';
+import type { ConstraintKind, DraftNode } from '@twinkit/authoring';
+import { parseAssemblyDefinition } from '@twinkit/protocol';
+import type { Vec3 } from '@twinkit/protocol';
+
+import type { StudioApp } from '../app';
+import type { StudioViewport } from '../render/viewport';
+import { badge, button, clear, el, field, numberInput, selectInput } from '../ui/dom';
+
+const CONSTRAINT_LABELS: { value: ConstraintKind; label: string }[] = [
+  { value: 'fixed', label: 'Fixed' },
+  { value: 'revolute', label: 'Revolute (rotation)' },
+  { value: 'prismatic', label: 'Prismatic (travel)' },
+];
+
+const AXES: { value: 'x' | 'y' | 'z'; label: string; vector: Vec3 }[] = [
+  { value: 'x', label: 'X', vector: [1, 0, 0] },
+  { value: 'y', label: 'Y', vector: [0, 1, 0] },
+  { value: 'z', label: 'Z', vector: [0, 0, 1] },
+];
+
+export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () => void {
+  const { store } = app;
+  /** Design-time joint angles. Deliberately not part of the draft: they must
+   * never reach the published document. */
+  const previews = new Map<string, number>();
+
+  let viewport: StudioViewport | undefined;
+  let viewportError: string | undefined;
+
+  const treeBody = el('div', { class: 'tree-body' });
+  const stage = el('div', { class: 'stage' });
+  const overlay = el('div', { class: 'stage-toolbar' });
+  const inspector = el('div', { class: 'inspector' });
+
+  root.append(
+    el(
+      'div',
+      { class: 'view view-workspace' },
+      el(
+        'aside',
+        { class: 'panel panel-tree' },
+        el(
+          'header',
+          { class: 'panel-head' },
+          el('h2', { text: 'Scene tree' }),
+          el('div', { class: 'panel-head-actions' }, button('Browse assets', () => app.navigate('#/assets'), 'ghost')),
+        ),
+        treeBody,
+      ),
+      el('section', { class: 'panel panel-stage' }, stage, overlay),
+      el('aside', { class: 'panel panel-inspector' }, inspector),
+    ),
+  );
+
+  // ---------------------------------------------------------------- viewport
+
+  void app
+    .ensureViewport(stage)
+    .then((created) => {
+      viewport = created;
+      applyScene();
+      created.frameAll();
+      renderOverlay();
+    })
+    .catch((error: Error) => {
+      viewportError = error.message;
+      renderOverlay();
+    });
+
+  function applyScene(): void {
+    viewport?.setScene(store.state.draft.nodes, Object.fromEntries(previews));
+  }
+
+  // ------------------------------------------------------------------- tree
+
+  function treeRows(): HTMLElement[] {
+    const { draft, selectedId } = store.state;
+    const byParent = new Map<string | undefined, DraftNode[]>();
+    for (const node of draft.nodes) {
+      const bucket = byParent.get(node.parentId) ?? [];
+      bucket.push(node);
+      byParent.set(node.parentId, bucket);
+    }
+
+    const rows: HTMLElement[] = [];
+    const visited = new Set<string>();
+
+    const walk = (parentId: string | undefined, depth: number): void => {
+      for (const node of byParent.get(parentId) ?? []) {
+        if (visited.has(node.id)) continue;
+        visited.add(node.id);
+
+        const joint = node.constraint !== 'fixed';
+        const row = el(
+          'div',
+          {
+            class: `tree-row${node.id === selectedId ? ' is-selected' : ''}`,
+            style: `padding-left:${8 + depth * 14}px`,
+            role: 'treeitem',
+            tabindex: '0',
+          },
+          el('span', { class: 'tree-name', title: node.id, text: node.id }),
+          el('span', { class: 'tree-badges' }, ...(joint ? [badge(node.constraint === 'revolute' ? 'rev' : 'pris', 'accent')] : []), ...(node.dataBinding ? [badge('bind', 'ok')] : [])),
+          el(
+            'button',
+            { class: 'tree-remove', type: 'button', title: `Remove ${node.id}`, text: '×' },
+          ),
+        );
+
+        row.addEventListener('click', (event) => {
+          if ((event.target as HTMLElement).classList.contains('tree-remove')) return;
+          store.select(node.id);
+        });
+        row.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            store.select(node.id);
+          }
+        });
+        row.querySelector('.tree-remove')?.addEventListener('click', (event) => {
+          event.stopPropagation();
+          store.remove(node.id);
+        });
+
+        rows.push(row);
+        walk(node.id, depth + 1);
+      }
+    };
+
+    walk(undefined, 0);
+    return rows;
+  }
+
+  function renderTree(): void {
+    clear(treeBody);
+    if (store.state.draft.nodes.length === 0) {
+      treeBody.append(
+        el(
+          'div',
+          { class: 'empty-state small' },
+          el('p', { text: 'The assembly is empty.' }),
+          button('Add parts from the library', () => app.navigate('#/assets'), 'primary'),
+        ),
+      );
+      return;
+    }
+    treeBody.append(...treeRows());
+  }
+
+  // -------------------------------------------------------------- inspector
+
+  function section(title: string, ...children: (HTMLElement | string)[]): HTMLElement {
+    return el('section', { class: 'inspector-section' }, el('h3', { class: 'section-title', text: title }), ...children);
+  }
+
+  function assemblySection(): HTMLElement {
+    const { draft } = store.state;
+    const idInput = el('input', { class: 'input', type: 'text', value: draft.assemblyId });
+    idInput.addEventListener('change', () => store.setMeta({ assemblyId: idInput.value }));
+
+    const versionInput = el('input', { class: 'input', type: 'text', value: draft.version });
+    versionInput.addEventListener('change', () => store.setMeta({ version: versionInput.value }));
+
+    return section(
+      'Assembly',
+      field('Assembly id', idInput),
+      field('Version', versionInput),
+      el(
+        'div',
+        { class: 'button-row' },
+        button('Bump minor', () => {
+          try {
+            store.setMeta({ version: bumpVersion(store.state.draft.version, 'minor') });
+          } catch (error) {
+            app.toast((error as Error).message, 'error');
+          }
+        }, 'ghost'),
+        button('New', () => {
+          if (window.confirm('Discard the current draft and start a new assembly?')) store.clear();
+        }, 'danger'),
+      ),
+    );
+  }
+
+  function positionRow(node: DraftNode): HTMLElement {
+    const [x, y, z] = node.position;
+    const write = (index: 0 | 1 | 2, next: number): void => {
+      const position: Vec3 = [node.position[0], node.position[1], node.position[2]];
+      position[index] = next;
+      store.setPosition(node.id, position);
+    };
+    return el(
+      'div',
+      { class: 'triplet' },
+      numberInput(x, (next) => write(0, next)),
+      numberInput(y, (next) => write(1, next)),
+      numberInput(z, (next) => write(2, next)),
+    );
+  }
+
+  function rotationEditor(node: DraftNode): HTMLElement {
+    const current = authoredAxisAngle(store.state.draft, node.id);
+    let axisKey: 'x' | 'y' | 'z' = 'y';
+    let degrees = current.degrees;
+    if (current.degrees > 0) {
+      const dominant = current.axis.map(Math.abs);
+      const index = dominant.indexOf(Math.max(...dominant));
+      axisKey = index === 0 ? 'x' : index === 2 ? 'z' : 'y';
+    }
+
+    const axisSelect = selectInput(AXES.map(({ value, label }) => ({ value, label })), axisKey, (next) => {
+      axisKey = next;
+    });
+    const degreesInput = numberInput(current.degrees, (next) => {
+      degrees = next;
+    }, 1);
+
+    const apply = button(
+      'Apply',
+      () => {
+        const axis = AXES.find((item) => item.value === axisKey)?.vector ?? [0, 1, 0];
+        store.setRotation(node.id, axis as Vec3, degrees);
+      },
+      'ghost',
+    );
+
+    return el(
+      'div',
+      { class: 'inline-row' },
+      axisSelect,
+      degreesInput,
+      apply,
+      button('Reset', () => store.setRotation(node.id, [0, 1, 0], 0), 'ghost'),
+    );
+  }
+
+  function constraintEditor(node: DraftNode): HTMLElement {
+    const typeSelect = selectInput(CONSTRAINT_LABELS, node.constraint, (next) =>
+      store.setConstraint(node.id, { constraint: next }),
+    );
+
+    const axisWrite = (index: 0 | 1 | 2, next: number): void => {
+      const axis: Vec3 = [node.axis[0], node.axis[1], node.axis[2]];
+      axis[index] = next;
+      store.setConstraint(node.id, { axis });
+    };
+
+    const rows: HTMLElement[] = [field('Joint type', typeSelect)];
+
+    if (node.constraint !== 'fixed') {
+      const limits = node.limits ?? [0, 90];
+      const limitsInput = el(
+        'div',
+        { class: 'inline-row' },
+        numberInput(limits[0], (next) => store.setConstraint(node.id, { limits: [next, limits[1]] })),
+        el('span', { class: 'unit', text: 'to' }),
+        numberInput(limits[1], (next) => store.setConstraint(node.id, { limits: [limits[0], next] })),
+      );
+
+      const bindingInput = el('input', {
+        class: 'input',
+        type: 'text',
+        placeholder: 'PLC.valve_01_status',
+        value: node.dataBinding ?? '',
+      });
+      bindingInput.addEventListener('change', () => store.setConstraint(node.id, { dataBinding: bindingInput.value }));
+
+      rows.push(
+        field('Axis', el('div', { class: 'triplet' }, numberInput(node.axis[0], (n) => axisWrite(0, n), 0.1), numberInput(node.axis[1], (n) => axisWrite(1, n), 0.1), numberInput(node.axis[2], (n) => axisWrite(2, n), 0.1))),
+        field('Travel', limitsInput),
+        field('Telemetry signal', bindingInput),
+      );
+    }
+
+    return section('Joint', ...rows);
+  }
+
+  function previewEditor(node: DraftNode): HTMLElement | undefined {
+    if (node.constraint === 'fixed') return undefined;
+    const [min, max] = node.limits ?? [0, 90];
+    const value = previews.get(node.id) ?? min;
+    const readout = el('span', { class: 'preview-value', text: `${value.toFixed(1)}°` });
+
+    const slider = el('input', {
+      class: 'slider',
+      type: 'range',
+      min: String(min),
+      max: String(max),
+      step: '0.5',
+      value: String(value),
+    });
+
+    slider.addEventListener('input', () => {
+      const next = Number(slider.value);
+      previews.set(node.id, next);
+      readout.textContent = `${next.toFixed(1)}°`;
+      applyScene();
+    });
+
+    return section(
+      'Preview',
+      el('div', { class: 'inline-row' }, slider, readout),
+      el('p', { class: 'muted note', text: 'Design-time pose only. Nothing is sent anywhere; the value is never published.' }),
+    );
+  }
+
+  function nodeSection(): HTMLElement {
+    const node = store.selected;
+    if (!node) {
+      return section('Node', el('p', { class: 'muted', text: 'Select a node in the scene tree to edit its placement and joint.' }));
+    }
+
+    const { draft } = store.state;
+    const parentOptions: { value: string; label: string }[] = [{ value: '', label: '— root —' }];
+    for (const candidate of draft.nodes) {
+      if (candidate.id === node.id) continue;
+      if (isDescendant(draft, candidate.id, node.id)) continue;
+      parentOptions.push({ value: candidate.id, label: candidate.id });
+    }
+
+    const parentSelect = selectInput(parentOptions, node.parentId ?? '', (next) => {
+      try {
+        store.move(node.id, next || undefined);
+      } catch (error) {
+        app.toast((error as Error).message, 'error');
+      }
+    });
+
+    const world = worldPose(draft, node.id);
+    const sections = [
+      section(
+        'Node',
+        el('div', { class: 'node-title' }, el('code', { text: node.id }), badge(node.constraint, node.constraint === 'fixed' ? 'neutral' : 'accent')),
+        el('p', { class: 'muted note', text: `${node.assetId}${node.assetNodeId ? ` / ${node.assetNodeId}` : ''}` }),
+        field('Parent', parentSelect),
+        field('Position (m)', positionRow(node)),
+        field('Authored rotation', rotationEditor(node)),
+        el('p', { class: 'muted note', text: `World: ${world.position.map((value) => value.toFixed(3)).join(', ')}` }),
+        el('div', { class: 'button-row' }, button('Focus', () => viewport?.focus(world.position), 'ghost'), button('Remove node', () => store.remove(node.id), 'danger')),
+      ),
+      constraintEditor(node),
+    ];
+
+    const preview = previewEditor(node);
+    if (preview) sections.push(preview);
+    return el('div', {}, ...sections);
+  }
+
+  function publishSection(): HTMLElement {
+    const result = store.preflight();
+    const items: HTMLElement[] = [
+      el(
+        'div',
+        { class: 'publish-verdict', 'data-tone': result.ok ? 'ok' : 'error' },
+        el('strong', { text: result.ok ? 'Ready to publish' : 'Blocked' }),
+        el('span', {
+          text: `${result.stats.nodes} nodes · ${result.stats.joints} joints · ${result.stats.bindings} bindings · ${result.stats.triangles} triangles`,
+        }),
+      ),
+      el(
+        'div',
+        { class: 'kv-grid compact' },
+        kv('Nodes', String(result.stats.nodes)),
+        kv('Joints', String(result.stats.joints)),
+        kv('Bindings', String(result.stats.bindings)),
+        kv('Assets', String(result.stats.assets)),
+        kv('Triangles', String(result.stats.triangles)),
+      ),
+    ];
+
+    if (result.validation.issues.length > 0) {
+      items.push(el('h4', { class: 'subhead', text: 'Validation' }));
+      items.push(
+        el(
+          'ul',
+          { class: 'issue-list' },
+          ...result.validation.issues.map((issue) =>
+            el('li', {}, el('code', { text: issue.path || '(document)' }), el('span', { text: issue.message })),
+          ),
+        ),
+      );
+    }
+
+    if (result.unresolved.length > 0) {
+      items.push(el('h4', { class: 'subhead', text: 'Unresolved assets' }));
+      items.push(
+        el(
+          'ul',
+          { class: 'issue-list' },
+          ...result.unresolved.map((item) =>
+            el('li', {}, el('code', { text: item.nodeId }), el('span', { text: `${item.assetId} (${item.reason})` })),
+          ),
+        ),
+      );
+    }
+
+    if (result.warnings.length > 0) {
+      items.push(el('h4', { class: 'subhead', text: 'Warnings' }));
+      items.push(el('ul', { class: 'issue-list warn' }, ...result.warnings.map((warning) => el('li', { text: warning.message }))));
+    }
+
+    items.push(
+      el(
+        'div',
+        { class: 'button-row' },
+        button('Export JSON', () => exportDocument(), 'primary'),
+        button('Copy', () => {
+          const text = serializeDefinition(store.preflight().definition);
+          void navigator.clipboard.writeText(text).then(
+            () => app.toast('Definition copied'),
+            () => app.toast('Clipboard unavailable', 'warn'),
+          );
+        }, 'ghost'),
+        app.exampleUrl
+          ? button('Load example', () => {
+              void loadExample();
+            }, 'ghost')
+          : el('span'),
+      ),
+    );
+
+    return section('Publish', ...items);
+  }
+
+  function exportDocument(): void {
+    const result = store.preflight();
+    if (!result.ok) app.toast('Exporting a document the runtime will reject — see the issues above.', 'warn');
+    const blob = new Blob([serializeDefinition(result.definition)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = el('a', { href: url, download: 'Assembly_Definition.json' });
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function loadExample(): Promise<void> {
+    if (!app.exampleUrl) return;
+    try {
+      const response = await fetch(app.exampleUrl);
+      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+      const document_ = parseAssemblyDefinition(await response.json());
+      store.loadDefinition(document_, { markClean: true });
+      app.toast(`Loaded ${document_.assemblyId} v${document_.version}`);
+    } catch (error) {
+      app.toast(`Could not load the example — ${(error as Error).message}`, 'error');
+    }
+  }
+
+  function kv(key: string, value: string): HTMLElement {
+    return el('div', { class: 'kv' }, el('span', { class: 'kv-key', text: key }), el('span', { class: 'kv-value', text: value }));
+  }
+
+  function renderInspector(): void {
+    const scroll = inspector.scrollTop;
+    clear(inspector);
+    inspector.append(assemblySection(), nodeSection(), publishSection());
+    inspector.scrollTop = scroll;
+  }
+
+  // ---------------------------------------------------------------- overlay
+
+  function renderOverlay(): void {
+    clear(overlay);
+    if (viewportError) {
+      overlay.append(
+        el(
+          'div',
+          { class: 'stage-error' },
+          el('strong', { text: 'Renderer unavailable' }),
+          el('p', { text: viewportError }),
+          el('p', { class: 'muted', text: 'Studio needs WebGL2. The library and publish panel still work.' }),
+        ),
+      );
+      return;
+    }
+
+    const selected = store.selected;
+    overlay.append(
+      el('div', { class: 'stage-actions' },
+        button('Frame all', () => viewport?.frameAll(), 'ghost'),
+        selected
+          ? button('Focus node', () => {
+              const world = worldPose(store.state.draft, selected.id);
+              viewport?.focus(world.position);
+            }, 'ghost')
+          : el('span'),
+      ),
+      el('div', { class: 'stage-hint', text: 'Drag to orbit · wheel to zoom' }),
+    );
+  }
+
+  // ------------------------------------------------------------------ wiring
+
+  function renderAll(): void {
+    previews.forEach((_, nodeId) => {
+      if (!store.state.draft.nodes.some((node) => node.id === nodeId)) previews.delete(nodeId);
+    });
+    renderTree();
+    renderInspector();
+    renderOverlay();
+    applyScene();
+  }
+
+  renderAll();
+
+  const unsubscribe = store.subscribe(renderAll);
+
+  return () => {
+    unsubscribe();
+    viewport?.element.remove();
+  };
+}

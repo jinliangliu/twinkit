@@ -15,10 +15,12 @@
     "test": "pnpm --filter \"./packages/*\" build && node --test packages/*/test/*.test.mjs scripts/test/*.test.mjs",
     "convert": "node scripts/convert.js",
     "mcp": "node packages/mcp/dist/cli.js --workspace .",
+    "studio": "pnpm --filter @twinkit/studio dev",
     "gateway": "node scripts/mock-gateway.js --port 8787",
     "mcp:http": "node packages/mcp/dist/cli.js --workspace . --http 7788",
     "demo:glb": "node scripts/make-demo-glb.js",
-    "demo:asset": "node scripts/make-demo-asset.js"
+    "demo:asset": "node scripts/make-demo-asset.js",
+    "studio:build": "pnpm --filter @twinkit/studio build"
   },
   "devDependencies": {
     "@gltf-transform/core": "^4.5.1",

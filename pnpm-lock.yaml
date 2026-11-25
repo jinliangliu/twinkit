@@ -18,6 +18,46 @@ importers:
         specifier: ^5.7.3
         version: 5.9.3
 
+  apps/studio:
+    dependencies:
+      '@twinkit/authoring':
+        specifier: workspace:*
+        version: link:../../packages/authoring
+      '@twinkit/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@twinkit/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+    devDependencies:
+      '@loaders.gl/core':
+        specifier: ^4.5.5
+        version: 4.5.5
+      '@loaders.gl/gltf':
+        specifier: ^4.5.5
+        version: 4.5.5(@loaders.gl/core@4.5.5)(texture-compressor@1.0.2)
+      '@luma.gl/core':
+        specifier: ^9.4.2
+        version: 9.4.2
+      '@luma.gl/engine':
+        specifier: ^9.4.2
+        version: 9.4.2(@luma.gl/core@9.4.2)(@luma.gl/shadertools@9.4.2(@luma.gl/core@9.4.2))
+      '@luma.gl/gltf':
+        specifier: ^9.4.2
+        version: 9.4.2(@luma.gl/core@9.4.2)(@luma.gl/engine@9.4.2(@luma.gl/core@9.4.2)(@luma.gl/shadertools@9.4.2(@luma.gl/core@9.4.2)))(@luma.gl/shadertools@9.4.2(@luma.gl/core@9.4.2))
+      '@luma.gl/webgl':
+        specifier: ^9.4.2
+        version: 9.4.2(@luma.gl/core@9.4.2)
+      '@math.gl/core':
+        specifier: ^4.1.1
+        version: 4.1.1
+      typescript:
+        specifier: ^5.7.3
+        version: 5.9.3
+      vite:
+        specifier: ^5.4.11
+        version: 5.4.21(@types/node@25.9.12)
+
   docs:
     devDependencies:
       vitepress:
@@ -60,6 +100,19 @@ importers:
       vite:
         specifier: ^5.4.11
         version: 5.4.21(@types/node@25.9.12)
+
+  packages/authoring:
+    dependencies:
+      '@twinkit/core':
+        specifier: workspace:*
+        version: link:../core
+      '@twinkit/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+    devDependencies:
+      typescript:
+        specifier: ^5.7.3
+        version: 5.9.3
 
   packages/core:
     dependencies:

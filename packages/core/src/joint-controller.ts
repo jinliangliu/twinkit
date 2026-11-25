@@ -45,6 +45,55 @@ export function multiplyQuaternion(a: Quat, b: Quat): Quat {
   ];
 }
 
+/** Inverse of a unit quaternion: the rotation that undoes it. */
+export function conjugateQuaternion(quaternion: Quat): Quat {
+  const [x, y, z, w] = quaternion;
+  if (x === undefined || y === undefined || z === undefined || w === undefined) {
+    throw new TypeError('Quaternion must have four components.');
+  }
+  return [-x, -y, -z, w];
+}
+
+/** Rotate a vector by a unit quaternion. */
+export function rotateVectorByQuaternion(quaternion: Quat, vector: Vec3): Vec3 {
+  const [x, y, z, w] = quaternion;
+  const [vx, vy, vz] = vector;
+  if (
+    x === undefined || y === undefined || z === undefined || w === undefined ||
+    vx === undefined || vy === undefined || vz === undefined
+  ) {
+    throw new TypeError('Expected a quaternion and a three-component vector.');
+  }
+
+  // t = 2 * (q.xyz x v); v' = v + q.w * t + q.xyz x t
+  const tx = 2 * (y * vz - z * vy);
+  const ty = 2 * (z * vx - x * vz);
+  const tz = 2 * (x * vy - y * vx);
+  return [
+    vx + w * tx + (y * tz - z * ty),
+    vy + w * ty + (z * tx - x * tz),
+    vz + w * tz + (x * ty - y * tx),
+  ];
+}
+
+/**
+ * Decompose a rotation into axis + angle, so an editor can show what the
+ * authored quaternion actually means. Identity returns a zero angle.
+ */
+export function quaternionToAxisAngle(quaternion: Quat): { axis: Vec3; degrees: number } {
+  const [x, y, z, w] = quaternion;
+  if (x === undefined || y === undefined || z === undefined || w === undefined) {
+    throw new TypeError('Quaternion must have four components.');
+  }
+  const length = Math.hypot(x, y, z, w);
+  if (length === 0) throw new TypeError('Quaternion must be non-zero.');
+  const normalizedW = Math.min(1, Math.max(-1, w / length));
+  const degrees = (2 * Math.acos(normalizedW) * 180) / Math.PI;
+  const sine = Math.sqrt(Math.max(0, 1 - normalizedW * normalizedW));
+  if (sine < 1e-6) return { axis: [0, 1, 0], degrees: 0 };
+  return { axis: [x / length / sine, y / length / sine, z / length / sine], degrees };
+}
+
 /** Compose a column-major TRS matrix, matching glTF / WebGPU conventions. */
 export function composeLocalMatrix(position: Vec3, rotation: Quat, scale: Vec3 = [1, 1, 1]): number[] {
   const [x, y, z, w] = rotation;

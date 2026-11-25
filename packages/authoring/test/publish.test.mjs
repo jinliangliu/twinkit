@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import {
+  addAssetInstance,
+  buildCatalog,
+  bumpVersion,
+  createDraft,
+  describePreflight,
+  fromDefinition,
+  preflight,
+  serializeDefinition,
+} from '../dist/index.js';
+
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const read = (relative) => JSON.parse(readFileSync(path.join(repo, relative), 'utf8'));
+
+const valveManifest = read('examples/joint-animation/valve.asset.json');
+const valveDefinition = read('examples/valve-assembly/Assembly_Definition.json');
+const valve = buildCatalog([valveManifest]).entries[0];
+
+test('the reference assembly passes preflight', () => {
+  const result = preflight(fromDefinition(valveDefinition), [valveManifest]);
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.validation.issues, []);
+  assert.deepEqual(result.unresolved, []);
+  assert.deepEqual(result.stats, { nodes: 4, joints: 2, bindings: 2, assets: 1, triangles: 48 });
+  assert.equal(describePreflight(result), 'ready: 4 nodes, 2 joints, 2 bindings, 48 triangles');
+});
+
+test('a missing asset blocks publishing and names the node', () => {
+  const result = preflight(fromDefinition(valveDefinition), []);
+
+  assert.equal(result.ok, false);
+  assert.equal(result.unresolved.length, 4);
+  assert.equal(result.unresolved[0].reason, 'missing-asset');
+  assert.equal(result.unresolved[0].nodeId, 'valve_body_01');
+  assert.match(describePreflight(result), /^blocked: 4 unresolved assets$/);
+});
+
+test('validator issues from a hand-edited draft block publishing', () => {
+  const draft = fromDefinition(valveDefinition);
+  draft.nodes[0].id = '';
+  const result = preflight(draft, [valveManifest]);
+
+  assert.equal(result.ok, false);
+  assert.ok(result.validation.issues.some((issue) => issue.code === 'missing-string'));
+});
+
+test('editor-only warnings do not block publishing', () => {
+  const draft = fromDefinition(valveDefinition);
+  const sensor = draft.nodes.find((node) => node.id === 'pressure_sensor_01');
+  assert.ok(sensor);
+  sensor.constraint = 'revolute';
+  delete sensor.dataBinding;
+
+  // A second reference to the same asset node cannot be rendered by one GLB.
+  const duplicate = addAssetInstance(draft, valve, { partId: 'valve_body_01' });
+  duplicate.assetNodeId = 'valve_body_01';
+
+  const result = preflight(draft, [valveManifest]);
+  const codes = result.warnings.map((warning) => warning.code);
+
+  assert.equal(result.ok, true);
+  assert.ok(codes.includes('duplicate-asset-part'));
+  assert.ok(codes.includes('unbound-joint'));
+});
+
+test('an empty assembly publishes a valid but empty document', () => {
+  const result = preflight(createDraft({ assemblyId: 'station' }), [valveManifest]);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.definition.nodes, []);
+  assert.ok(result.warnings.some((warning) => warning.code === 'empty-assembly'));
+});
+
+test('bumpVersion handles semver and rejects nonsense', () => {
+  assert.equal(bumpVersion('1.0.0'), '1.1.0');
+  assert.equal(bumpVersion('1.0.0', 'patch'), '1.0.1');
+  assert.equal(bumpVersion('2.9.9', 'major'), '3.0.0');
+  assert.throws(() => bumpVersion('v1'), /semver/);
+});
+
+test('serialized output re-parses and keeps a trailing newline', () => {
+  const result = preflight(fromDefinition(valveDefinition), [valveManifest]);
+  const text = serializeDefinition(result.definition);
+
+  assert.ok(text.endsWith('}\n'));
+  assert.deepEqual(JSON.parse(text), result.definition);
+  assert.deepEqual(preflight(fromDefinition(JSON.parse(text)), [valveManifest]).validation.issues, []);
+});

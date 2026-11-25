@@ -2,7 +2,7 @@
 
 ## Status
 
-Phase 1 alpha ships the workspace layout, both data contracts, the STEP → GLB + manifest pipeline, asset resolution, joint math and a luma.gl smoke test verified in a headless WebGL2 browser. Studio UI, WebGPU production rendering and GIS handoff are not implemented. Do not connect this code to live equipment.
+Phase 1 alpha ships the workspace layout, both data contracts, the STEP → GLB + manifest pipeline, asset resolution, joint math, live telemetry and Studio — an assembly editor that publishes `Assembly_Definition.json`. WebGPU production rendering and GIS handoff are not implemented. Do not connect this code to live equipment.
 
 ## Prerequisites
 

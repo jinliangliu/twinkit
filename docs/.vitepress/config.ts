@@ -17,6 +17,7 @@ export default defineConfig({
         text: 'Guide',
         items: [
           { text: 'Getting started', link: '/guide/getting-started' },
+          { text: 'Studio', link: '/guide/studio' },
           { text: 'Asset pipeline', link: '/guide/asset-pipeline' },
           { text: 'Live telemetry', link: '/guide/telemetry' },
           { text: 'Agent access (MCP)', link: '/guide/mcp' },

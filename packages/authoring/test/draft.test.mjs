@@ -1,0 +1,177 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import {
+  addAssetInstance,
+  authoredAxisAngle,
+  buildCatalog,
+  createDraft,
+  draftStats,
+  fromDefinition,
+  moveNode,
+  removeNode,
+  setConstraint,
+  setRotation,
+  toDefinition,
+  worldPose,
+} from '../dist/index.js';
+
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const valveManifest = JSON.parse(
+  readFileSync(path.join(repo, 'examples/joint-animation/valve.asset.json'), 'utf8'),
+);
+const valveDefinition = JSON.parse(
+  readFileSync(path.join(repo, 'examples/valve-assembly/Assembly_Definition.json'), 'utf8'),
+);
+
+const catalog = buildCatalog([valveManifest]);
+const valve = catalog.entries[0];
+
+const close = (actual, expected, epsilon = 1e-6) => {
+  assert.ok(Math.abs(actual - expected) <= epsilon, `expected ${actual} to be within ${epsilon} of ${expected}`);
+};
+
+/** Build the reference assembly from the real example document. */
+function referenceDraft() {
+  return fromDefinition(valveDefinition);
+}
+
+test('catalog exposes every part with its authored offset', () => {
+  assert.equal(catalog.issues.length, 0);
+  assert.equal(valve.assetId, 'lib_valve_demo_v1');
+  assert.equal(valve.parts.length, 4);
+
+  const handwheel = valve.parts.find((part) => part.name === 'valve_handwheel_01');
+  assert.ok(handwheel);
+  assert.deepEqual(handwheel.offset, [0, 0.4, 0]);
+  assert.equal(handwheel.meshIndex, 2);
+});
+
+test('catalog reports a broken manifest instead of throwing', () => {
+  const broken = buildCatalog([{ ...valveManifest, units: 'mm' }]);
+  assert.equal(broken.entries.length, 0);
+  assert.equal(broken.issues[0].code, 'invalid-manifest');
+
+  const duplicate = buildCatalog([valveManifest, valveManifest]);
+  assert.equal(duplicate.entries.length, 1);
+  assert.equal(duplicate.issues[0].code, 'duplicate-asset');
+});
+
+test('adding a part seeds its position from the asset, and ids stay unique', () => {
+  const draft = createDraft({ assemblyId: 'station' });
+  const body = addAssetInstance(draft, valve, { partId: 'valve_body_01' });
+  const wheel = addAssetInstance(draft, valve, { partId: 'valve_handwheel_01', parentId: body.id });
+
+  assert.equal(body.id, 'valve_body_01');
+  assert.deepEqual(body.position, [0, 0, 0]);
+  assert.deepEqual(wheel.position, [0, 0.4, 0]);
+  assert.equal(wheel.parentId, body.id);
+  assert.equal(wheel.assetNodeId, 'valve_handwheel_01');
+  assert.equal(wheel.constraint, 'fixed');
+
+  const again = addAssetInstance(draft, valve, { partId: 'valve_body_01' });
+  assert.equal(again.id, 'valve_body_01-2');
+  assert.equal(draft.nodes.length, 3);
+});
+
+test('reparenting keeps the node where it is in the world', () => {
+  const draft = createDraft({ assemblyId: 'station' });
+  const body = addAssetInstance(draft, valve, { partId: 'valve_body_01' });
+  const stem = addAssetInstance(draft, valve, { partId: 'valve_stem_01', parentId: body.id });
+  const wheel = addAssetInstance(draft, valve, { partId: 'valve_handwheel_01', parentId: stem.id });
+
+  // Rotate the stem, then move the handwheel up to the body: the visual
+  // position must not change even though the local offset must.
+  setRotation(draft, stem.id, [0, 1, 0], 90);
+  const before = worldPose(draft, wheel.id);
+  moveNode(draft, wheel.id, body.id);
+  const after = worldPose(draft, wheel.id);
+
+  close(before.position[0], after.position[0]);
+  close(before.position[1], after.position[1]);
+  close(before.position[2], after.position[2]);
+  assert.equal(draft.nodes.find((node) => node.id === wheel.id)?.parentId, body.id);
+  // The stem's 90 degrees around Y cannot be folded into a pure translation.
+  assert.notDeepEqual(wheel.rotation, [0, 0, 0, 1]);
+});
+
+test('reparenting rejects cycles and unknown parents', () => {
+  const draft = referenceDraft();
+  assert.throws(() => moveNode(draft, 'valve_body_01', 'valve_handwheel_01'), /descendant/);
+  assert.throws(() => moveNode(draft, 'valve_body_01', 'valve_body_01'), /own parent/);
+  assert.throws(() => moveNode(draft, 'valve_body_01', 'ghost'), /Unknown draft node/);
+});
+
+test('deleting a node keeps its children in place', () => {
+  const draft = referenceDraft();
+  const before = worldPose(draft, 'valve_handwheel_01');
+
+  const result = removeNode(draft, 'valve_stem_01');
+
+  assert.deepEqual(result.adopted, ['valve_handwheel_01']);
+  assert.equal(draft.nodes.some((node) => node.id === 'valve_stem_01'), false);
+  const wheel = draft.nodes.find((node) => node.id === 'valve_handwheel_01');
+  assert.equal(wheel?.parentId, 'valve_body_01');
+
+  const after = worldPose(draft, 'valve_handwheel_01');
+  close(before.position[0], after.position[0]);
+  close(before.position[1], after.position[1]);
+  close(before.position[2], after.position[2]);
+});
+
+test('switching a joint to fixed clears travel and binding', () => {
+  const draft = referenceDraft();
+  const stem = draft.nodes.find((node) => node.id === 'valve_stem_01');
+  assert.deepEqual(stem?.limits, [0, 90]);
+  assert.equal(stem?.dataBinding, 'PLC.valve_01_status');
+
+  setConstraint(draft, 'valve_stem_01', { constraint: 'fixed' });
+  const fixed = draft.nodes.find((node) => node.id === 'valve_stem_01');
+  assert.equal(fixed?.limits, undefined);
+  assert.equal(fixed?.dataBinding, undefined);
+
+  setConstraint(draft, 'valve_stem_01', { constraint: 'prismatic', dataBinding: 'PLC.stem_pos' });
+  const linear = draft.nodes.find((node) => node.id === 'valve_stem_01');
+  assert.deepEqual(linear?.limits, [0, 0.1]);
+  assert.equal(linear?.dataBinding, 'PLC.stem_pos');
+  assert.throws(() => setConstraint(draft, 'valve_stem_01', { limits: [1, 0] }), /must not exceed/);
+});
+
+test('authored rotation round-trips through axis/angle', () => {
+  const draft = createDraft({ assemblyId: 'station' });
+  const body = addAssetInstance(draft, valve, { partId: 'valve_body_01' });
+
+  setRotation(draft, body.id, [0, 1, 0], 90);
+  const decomposed = authoredAxisAngle(draft, body.id);
+  close(decomposed.degrees, 90, 1e-6);
+  close(decomposed.axis[1], 1, 1e-6);
+
+  setRotation(draft, body.id, [0, 1, 0], 0);
+  assert.deepEqual(draft.nodes[0].rotation, [0, 0, 0, 1]);
+});
+
+test('publishing a reference assembly is stable and complete', () => {
+  const draft = referenceDraft();
+  const first = toDefinition(draft);
+  const second = toDefinition(fromDefinition(first));
+
+  assert.deepEqual(second, first);
+  assert.equal(first.assemblyId, 'tyz_station_001');
+  assert.equal(first.nodes.length, 4);
+  assert.deepEqual(first.nodes[1].constraints?.[0], {
+    type: 'revolute',
+    axis: [0, 1, 0],
+    limits: [0, 90],
+    dataBinding: 'PLC.valve_01_status',
+  });
+
+  assert.deepEqual(draftStats(draft), {
+    nodes: 4,
+    joints: 2,
+    bindings: 2,
+    signals: ['PLC.valve_01_status'],
+  });
+});

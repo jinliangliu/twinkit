@@ -2,11 +2,11 @@
 
 **Assemble, bind, and control your industrial assets in the browser. Powered by WebGPU.**
 
-> **Status: Phase 1 alpha.** The P0 loop is closed: STEP converts to a Draco GLB plus a validated asset manifest, the example renders it with luma.gl, and joints follow either the `JointController` or a live WebSocket telemetry stream with reconnect and staleness detection. Studio UI, CesiumJS integration and WebGPU production rendering are not implemented. Do not use it for production control.
+> **Status: Phase 1 alpha.** The P0 loop is closed and Studio now authors it: STEP converts to a Draco GLB plus a validated asset manifest, Studio assembles those parts into a versioned `Assembly_Definition.json`, the example renders it with luma.gl, and joints follow either the `JointController` or a live WebSocket telemetry stream with reconnect and staleness detection. CesiumJS integration, WebGPU production rendering and 3D snapping are not implemented. Do not use it for production control.
 
 TwinKit is an Apache-2.0 open-source toolkit for building industrial digital twins. It turns CAD-derived assets into semantically assembled, data-driven 3D scenes, and connects macro GIS views with micro equipment views through one versioned definition file.
 
-[Architecture](./ARCHITECTURE.md) · [中文说明](./README.zh-CN.md) · [MCP server](./packages/mcp/README.md) · [Live telemetry](./docs/guide/telemetry.md) · [Assembly example](./examples/valve-assembly/Assembly_Definition.json) · [Joint animation smoke test](./examples/joint-animation/README.md)
+[Architecture](./ARCHITECTURE.md) · [中文说明](./README.zh-CN.md) · [Studio](./apps/studio/README.md) · [MCP server](./packages/mcp/README.md) · [Live telemetry](./docs/guide/telemetry.md) · [Assembly example](./examples/valve-assembly/Assembly_Definition.json) · [Joint animation smoke test](./examples/joint-animation/README.md)
 
 ## The problem it solves
 
@@ -40,10 +40,11 @@ twinkit/
 ├── packages/
 │   ├── core/          # rendering engine: scene graph, constraints, animation (luma.gl / WebGPU)
 │   ├── runtime/       # production runtime: CesiumJS + micro scene switching
+│   ├── authoring/     # design-time model: draft nodes, catalog, publish preflight
 │   ├── mcp/           # Model Context Protocol server for agents
 │   └── protocol/      # shared types, JSON Schema, WebSocket payload contracts
 ├── apps/
-│   └── studio/        # visual assembly workspace (planned)
+│   └── studio/        # visual assembly workspace (Vite + luma.gl)
 ├── examples/
 │   ├── valve-assembly/   # reference definition
 │   └── joint-animation/  # luma.gl + GLTFLoader smoke test
@@ -63,13 +64,16 @@ pnpm test          # contract, asset resolution, joint math, GLB and runtime tes
 # 1. Convert a STEP file into a web asset (Draco GLB + manifest)
 pnpm convert -- -i path/to/valve.stp -o assets/valve --asset-id lib_valve_v1 --display-name "Gate valve"
 
-# 2. Run the browser smoke test
+# 2. Author an assembly
+pnpm studio                       # http://127.0.0.1:5180
+
+# 3. Run the browser smoke test
 pnpm --filter @twinkit/example-joint-animation dev
 
-# 3. Expose the workspace to an agent over MCP (stdio)
+# 4. Expose the workspace to an agent over MCP (stdio)
 pnpm mcp
 
-# 4. Publish simulated telemetry and drive the example with it
+# 5. Publish simulated telemetry and drive the example with it
 pnpm gateway                       # ws://127.0.0.1:8787, 10 Hz
 pnpm --filter @twinkit/example-joint-animation dev
 # http://127.0.0.1:5173/?ws=ws://127.0.0.1:8787
@@ -86,8 +90,38 @@ Verified in headless Chromium against the production build: a real WebSocket fee
 | `@twinkit/protocol` | Assembly definition and asset manifest contracts, guards, telemetry/command payloads | Schema + `parseAssemblyDefinition` / `parseAssetManifest` available |
 | `@twinkit/core` | Scene graph, constraint math, asset binding, WebGPU rendering primitives | Graph helpers, `resolveAssets`, bounds and `JointController` available; renderer pending |
 | `@twinkit/runtime` | Definition + asset loading, data binding, GIS/micro camera handoff | Validated loading, asset resolution, `poseNode`, `TelemetryLink` over WebSocket and a guarded control transport available; GIS pending |
+| `@twinkit/authoring` | Design-time draft model: catalog, world-preserving reparenting, publish preflight | Draft, catalog, preflight and versioning available |
 | `@twinkit/mcp` | Model Context Protocol server: workspace inspection, validation, joint and telemetry simulation | 10 tools, 6 resources, 2 prompts over stdio or Streamable HTTP |
-| `apps/studio` | Asset library, 3D assembly viewport, binding inspector | Planned |
+| `apps/studio` | Asset library, 3D assembly viewport, constraint and binding inspector, publish | Working: author, preview, validate, export |
+
+## Studio
+
+`apps/studio` is the editor that produces the contract above: asset library, draft-driven 3D
+viewport, constraint and binding inspector, and a publish panel that runs the runtime's own checks.
+
+```bash
+pnpm studio        # http://127.0.0.1:5180
+```
+
+Three rules make it trustworthy rather than merely interactive:
+
+- **The draft is the source of truth.** Every draft node gets a wrapper group and the asset's own
+  transform is lifted onto it, so reparenting a part moves it in the tree, not across the scene.
+- **Tree edits preserve world placement.** Reparent and delete rewrite local transforms from the
+  authored rotations (`local = parent⁻¹ ∘ world`), so a child of a rotated parent lands where it was.
+- **Publishing is a gate.** Preflight runs `validateAssemblyDefinition` and `resolveAssets`; failures
+  block, editor-only findings (a joint with no signal, a part referenced twice) only warn. Preview
+  angles never enter the document.
+
+The library is data: `scripts/build-studio-library.js` copies manifests and GLBs into
+`apps/studio/public/library/` and writes `catalog.json`, so a new asset is a file drop. Studio fetches
+those files and writes a JSON download — it has no socket and no control path. See
+[apps/studio](./apps/studio/README.md) and the [guide](./docs/guide/studio.md).
+
+Verified in headless Edge against the production build: the seeded reference assembly renders, its
+2 joints and 2 bindings survive the round trip, export produces a 4-node document that re-passes
+validation, reparenting the handwheel keeps its world position at `0.000, 0.900, 0.000`, and the
+preview slider rotates the part to 45° and back to identity.
 
 ## Agent access (MCP)
 
@@ -156,7 +190,8 @@ Both contracts are guarded at runtime: duplicate node ids, dangling `parentId`, 
 ## Roadmap
 
 - **P0 — Core loop (PoC):** done. STEP-to-glTF pipeline, luma.gl scene tree, joint animation and a WebSocket-driven valve demo with reconnect and staleness handling.
-- **P1 — Platform:** Studio with socket snapping, PostgreSQL-backed definition versioning, production runtime.
+- **P1 — Studio (alpha):** done. Asset library, draft-driven viewport, constraint/binding inspector and publish preflight.
+- **P1 — Platform:** socket snapping and 3D picking in Studio, PostgreSQL-backed definition versioning, production runtime.
 - **P2 — GIS and compute:** CesiumJS macro/micro handoff, WebGPU compute shaders for pressure fields and flow rendering.
 
 ## License

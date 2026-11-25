@@ -24,4 +24,7 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      # Builds can succeed while declarations disagree; typecheck is what
+      # catches a broken `exports` map or a changed protocol type.
+      - run: pnpm typecheck
       - run: pnpm test

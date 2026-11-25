@@ -1,0 +1,441 @@
+/**
+ * Design-time assembly draft.
+ *
+ * The protocol document (`Assembly_Definition.json`) is the thing that ships;
+ * an editor cannot work on it directly, because a UI needs one joint per node,
+ * an optional parent, and transforms it can rewrite on every keystroke. This
+ * module is the editable shape plus the operations that keep it honest:
+ *
+ * - **Reparenting preserves world placement.** Moving a node in the tree moves
+ *   it in the tree, not across the scene. The math is derived from the authored
+ *   rotations, so a child of a rotated parent lands where it visually was.
+ * - **Deleting a node keeps its children.** They are adopted by the grandparent
+ *   at their existing world pose, so a mis-click cannot silently rearrange an
+ *   assembly.
+ * - **Nothing here renders, validates against the network, or commands
+ *   equipment.** `publish.ts` turns a draft into a validated document.
+ */
+import {
+  axisAngleToQuaternion,
+  composeLocalMatrix,
+  conjugateQuaternion,
+  multiplyQuaternion,
+  normalizeAxis,
+  quaternionToAxisAngle,
+  rotateVectorByQuaternion,
+} from '@twinkit/core';
+import type { AssemblyDefinition, Constraint, ConstraintType, Quat, Vec3 } from '@twinkit/protocol';
+
+import type { CatalogEntry, CatalogPart } from './catalog.js';
+
+export type ConstraintKind = ConstraintType;
+
+/** One editable node. Mirrors `AssemblyNode`, but flattens the joint. */
+export interface DraftNode {
+  id: string;
+  assetId: string;
+  /** Part inside the asset document. Omitted only for single-part assets. */
+  assetNodeId?: string;
+  parentId?: string;
+  position: Vec3;
+  rotation: Quat;
+  constraint: ConstraintKind;
+  axis: Vec3;
+  limits?: [number, number];
+  dataBinding?: string;
+}
+
+export interface AssemblyDraft {
+  assemblyId: string;
+  version: string;
+  nodes: DraftNode[];
+}
+
+export interface Pose {
+  position: Vec3;
+  rotation: Quat;
+}
+
+const IDENTITY_ROTATION: Quat = [0, 0, 0, 1];
+const DEFAULT_AXIS: Vec3 = [0, 1, 0];
+
+/** Six decimals is below any real tolerance and keeps exported JSON readable. */
+const PRECISION = 6;
+
+export function roundNumber(value: number): number {
+  const factor = 10 ** PRECISION;
+  const rounded = Math.round(value * factor) / factor;
+  // `-0` is noise in a diff and in a JSON file.
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function roundVec(vector: Vec3): Vec3 {
+  return [roundNumber(vector[0]), roundNumber(vector[1]), roundNumber(vector[2])];
+}
+
+function roundQuat(quaternion: Quat): Quat {
+  return [
+    roundNumber(quaternion[0]),
+    roundNumber(quaternion[1]),
+    roundNumber(quaternion[2]),
+    roundNumber(quaternion[3]),
+  ];
+}
+
+function asQuat(value: readonly number[] | undefined, fallback: Quat): Quat {
+  if (!value || value.length < 4) return [...fallback] as Quat;
+  const [x, y, z, w] = value;
+  return [
+    Number.isFinite(x) ? (x as number) : fallback[0],
+    Number.isFinite(y) ? (y as number) : fallback[1],
+    Number.isFinite(z) ? (z as number) : fallback[2],
+    Number.isFinite(w) ? (w as number) : fallback[3],
+  ];
+}
+
+/** `normalizeAxis` throws on a zero vector; a draft must never fail to open. */
+function safeAxis(value: readonly number[] | undefined): Vec3 {
+  try {
+    return normalizeAxis(asVec3(value, DEFAULT_AXIS));
+  } catch {
+    return [...DEFAULT_AXIS] as Vec3;
+  }
+}
+
+function asVec3(value: readonly number[] | undefined, fallback: Vec3): Vec3 {
+  if (!value || value.length < 3) return [...fallback] as Vec3;
+  return [
+    Number.isFinite(value[0]) ? (value[0] as number) : fallback[0],
+    Number.isFinite(value[1]) ? (value[1] as number) : fallback[1],
+    Number.isFinite(value[2]) ? (value[2] as number) : fallback[2],
+  ];
+}
+
+export function createDraft(init: { assemblyId: string; version?: string } = { assemblyId: 'untitled_assembly' }): AssemblyDraft {
+  return {
+    assemblyId: init.assemblyId,
+    version: init.version ?? '0.1.0',
+    nodes: [],
+  };
+}
+
+export function nodeById(draft: AssemblyDraft, nodeId: string): DraftNode | undefined {
+  return draft.nodes.find((node) => node.id === nodeId);
+}
+
+export function requireNode(draft: AssemblyDraft, nodeId: string): DraftNode {
+  const node = nodeById(draft, nodeId);
+  if (!node) throw new Error(`Unknown draft node "${nodeId}".`);
+  return node;
+}
+
+/** Direct children, in declaration order. */
+export function childrenOf(draft: AssemblyDraft, parentId: string | undefined): DraftNode[] {
+  return draft.nodes.filter((node) => node.parentId === parentId);
+}
+
+/** Root-to-node chain. Throws on an unknown id or a parent cycle. */
+export function ancestorChain(draft: AssemblyDraft, nodeId: string): DraftNode[] {
+  const chain: DraftNode[] = [];
+  const seen = new Set<string>();
+  let current: DraftNode | undefined = requireNode(draft, nodeId);
+  while (current) {
+    if (seen.has(current.id)) {
+      throw new Error(`Draft contains a parent cycle at "${current.id}".`);
+    }
+    seen.add(current.id);
+    chain.unshift(current);
+    current = current.parentId ? requireNode(draft, current.parentId) : undefined;
+  }
+  return chain;
+}
+
+export function isDescendant(draft: AssemblyDraft, candidateId: string, ofId: string): boolean {
+  let current: DraftNode | undefined = nodeById(draft, candidateId);
+  const seen = new Set<string>();
+  while (current?.parentId) {
+    if (seen.has(current.id)) return false;
+    seen.add(current.id);
+    if (current.parentId === ofId) return true;
+    current = nodeById(draft, current.parentId);
+  }
+  return false;
+}
+
+/** World pose derived from the authored transforms, root first. */
+export function worldPose(draft: AssemblyDraft, nodeId: string): Pose {
+  let position: Vec3 = [0, 0, 0];
+  let rotation: Quat = [...IDENTITY_ROTATION] as Quat;
+  for (const node of ancestorChain(draft, nodeId)) {
+    const offset = rotateVectorByQuaternion(rotation, node.position);
+    position = [position[0] + offset[0], position[1] + offset[1], position[2] + offset[2]];
+    rotation = multiplyQuaternion(rotation, node.rotation);
+  }
+  return { position: roundVec(position), rotation: roundQuat(rotation) };
+}
+
+/** Column-major world matrix, ready to hand to a renderer. */
+export function worldMatrix(draft: AssemblyDraft, nodeId: string): number[] {
+  const pose = worldPose(draft, nodeId);
+  return composeLocalMatrix(pose.position, pose.rotation);
+}
+
+/** Rewrite a node's local transform so its world pose becomes `pose`. */
+function placeAtWorld(draft: AssemblyDraft, nodeId: string, pose: Pose): void {
+  const node = requireNode(draft, nodeId);
+  const parent = node.parentId ? worldPose(draft, node.parentId) : { position: [0, 0, 0] as Vec3, rotation: IDENTITY_ROTATION };
+  const inverseParent = conjugateQuaternion(parent.rotation);
+  const offset: Vec3 = [
+    pose.position[0] - parent.position[0],
+    pose.position[1] - parent.position[1],
+    pose.position[2] - parent.position[2],
+  ];
+  node.position = roundVec(rotateVectorByQuaternion(inverseParent, offset));
+  node.rotation = roundQuat(multiplyQuaternion(inverseParent, pose.rotation));
+}
+
+/** Make `base` unique inside the draft, e.g. `valve_body_01-2`. */
+export function uniqueNodeId(draft: AssemblyDraft, base: string): string {
+  const slug = base
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  const safe = /^[a-z]/.test(slug) ? slug : `n_${slug || 'node'}`;
+  if (!draft.nodes.some((node) => node.id === safe)) return safe;
+  let suffix = 2;
+  while (draft.nodes.some((node) => node.id === `${safe}-${suffix}`)) suffix += 1;
+  return `${safe}-${suffix}`;
+}
+
+function partLabel(part: CatalogPart): string {
+  return part.name ?? part.id;
+}
+
+/**
+ * Instantiate one part of a catalog asset into the draft.
+ *
+ * The part's authored offset becomes the node's local position, so a freshly
+ * added part lands exactly where the source CAD put it relative to its parent.
+ */
+export function addAssetInstance(
+  draft: AssemblyDraft,
+  entry: CatalogEntry,
+  options: { partId?: string; parentId?: string; constraint?: ConstraintKind } = {},
+): DraftNode {
+  const parts = entry.parts;
+  if (parts.length === 0) throw new Error(`Asset "${entry.assetId}" has no parts to instantiate.`);
+
+  let part: CatalogPart | undefined;
+  if (options.partId) {
+    part = parts.find((item) => item.id === options.partId || item.name === options.partId);
+    if (!part) throw new Error(`Asset "${entry.assetId}" has no part "${options.partId}".`);
+  } else {
+    part = parts.find((item) => item.meshIndex !== null) ?? parts[0];
+  }
+  if (!part) throw new Error(`Asset "${entry.assetId}" has no parts to instantiate.`);
+
+  if (options.parentId) requireNode(draft, options.parentId);
+
+  // Prefer the part name as the node id: it is what the STEP tree, the
+  // manifest and the published document all call this thing. A name clash with
+  // a *different* part pulls in the asset id; a second reference to the same
+  // part is a duplicate and only earns a numeric suffix.
+  const assetNodeId = part.name ?? part.id;
+  const label = partLabel(part);
+  const samePart = draft.nodes.some(
+    (node) => node.assetId === entry.assetId && node.assetNodeId === assetNodeId,
+  );
+  const labelTaken = draft.nodes.some((node) => node.id === label);
+  const base = !labelTaken || samePart ? label : `${label}_${entry.assetId.replace(/^lib_/, '')}`;
+
+  const node: DraftNode = {
+    id: uniqueNodeId(draft, base),
+    assetId: entry.assetId,
+    assetNodeId,
+    ...(options.parentId ? { parentId: options.parentId } : {}),
+    position: roundVec(asVec3(part.offset, [0, 0, 0])),
+    rotation: [...IDENTITY_ROTATION] as Quat,
+    constraint: options.constraint ?? 'fixed',
+    axis: [...DEFAULT_AXIS] as Vec3,
+  };
+
+  // An asset with a single part needs no `assetNodeId`; keeping it out of the
+  // definition is what `resolveAssets` expects for whole-document references.
+  const singlePart = parts.length === 1;
+  if (singlePart) delete node.assetNodeId;
+
+  draft.nodes.push(node);
+  return node;
+}
+
+/**
+ * Remove a node and adopt its children at the grandparent, keeping every
+ * surviving part exactly where the operator sees it.
+ */
+export function removeNode(draft: AssemblyDraft, nodeId: string): { removed: DraftNode; adopted: string[] } {
+  const node = requireNode(draft, nodeId);
+  const children = childrenOf(draft, nodeId);
+  const worldPoses = new Map(children.map((child) => [child.id, worldPose(draft, child.id)]));
+
+  draft.nodes = draft.nodes.filter((item) => item.id !== nodeId);
+
+  for (const child of children) {
+    if (node.parentId) child.parentId = node.parentId;
+    else delete child.parentId;
+    const pose = worldPoses.get(child.id);
+    if (pose) placeAtWorld(draft, child.id, pose);
+  }
+
+  return { removed: node, adopted: children.map((child) => child.id) };
+}
+
+/** Reparent a node without moving it in the world. */
+export function moveNode(draft: AssemblyDraft, nodeId: string, parentId: string | undefined): DraftNode {
+  const node = requireNode(draft, nodeId);
+  if (parentId === node.id) throw new Error('A node cannot be its own parent.');
+  if (parentId) {
+    requireNode(draft, parentId);
+    if (isDescendant(draft, parentId, nodeId)) {
+      throw new Error(`Cannot parent "${nodeId}" under its own descendant "${parentId}".`);
+    }
+  }
+
+  const pose = worldPose(draft, nodeId);
+  if (parentId) node.parentId = parentId;
+  else delete node.parentId;
+  placeAtWorld(draft, nodeId, pose);
+  return node;
+}
+
+export function setPosition(draft: AssemblyDraft, nodeId: string, position: Vec3): DraftNode {
+  const node = requireNode(draft, nodeId);
+  node.position = roundVec(asVec3(position, node.position));
+  return node;
+}
+
+/** Apply an absolute authored rotation as axis + degrees. */
+export function setRotation(draft: AssemblyDraft, nodeId: string, axis: Vec3, degrees: number): DraftNode {
+  const node = requireNode(draft, nodeId);
+  if (!Number.isFinite(degrees)) throw new TypeError('Rotation must be a finite number of degrees.');
+  const unit = normalizeAxis(asVec3(axis, DEFAULT_AXIS));
+  node.rotation = roundQuat(degrees === 0 ? [...IDENTITY_ROTATION] as Quat : axisAngleToQuaternion(unit, degrees));
+  return node;
+}
+
+/** Current authored rotation as axis + degrees, for the inspector. */
+export function authoredAxisAngle(draft: AssemblyDraft, nodeId: string): { axis: Vec3; degrees: number } {
+  const node = requireNode(draft, nodeId);
+  const result = quaternionToAxisAngle(node.rotation);
+  return { axis: roundVec(result.axis), degrees: roundNumber(result.degrees) };
+}
+
+export function setConstraint(
+  draft: AssemblyDraft,
+  nodeId: string,
+  patch: Partial<Pick<DraftNode, 'constraint' | 'axis' | 'limits' | 'dataBinding'>>,
+): DraftNode {
+  const node = requireNode(draft, nodeId);
+
+  if (patch.constraint) node.constraint = patch.constraint;
+  if (patch.axis) node.axis = normalizeAxis(asVec3(patch.axis, node.axis));
+
+  if ('limits' in patch) {
+    if (patch.limits) {
+      const [min, max] = patch.limits;
+      if (!Number.isFinite(min) || !Number.isFinite(max)) {
+        throw new TypeError('Joint limits must be finite numbers.');
+      }
+      if (min > max) throw new RangeError('Joint limit min must not exceed max.');
+      node.limits = [roundNumber(min), roundNumber(max)];
+    } else {
+      delete node.limits;
+    }
+  }
+
+  if ('dataBinding' in patch) {
+    const binding = patch.dataBinding?.trim();
+    if (binding) node.dataBinding = binding;
+    else delete node.dataBinding;
+  }
+
+  // A fixed joint has no travel and no telemetry to follow: keeping either
+  // would publish a document that claims a movable joint that never moves.
+  if (node.constraint === 'fixed') {
+    delete node.limits;
+    delete node.dataBinding;
+  }
+  if (node.constraint === 'prismatic' && !node.limits) {
+    node.limits = [0, 0.1];
+  }
+
+  return node;
+}
+
+export function toDefinition(draft: AssemblyDraft): AssemblyDefinition {
+  return {
+    assemblyId: draft.assemblyId,
+    version: draft.version,
+    nodes: draft.nodes.map((node) => {
+      const constraint: Constraint = {
+        type: node.constraint,
+        axis: [...node.axis] as Vec3,
+        // Whatever the draft holds is published: silently dropping a binding
+        // because the joint type changed would lose an operator's work.
+        ...(node.limits ? { limits: [...node.limits] as [number, number] } : {}),
+        ...(node.dataBinding ? { dataBinding: node.dataBinding } : {}),
+      };
+      return {
+        id: node.id,
+        assetId: node.assetId,
+        ...(node.assetNodeId ? { assetNodeId: node.assetNodeId } : {}),
+        ...(node.parentId ? { parentId: node.parentId } : {}),
+        transform: {
+          position: roundVec(node.position),
+          rotation: roundQuat(node.rotation),
+        },
+        constraints: [constraint],
+      };
+    }),
+  };
+}
+
+/** Open an existing document for editing. */
+export function fromDefinition(definition: AssemblyDefinition): AssemblyDraft {
+  return {
+    assemblyId: definition.assemblyId,
+    version: definition.version,
+    nodes: definition.nodes.map((node) => {
+      const constraint = node.constraints?.find((item) => item.type !== 'fixed') ?? node.constraints?.[0];
+      return {
+        id: node.id,
+        assetId: node.assetId,
+        ...(node.assetNodeId ? { assetNodeId: node.assetNodeId } : {}),
+        ...(node.parentId ? { parentId: node.parentId } : {}),
+        position: roundVec(asVec3(node.transform.position, [0, 0, 0])),
+        rotation: roundQuat(asQuat(node.transform.rotation, IDENTITY_ROTATION)),
+        constraint: constraint?.type ?? 'fixed',
+        axis: safeAxis(constraint?.axis),
+        ...(constraint?.limits ? { limits: [...constraint.limits] as [number, number] } : {}),
+        ...(constraint?.dataBinding ? { dataBinding: constraint.dataBinding } : {}),
+      };
+    }),
+  };
+}
+
+export interface DraftStats {
+  nodes: number;
+  joints: number;
+  bindings: number;
+  signals: string[];
+}
+
+export function draftStats(draft: AssemblyDraft): DraftStats {
+  const signals = [...new Set(draft.nodes.map((node) => node.dataBinding).filter((value): value is string => Boolean(value)))];
+  return {
+    nodes: draft.nodes.length,
+    joints: draft.nodes.filter((node) => node.constraint !== 'fixed').length,
+    bindings: draft.nodes.filter((node) => Boolean(node.dataBinding)).length,
+    signals,
+  };
+}

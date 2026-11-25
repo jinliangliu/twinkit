@@ -1,0 +1,15 @@
+import type { StudioViewport } from './render/viewport';
+import type { StudioStore } from './store';
+
+/** Shared services handed to every view. */
+export interface StudioApp {
+  store: StudioStore;
+  navigate(hash: `#/${string}`): void;
+  /**
+   * The viewport is created once and re-parented between views: a WebGL device
+   * and four GLBs should not be rebuilt because someone opened the library.
+   */
+  ensureViewport(container: HTMLElement): Promise<StudioViewport>;
+  exampleUrl?: string;
+  toast(message: string, tone?: 'info' | 'warn' | 'error'): void;
+}

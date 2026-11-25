@@ -5,6 +5,10 @@ import {
   JointController,
   axisAngleToQuaternion,
   composeLocalMatrix,
+  conjugateQuaternion,
+  multiplyQuaternion,
+  quaternionToAxisAngle,
+  rotateVectorByQuaternion,
   transformPoint,
 } from '../src/joint-controller.ts';
 
@@ -64,4 +68,42 @@ test('reset restores the authored rotation', () => {
   assert.equal(controller.angleDegrees, 0);
   assert.deepEqual(child.rotation, [0, 0, 0, 1]);
   assert.deepEqual(composeLocalMatrix(child.position, child.rotation), child.localMatrix);
+});
+
+test('conjugate inverts a rotation and rotates vectors back', () => {
+  const rotation = axisAngleToQuaternion([0, 0, 1], 90);
+  const rotated = rotateVectorByQuaternion(rotation, [1, 0, 0]);
+  close(rotated[0], 0);
+  close(rotated[1], 1);
+  close(rotated[2], 0);
+
+  const restored = rotateVectorByQuaternion(conjugateQuaternion(rotation), rotated);
+  close(restored[0], 1);
+  close(restored[1], 0);
+  close(restored[2], 0);
+
+  const identity = multiplyQuaternion(rotation, conjugateQuaternion(rotation));
+  close(identity[0], 0);
+  close(identity[1], 0);
+  close(identity[2], 0);
+  close(identity[3], 1);
+});
+
+test('axis/angle decomposition round-trips an authored rotation', () => {
+  const rotation = axisAngleToQuaternion([1, 1, 0], 37);
+  const { axis, degrees } = quaternionToAxisAngle(rotation);
+  close(degrees, 37, 1e-6);
+  close(axis[0], Math.SQRT1_2, 1e-6);
+  close(axis[1], Math.SQRT1_2, 1e-6);
+  close(axis[2], 0, 1e-6);
+
+  const identity = quaternionToAxisAngle([0, 0, 0, 1]);
+  assert.equal(identity.degrees, 0);
+  assert.deepEqual(identity.axis, [0, 1, 0]);
+});
+
+test('quaternion helpers reject malformed input', () => {
+  assert.throws(() => conjugateQuaternion([0, 0, 1]), TypeError);
+  assert.throws(() => rotateVectorByQuaternion([0, 0, 0, 1], [1, 0]), TypeError);
+  assert.throws(() => quaternionToAxisAngle([0, 0, 0, 0]), TypeError);
 });

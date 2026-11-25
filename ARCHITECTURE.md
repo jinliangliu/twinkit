@@ -41,6 +41,7 @@ twinkit/
 ├── packages/
 │   ├── core/          # luma.gl/WebGPU engine: scene graph, constraints, animation
 │   ├── runtime/       # production runtime: definition loading, binding, GIS handoff
+│   ├── authoring/     # design-time draft model: catalog, reparenting, publish preflight
 │   ├── mcp/           # Model Context Protocol server for agents
 │   └── protocol/      # types, JSON Schema, WebSocket payload contracts
 ├── apps/
@@ -52,7 +53,7 @@ twinkit/
 └── README.md
 ```
 
-The workspace uses pnpm workspaces. Dependency direction is strictly `apps → runtime → core → protocol`, and `mcp → runtime → core → protocol`. `protocol` must not import any rendering, storage or transport package.
+The workspace uses pnpm workspaces. Dependency direction is strictly `apps → runtime → core → protocol`, `apps → authoring → core → protocol`, and `mcp → runtime → core → protocol`. `protocol` must not import any rendering, storage or transport package. `authoring` is DOM-free on purpose: the editor's rules must be testable without a browser, and an agent must be able to author a draft without one too.
 
 ## 3. Rendering foundation
 
@@ -159,7 +160,38 @@ The protocol package also defines the WebSocket boundary:
 - PostgreSQL stores definition metadata, versions and binding rules; Redis caches the active definition and recent telemetry snapshots.
 - Rollback means pointing a runtime at an older definition version. No model conversion is involved.
 
-## 8. Agent surface (MCP)
+## 8. Design time (Studio)
+
+Studio is a document editor that happens to render. The distinction shows up in three decisions.
+
+**The draft is the source of truth, not the GLB.** A converted asset carries its own node tree, and
+that tree is exactly what the operator may want to change. Studio therefore gives every draft node a
+wrapper group, lifts the asset's local transform onto the wrapper, and attaches the wrappers in draft
+order. Nothing is rendered that the draft does not reference, and a tree edit cannot disagree with
+the picture.
+
+**Tree edits preserve world placement.** Reparenting and deleting nodes are the two operations that
+silently break assemblies, so both rewrite local transforms from the authored rotations:
+`world = parent ∘ local` gives `local = parent⁻¹ ∘ world`, with the parent's rotation conjugate doing
+the work. No matrix decomposition, no drift. Deleting a node hands its children to the grandparent at
+their existing world pose.
+
+**Publishing is a gate, not a save button.** `preflight()` runs `validateAssemblyDefinition` and
+`resolveAssets` — the runtime's checks — and adds editor-only warnings (a joint with no signal, one
+part referenced twice, an asset referenced without `assetNodeId`). Warnings do not block; failures
+do, because a document that fails preflight is one the runtime will refuse. Preview joint angles live
+in the editor and never enter the draft, so a design-time pose cannot be mistaken for an executed
+command.
+
+**The library is data.** `scripts/build-studio-library.js` copies manifests and GLBs into
+`apps/studio/public/library/` and writes a catalog. Adding an asset is a file, not a code change; a
+manifest that fails validation is reported in the panel rather than breaking the page.
+
+**No socket.** Studio fetches manifests and GLBs, writes a JSON file, and mirrors the draft into
+`localStorage`. That is the entire I/O surface, which is why its safety posture is a one-liner rather
+than a policy.
+
+## 9. Agent surface (MCP)
 
 The same contracts serve a fourth consumer: an autonomous or semi-autonomous agent. `@twinkit/mcp`
 wraps `protocol`, `core` and `runtime` in a Model Context Protocol server rather than inventing a
@@ -198,7 +230,7 @@ ones. HTTP is stateless at the transport layer (one server per request) but shar
 concurrent clients share the active assembly — acceptable for a single-operator tool, documented as a
 limitation rather than hidden.
 
-## 9. Telemetry transport
+## 10. Telemetry transport
 
 A twin that is not fed is a screenshot. `TelemetryLink` in `@twinkit/runtime` binds one runtime to one
 frame source and owns the four decisions that make a stream safe to render:
@@ -225,12 +257,12 @@ write is a path from a page to equipment; control intents keep travelling throug
 over a zero-dependency RFC 6455 server, so the demo, the docs and the tests all exercise a real socket
 without a PLC, a broker or a cloud account. It accepts no commands.
 
-## 10. Industrial safety boundary
+## 11. Industrial safety boundary
 
 1. **Zero-trust control chain.** A browser click never reaches a PLC directly. Backend validates token, permissions and business state; an industrial gateway (e.g. OPC UA) performs the actuation.
 2. **Throttling and idempotency.** Client throttles continuous input; backend deduplicates by `nonce` and rejects stale or out-of-order commands.
 3. **Model confidentiality.** Open-source distribution ships generic test models. Real CAD assets stay in private storage with signed, time-limited URLs.
 
-## 11. Local infrastructure
+## 12. Local infrastructure
 
 `docker-compose.yml` starts development-only PostgreSQL 16 and Redis 7. Default credentials are for local development and must not be reused in any deployed environment.
