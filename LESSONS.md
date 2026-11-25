@@ -125,6 +125,38 @@ GPU readback 能到三角形精度，但要额外 framebuffer 和一次管线停
 
 ---
 
+## 七、部署到共用服务器
+
+- **`vite build` 不报类型错误。** 我把 `location.host` 写成了 `host`（解构时没取），
+  构建照常成功、产物 1.5 MB，页面一打开就 `host is not defined`，整个检查器不渲染。
+  规则：部署前必跑 `typecheck`；"构建通过"只证明能打包，不证明能跑。
+- **绝对路径在子路径部署下会指到根。** twin 的清单原来写 `glb.uri = /assets/x.glb`，
+  挂到 `/twinkit/api/twin/` 后浏览器去请求 `http://host/assets/x.glb`，404。
+  改成相对 URI（`assets/x.glb`），由前端相对清单 URL 解算——这样同一份清单在
+  根路径、子路径、反向代理后面都成立。
+- **SSE 与 `networkidle` 天然冲突。** 查看端一条 EventSource 常开，`waitUntil:
+  'networkidle'` 永远不满足，30 秒超时看起来像页面坏了。用 `domcontentloaded`
+  再等具体元素出现。
+- **Edge 的 HTTPS-First 会直接拦掉明文 IP。** 报 `ERR_BLOCKED_BY_CLIENT`，不是网络不通、
+  也不是证书问题。无头验证要加
+  `--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,HttpsFirstModeV2`；
+  真实用户遇到同样拦截时，解决办法是域名 + 证书，不是让他们关安全设置。
+- **Git Bash 会重写参数里的 POSIX 路径。** `node sftp-put.mjs ... /opt/twinkit`
+  被改写成 `C:/Program Files/.../opt/twinkit`，上传报 "No such file"。给原生程序传
+  远端路径加 `MSYS_NO_PATHCONV=1`。
+- **跨境的 SSH 会话不能挂着下载。** 从 nodejs.org 拉 30 MB 要六分钟，SSH 超时一断
+  远端进程就被回收；换成 `npmmirror.com/mirrors/node` 后 1 秒完成。长下载用
+  `nohup` + 轮询日志，不要挂在会话上。
+- **共用服务器要按"四件独立"隔离**：独立 `server_name`（精确匹配 IP，别去改别人的
+  `default_server`）、独立数据库容器与端口、独立端口段、独立 Node 运行时。
+  验收方式是拿两个不同的 `Host` 头各打一次，看是否落到各自的服务上
+  （`Host: <ip>` → 200，`Host: example.com` → 原平台的 401）。
+- **不可变的语义会让测试不自幂。** 版本不可重复发布、帧计数器单调递增，所以
+  "再跑一遍"必然失败：要么每轮生成新版本号，要么等"值变了"而不是等"等于 1"。
+  测试脚本本身也要当成有状态系统来设计。
+
+---
+
 ## 改完一个功能的检查单
 
 1. `pnpm -r build`（含 apps；docs 被 safe-delete 拦住时先清 `.vitepress/.temp`）

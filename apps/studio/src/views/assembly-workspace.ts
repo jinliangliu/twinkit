@@ -49,6 +49,23 @@ interface RegistryVersion {
   active: boolean;
 }
 
+/**
+ * Where a registry lives when the operator has not picked one.
+ *
+ * A hosted Studio and its registry share an origin, so the default is a sibling
+ * path rather than a hardcoded host name; `VITE_REGISTRY_URL` overrides it for
+ * deployments that split the two. Leaving it empty is still a valid state —
+ * Export JSON needs no server.
+ */
+function defaultRegistryUrl(): string {
+  const configured = import.meta.env.VITE_REGISTRY_URL;
+  if (typeof configured === 'string' && configured.length > 0) return configured;
+
+  const { protocol, hostname, host } = window.location;
+  if (hostname === 'localhost' || hostname === '127.0.0.1') return 'http://127.0.0.1:8790';
+  return new URL('api/registry', `${protocol}//${host}/twinkit/`).href;
+}
+
 function readRegistryConfig(): RegistryConfig {
   try {
     const raw = localStorage.getItem(REGISTRY_STORAGE);
@@ -62,7 +79,7 @@ function readRegistryConfig(): RegistryConfig {
   } catch {
     // A malformed entry must not stop the editor from opening.
   }
-  return { url: '', token: '' };
+  return { url: defaultRegistryUrl(), token: '' };
 }
 
 function writeRegistryConfig(config: RegistryConfig): void {

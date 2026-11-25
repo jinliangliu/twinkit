@@ -13,7 +13,7 @@ pnpm twin -- --definition examples/valve-assembly/Assembly_Definition.json   # o
 | --- | --- |
 | `GET /health` | assembly, version, nodes, assets, unresolved assets, frames, last frame |
 | `GET /definition` | the running document, with `ETag` / `304` |
-| `GET /catalog.json` | asset manifests for the running document, with `glb.uri` pointing at `/assets/*` |
+| `GET /catalog.json` | asset manifests for the running document, with `glb.uri` rewritten to `assets/*` (relative, so a path-prefixed twin still works) |
 | `GET /assets/<file>` | the GLB bytes, resolved from `--library` when it is set |
 | `GET /state` | joint value, position, rotation and matrix per node |
 | `GET /events` | SSE: `ready` on connect, `state` after every change |

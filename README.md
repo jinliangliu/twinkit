@@ -54,6 +54,7 @@ twinkit/
 │   └── joint-animation/  # luma.gl + GLTFLoader smoke test
 ├── scripts/           # STEP -> Draco GLB pipeline, mock telemetry gateway
 ├── docs/              # VitePress documentation site
+├── deploy/            # reference deployment: systemd units, nginx block, install.sh
 ├── docker-compose.yml # local PostgreSQL (+ Redis) for the registry
 └── README.md
 ```
@@ -87,6 +88,11 @@ pnpm registry -- --port 8790 --store memory
 pnpm twin -- --port 8791 --registry http://127.0.0.1:8790 --library apps/studio/public/library/catalog.json
 pnpm viewer                       # http://127.0.0.1:5182
 ```
+
+A working deployment — two systemd units, an nginx block that shares port 80 with an unrelated site,
+and an idempotent installer — is in [`deploy/`](./deploy/README.md). It documents the choices that are
+easy to get wrong (relative base, relative `glb.uri`, SSE without buffering) rather than just the
+commands.
 
 Verified on a real CAx-IF AP214 part: `sg1-c5-214.stp` 23,354 B → `model.glb` 4,128 B (1,952 triangles, −82.3%), with the STEP tree preserved in the manifest. See [asset pipeline](./docs/guide/asset-pipeline.md).
 

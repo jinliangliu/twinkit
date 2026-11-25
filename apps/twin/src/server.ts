@@ -157,7 +157,9 @@ export class TwinService {
       if (method === 'GET' && url.pathname === '/catalog.json') {
         const catalog = [...this.runtime.assets.values()].map((manifest) => ({
           ...manifest,
-          glb: { ...manifest.glb, uri: `/assets/${encodeURIComponent(path.basename(manifest.glb.uri))}` },
+          // Relative on purpose: a twin behind a path prefix must not hand out
+          // an origin-root URL, and the viewer resolves this against the catalog.
+          glb: { ...manifest.glb, uri: `assets/${encodeURIComponent(path.basename(manifest.glb.uri))}` },
         }));
         res.setHeader('cache-control', 'no-cache');
         sendJson(res, 200, catalog);

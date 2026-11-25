@@ -30,7 +30,11 @@ import {
 } from '@twinkit/registry';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const schemaPath = path.resolve(here, '../../packages/registry/sql/schema.sql');
+// A deployed registry is a shell script next to its SQL, not a checkout; the
+// relative path is only the default for running straight out of the repo.
+const schemaPath = path.resolve(
+  process.env.REGISTRY_SCHEMA ?? path.resolve(here, '../../packages/registry/sql/schema.sql'),
+);
 
 const USAGE = `Usage: node apps/registry/dist/main.js [options]
 
@@ -38,12 +42,17 @@ Options:
       --port <n>        Listen port (default 8790, or PORT)
       --host <addr>     Bind address (default 127.0.0.1, or HOST)
       --store <name>    memory | postgres (default: postgres when DATABASE_URL is set)
-      --migrate         Apply sql/schema.sql to DATABASE_URL before starting
+      --migrate         Apply the SQL schema to DATABASE_URL before starting
+      --schema <file>   Schema file for --migrate (default: packages/registry/sql/schema.sql)
       --seed <file>     Publish this definition if the registry is empty
   -h, --help            Show this help
 `;
 
-async function buildStore(storeName: string, migrate: boolean): Promise<RegistryStore & { label: string }> {
+async function buildStore(
+  storeName: string,
+  migrate: boolean,
+  schemaFile: string,
+): Promise<RegistryStore & { label: string }> {
   if (storeName === 'memory') {
     return Object.assign(new MemoryRegistryStore(), { label: 'memory' });
   }
@@ -54,7 +63,7 @@ async function buildStore(storeName: string, migrate: boolean): Promise<Registry
   }
 
   if (migrate) {
-    await applySchema(connectionString, await readFile(schemaPath, 'utf8'));
+    await applySchema(connectionString, await readFile(schemaFile, 'utf8'));
     process.stdout.write('schema applied\n');
   }
 
@@ -83,6 +92,7 @@ async function main(): Promise<void> {
       store: { type: 'string' },
       migrate: { type: 'boolean', default: false },
       seed: { type: 'string' },
+      schema: { type: 'string' },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
@@ -97,7 +107,7 @@ async function main(): Promise<void> {
     throw new Error(`Unknown store "${storeName}". Use memory or postgres.`);
   }
 
-  const store = await buildStore(storeName, values.migrate);
+  const store = await buildStore(storeName, values.migrate, values.schema ?? schemaPath);
   if (values.seed) {
     const seeded = await seedIfEmpty(store, path.resolve(values.seed));
     if (seeded) process.stdout.write(`seeded ${seeded}\n`);

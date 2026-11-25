@@ -179,7 +179,7 @@ test('the twin serves the library a viewer needs', async (t) => {
   const catalog = await call('/catalog.json');
   assert.equal(catalog.status, 200);
   assert.equal(catalog.body[0].assetId, manifest.assetId);
-  assert.equal(catalog.body[0].glb.uri, '/assets/demo.glb', 'the GLB URL points back at the twin');
+  assert.equal(catalog.body[0].glb.uri, 'assets/demo.glb', 'the GLB URL resolves next to the catalog');
 
   const asset = await fetch(`${base}/assets/demo.glb`);
   assert.equal(asset.status, 200);

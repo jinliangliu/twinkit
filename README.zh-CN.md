@@ -42,6 +42,7 @@ twinkit/
 ├── scripts/           # STEP 转换管线、模拟遥测网关
 ├── examples/          # 参考装配示例
 ├── docs/              # VitePress 文档站
+├── deploy/            # 参考部署：systemd 单元、nginx 配置、install.sh
 ├── docker-compose.yml # 版本库用的本地 PostgreSQL（含 Redis）
 └── README.md
 ```

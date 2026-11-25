@@ -1,0 +1,29 @@
+[Unit]
+Description=TwinKit twin — serves the active assembly version and applies telemetry
+Documentation=https://github.com/twinkit/twinkit
+After=network-online.target twinkit-registry.service
+Wants=network-online.target twinkit-registry.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/twinkit
+EnvironmentFile=/opt/twinkit/twinkit.env
+ExecStart=/opt/twinkit/node/bin/node /opt/twinkit/bin/twin.mjs \
+  --port 8791 --host 127.0.0.1 \
+  --registry http://127.0.0.1:8790 \
+  --assembly tyz_station_001 \
+  --library /opt/twinkit/library/catalog.json
+Restart=always
+RestartSec=3
+Nice=5
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+# Reads the GLBs under /opt/twinkit/library; with ProtectSystem=strict the whole
+# tree is read-only, which is all a serving process needs.
+ReadWritePaths=/opt/twinkit
+
+[Install]
+WantedBy=multi-user.target

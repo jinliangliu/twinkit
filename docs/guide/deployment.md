@@ -96,7 +96,7 @@ The twin can serve the whole set itself when it is started with `--library`:
 
 | Route | Purpose |
 | --- | --- |
-| `GET /catalog.json` | the asset manifests, with each `glb.uri` rewritten to `/assets/<file>` |
+| `GET /catalog.json` | the asset manifests, with each `glb.uri` rewritten to `assets/<file>` (relative to the catalog) |
 | `GET /assets/<file>` | the GLB bytes, resolved against the library folder |
 
 That gives a viewer one origin to talk to. `apps/viewer` uses it: it fetches the definition, the
@@ -120,6 +120,25 @@ them. Nothing else changes, because the document is the only thing that versione
 - The twin has no authentication and no write path. Put it behind the same ingress as the rest of your
   read-only telemetry surface, and keep `/telemetry` on the internal network.
 - Bodies are capped (2 MiB for definitions, 256 KiB for frames) and parsed as JSON only.
+
+## A worked example: one box, four pieces
+
+[`deploy/`](https://github.com/twinkit/twinkit/tree/main/deploy) holds the configuration this project
+actually runs on: two systemd units, an nginx block and an idempotent `install.sh`. It is worth
+reading even if you deploy differently, because it records the decisions that were not obvious:
+
+- The frontends are built with a **relative base**, so the same `dist` works at `/`, at
+  `/twinkit/`, or behind a proxy. The twin's catalog hands out `assets/<file>` rather than
+  `/assets/<file>` for the same reason — an absolute path escapes the prefix.
+- The nginx block claims the bare IP with its own `server_name` instead of editing the host's
+  `default_server`. On a shared box that is the difference between adding a site and breaking one.
+- The database is a **container of its own** on a loopback port. Reusing an existing Postgres is how
+  two projects end up sharing a schema and a migration history.
+- `/twinkit/api/twin/` turns `proxy_buffering` off. Without it, an SSE stream is delivered in one
+  lump when the client disconnects, which looks exactly like a broken viewer.
+
+Deploying an update is then: rebuild, upload `bin/` and `www/`, run `install.sh`, and activate the
+version you want the twins to serve.
 
 ## Not implemented
 

@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Install TwinKit on a shared host without touching anything already running.
+#
+#   bash /opt/twinkit/install.sh
+#
+# Idempotent: every step checks before it acts, so re-running after an upload
+# restarts the services instead of re-creating the database.
+set -euo pipefail
+
+cd /opt/twinkit
+
+say() { printf '\n== %s\n' "$1"; }
+
+# --- 1. secrets -------------------------------------------------------------
+# Generated on the box, never in the repo: the database password and the write
+# token are the only two things an operator has to copy out of here.
+if [ ! -f twinkit.env ]; then
+  say "generating secrets"
+  DB_PASS=$(openssl rand -hex 16)
+  REG_TOKEN=$(openssl rand -hex 16)
+  cat > twinkit.env <<EOF
+DATABASE_URL=postgres://twinkit:${DB_PASS}@127.0.0.1:5434/twinkit
+REGISTRY_TOKEN=${REG_TOKEN}
+EOF
+  chmod 600 twinkit.env
+else
+  say "keeping existing twinkit.env"
+fi
+
+DB_PASS=$(sed -n 's|.*//twinkit:\([^@]*\)@.*|\1|p' twinkit.env | head -1)
+
+# --- 2. dedicated database --------------------------------------------------
+# A container of its own on 5434: the host already runs two Postgres instances
+# for other projects, and a shared database is how one deployment corrupts
+# another.
+if docker ps -a --format '{{.Names}}' | grep -qx twinkit-postgres; then
+  say "twinkit-postgres already exists"
+  docker start twinkit-postgres >/dev/null
+else
+  say "creating twinkit-postgres"
+  docker run -d --name twinkit-postgres \
+    --restart unless-stopped \
+    -e POSTGRES_USER=twinkit \
+    -e POSTGRES_PASSWORD="$DB_PASS" \
+    -e POSTGRES_DB=twinkit \
+    -p 127.0.0.1:5434:5432 \
+    -v twinkit-pgdata:/var/lib/postgresql/data \
+    postgres:16-alpine >/dev/null
+fi
+
+say "waiting for postgres"
+for i in $(seq 1 40); do
+  if docker exec twinkit-postgres pg_isready -U twinkit -d twinkit >/dev/null 2>&1; then
+    echo "ready after ${i}s"
+    break
+  fi
+  sleep 1
+  if [ "$i" = 40 ]; then echo "postgres did not become ready" >&2; exit 1; fi
+done
+
+# --- 3. the one runtime dependency -----------------------------------------
+if [ -d node_modules/pg ]; then
+  say "pg already installed"
+else
+  say "installing pg"
+  cat > package.json <<'EOF'
+{
+  "name": "twinkit-deploy",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "pg": "^8.13.1"
+  }
+}
+EOF
+  npm install --omit=dev --no-audit --no-fund \
+    --registry=https://registry.npmmirror.com 2>&1 | tail -3
+fi
+
+# --- 4. services ------------------------------------------------------------
+say "installing systemd units"
+install -m 644 /opt/twinkit/deploy/twinkit-registry.service /etc/systemd/system/
+install -m 644 /opt/twinkit/deploy/twinkit-twin.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable twinkit-registry.service >/dev/null 2>&1 || true
+systemctl enable twinkit-twin.service >/dev/null 2>&1 || true
+systemctl restart twinkit-registry.service
+
+say "waiting for the registry"
+for i in $(seq 1 30); do
+  if curl -fsS http://127.0.0.1:8790/health >/dev/null 2>&1; then echo "registry up"; break; fi
+  sleep 1
+  if [ "$i" = 30 ]; then
+    echo "registry did not start:" >&2
+    journalctl -u twinkit-registry -n 20 --no-pager >&2
+    exit 1
+  fi
+done
+
+systemctl restart twinkit-twin.service
+sleep 2
+
+# --- 5. gateway -------------------------------------------------------------
+say "installing nginx site"
+install -m 644 /opt/twinkit/deploy/twinkit.conf /etc/nginx/sites-available/twinkit
+ln -sfn /etc/nginx/sites-available/twinkit /etc/nginx/sites-enabled/twinkit
+nginx -t
+systemctl reload nginx
+
+say "status"
+systemctl is-active twinkit-registry twinkit-twin
+curl -fsS http://127.0.0.1:8790/health; echo
+curl -fsS http://127.0.0.1:8791/health; echo

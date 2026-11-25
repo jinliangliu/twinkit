@@ -14,7 +14,22 @@ import { ViewerScene } from './scene';
 import './styles.css';
 
 const params = new URLSearchParams(window.location.search);
-const twinUrl = (params.get('twin') ?? 'http://127.0.0.1:8791').replace(/\/+$/, '');
+
+/**
+ * Which twin to show. `?twin=` wins, then a build-time URL, then a sibling path
+ * on the same origin — a viewer and the twin it watches are usually deployed
+ * together, and guessing `localhost:8791` in production is just a broken page.
+ */
+function defaultTwinUrl(): string {
+  const configured = import.meta.env.VITE_TWIN_URL;
+  if (typeof configured === 'string' && configured.length > 0) return configured;
+
+  const { protocol, hostname, host } = window.location;
+  if (hostname === 'localhost' || hostname === '127.0.0.1') return 'http://127.0.0.1:8791';
+  return new URL('api/twin', `${protocol}//${host}/twinkit/`).href;
+}
+
+const twinUrl = (params.get('twin') ?? defaultTwinUrl()).replace(/\/+$/, '');
 
 const root = document.getElementById('app');
 if (!root) throw new Error('Viewer is missing its #app root.');

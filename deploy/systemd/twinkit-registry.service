@@ -1,0 +1,29 @@
+[Unit]
+Description=TwinKit registry — assembly definitions and immutable versions
+Documentation=https://github.com/twinkit/twinkit
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/twinkit
+EnvironmentFile=/opt/twinkit/twinkit.env
+# `--migrate` is idempotent (CREATE TABLE IF NOT EXISTS), so a wiped database
+# heals on restart instead of serving 500s; `--seed` only acts on an empty one.
+ExecStart=/opt/twinkit/node/bin/node /opt/twinkit/bin/registry.mjs \
+  --port 8790 --host 127.0.0.1 --store postgres \
+  --schema /opt/twinkit/sql/schema.sql --migrate \
+  --seed /opt/twinkit/seed/Assembly_Definition.json
+Restart=always
+RestartSec=2
+Nice=5
+
+# The process owns nothing outside its folder.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/twinkit
+
+[Install]
+WantedBy=multi-user.target
