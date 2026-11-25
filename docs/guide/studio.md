@@ -95,7 +95,9 @@ Preflight runs the runtime's own checks before any file is offered:
 | --- | --- |
 | `validateAssemblyDefinition` | Duplicate ids, cycles, dangling parents, bad transforms, non-metre units |
 | `resolveAssets` | Every `assetId` / `assetNodeId` resolves against the library |
+| Empty assembly | Warning: a document with no nodes is publishable but pointless |
 | Duplicate part reference | Warning: renders once |
+| Ambiguous asset reference | Warning: a multi-part asset without `assetNodeId` instances the whole document |
 | Joint without `dataBinding` | Warning: never moves in the twin |
 | Joint without limits | Warning: any incoming value is applied unchanged |
 
@@ -104,20 +106,29 @@ to hand a draft to someone else. The status bar and the publish panel both say w
 will accept it.
 
 **Import** closes the loop. Picking an `Assembly_Definition.json` validates it with the same parser
-the runtime uses, converts it into a draft and reports any asset the library does not carry — the
+the runtime uses, opens it as its own document and reports any asset the library does not carry — the
 document still opens, but those parts cannot be mounted until the asset is published. Export alone
 would have made Studio a one-way door.
 
+**Registry** is the server half. With a URL configured, the same panel publishes the open document,
+lists its versions and can activate an older one. Publishing is refused when preflight fails — the
+registry validates the same contract — and a version that already exists comes back as a conflict, so
+a publish never rewrites history. The URL and token live in `localStorage`: they are a deployment
+detail, not part of the document.
+
 ## Safety boundary
 
-Studio reads manifests and GLBs, writes a JSON file, and stores the draft in `localStorage`. There is
-no network client other than those two `fetch` calls, no socket, and no control endpoint. The
-`README` of the workspace and the `twinkit://safety` MCP resource say the same thing in their own
-vocabulary, so an agent reading either one gets the same answer.
+Studio's network surface is two things: reads (library manifests, GLBs, the example definition) and,
+only when an operator configures one, `POST`s to a registry. It has no telemetry socket and no
+control endpoint; publishing a document is not commanding equipment. A draft is mirrored into
+`localStorage` and never sent anywhere unless someone presses Publish. The `README` of the workspace
+and the `twinkit://safety` MCP resource say the same thing in their own vocabulary, so an agent
+reading either one gets the same answer.
 
 ## Not built yet
 
-- 3D picking and socket snapping (the pipeline does not extract sockets yet; placement is numeric)
-- Undo/redo (the draft is a plain object, ready for a command log)
-- Instancing one GLB node from two nodes
-- Server-side versioning and multi-user editing
+- CAD-authored sockets: anchors exist and snapping uses them, but the pipeline derives them from each
+  part's bounds unless the export supplies real ones.
+- Axis alignment while snapping (snapping is translation-only by design).
+- Instancing one GLB node from two draft nodes.
+- Undo history across reloads.

@@ -81,6 +81,11 @@ pnpm mcp
 pnpm gateway                       # ws://127.0.0.1:8787, 10 Hz
 pnpm --filter @twinkit/example-joint-animation dev
 # http://127.0.0.1:5173/?ws=ws://127.0.0.1:8787
+
+# 6. Version it, run it, watch it (see Deploy below)
+pnpm registry -- --port 8790 --store memory
+pnpm twin -- --port 8791 --registry http://127.0.0.1:8790 --library apps/studio/public/library/catalog.json
+pnpm viewer                       # http://127.0.0.1:5182
 ```
 
 Verified on a real CAx-IF AP214 part: `sg1-c5-214.stp` 23,354 B → `model.glb` 4,128 B (1,952 triangles, −82.3%), with the STEP tree preserved in the manifest. See [asset pipeline](./docs/guide/asset-pipeline.md).
@@ -96,9 +101,11 @@ Verified in headless Chromium against the production build: a real WebSocket fee
 | `@twinkit/runtime` | Definition + asset loading, data binding, GIS/micro camera handoff | Validated loading, asset resolution, `poseNode`, `TelemetryLink` over WebSocket and a guarded control transport available; GIS pending |
 | `@twinkit/registry` | Published versions, one active per assembly | Memory and PostgreSQL stores, HTTP API, rollback as a pointer move |
 | `@twinkit/authoring` | Design-time draft model: catalog, world-preserving reparenting, publish preflight | Draft, catalog, history, documents, preflight and versioning available |
-| `@twinkit/mcp` | Model Context Protocol server: workspace inspection, validation, joint and telemetry simulation | 10 tools, 6 resources, 2 prompts over stdio or Streamable HTTP |
-| `apps/studio` | Asset library, 3D assembly viewport, constraint and binding inspector, publish | Working: author, preview, validate, export, publish |
-| `apps/twin` | Twin service: serve one version, ingest telemetry, expose state | Working: `/definition`, `/telemetry`, `/state`, `/events`, atomic reload |
+| `@twinkit/mcp` | Model Context Protocol server: workspace inspection, validation, joint and telemetry simulation | 11 tools, 6 resources, 2 prompts over stdio or Streamable HTTP |
+| `apps/studio` | Asset library, 3D assembly viewport, constraint and binding inspector, publish | Working: pick, snap, undo, multi-document, validate, export, publish |
+| `apps/registry` | The registry process: store selection, schema migration, token, CORS | Working: `--store memory\|postgres`, `--migrate`, `--seed` |
+| `apps/twin` | Twin service: serve one version, ingest telemetry, expose state | Working: `/definition`, `/catalog.json`, `/telemetry`, `/state`, `/events`, atomic reload |
+| `apps/viewer` | Read-only client: definition, GLBs and SSE poses from one twin | Working: orbit, live pose, version label |
 
 ## Studio
 
@@ -130,7 +137,8 @@ outlive the session — the documents do.
 The library is data: `pnpm asset part.stp` converts a STEP file into `assets/<name>/`, and
 `scripts/build-studio-library.js` stages every converted manifest into `apps/studio/public/library/`
 with a generated `catalog.json`, so a new asset is a command rather than a code change. Studio
-fetches those files and writes a JSON download — it has no socket and no control path. See
+fetches those files and writes a JSON download — and, when an operator configures one, POSTs the
+document to a registry. No telemetry socket, no control path. See
 [apps/studio](./apps/studio/README.md) and the [guide](./docs/guide/studio.md).
 
 Verified in headless Edge against the production build: the seeded reference assembly renders, its

@@ -97,7 +97,7 @@ pnpm studio        # http://127.0.0.1:5180
 
 每一次编辑都可撤销（`Ctrl+Z` / `Ctrl+Shift+Z`），一个标签页里也能同时装多个装配：每个文档有自己的撤销栈与未保存标记，撤销永远作用在眼前这一份上。视口里可以直接点选零件，并按锚点吸附：管线从每个零件自身的包围盒派生七个锚点并标 `≈`，真正知道配合面的导出可以用 `--anchors` 覆盖。历史是 `@twinkit/authoring` 里的快照栈而不是命令日志，因此不可能和模型对不上；它不跨会话保存，跨会话保存的是文档本身。
 
-资产库是数据：`pnpm asset part.stp` 把 STEP 转成 `assets/<name>/` 下的产物，`scripts/build-studio-library.js` 再把每个已转换的清单装进 `apps/studio/public/library/` 并生成 `catalog.json`——新增零件是一条命令，不是改代码。Studio 只读这些文件并下载一份 JSON，没有 socket，也没有控制通道。详见 [apps/studio](./apps/studio/README.md) 与 [指南](./docs/guide/studio.md)。
+资产库是数据：`pnpm asset part.stp` 把 STEP 转成 `assets/<name>/` 下的产物，`scripts/build-studio-library.js` 再把每个已转换的清单装进 `apps/studio/public/library/` 并生成 `catalog.json`——新增零件是一条命令，不是改代码。Studio 只读这些文件并下载一份 JSON；若配置了注册表，它还会把文档 POST 过去。没有遥测 socket，也没有控制通道。详见 [apps/studio](./apps/studio/README.md) 与 [指南](./docs/guide/studio.md)。
 
 ## 部署
 
@@ -136,7 +136,7 @@ Studio 的 **Registry** 面板把当前文档发布过去、列出它的版本�
 }
 ```
 
-提供 10 个工具（工作区摘要、资产检视、定义校验、打开装配、读写关节、遥测模拟、控制草案、四元数计算、STEP 转换）、6 个资源（工作区摘要、安全模型、两份 Schema、装配与资产原文）和 2 个提示词（按真实资产清单撰写定义、按未解析绑定诊断装配）。
+提供 11 个工具（工作区摘要、资产列表、资产检视、定义校验、打开装配、读写关节、遥测模拟、控制草案、四元数计算、STEP 转换）、6 个资源（工作区摘要、安全模型、两份 Schema、装配与资产原文）和 2 个提示词（按真实资产清单撰写定义、按未解析绑定诊断装配）。
 
 关键设计：
 

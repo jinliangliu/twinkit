@@ -104,7 +104,9 @@ visit — including an empty one, which is what deleting everything leaves behin
   that survives a reload is worth doing once multi-document editing exists, not before.
 - **Instancing one GLB node twice.** Two draft nodes pointing at the same asset part publish fine but
   render as one; Studio warns instead of pretending.
-- **Multi-user editing.** Publishing downloads a file; the registry in this repo is the server half.
+- **Multi-user editing.** A publish goes to the registry, but the version list is read back on demand:
+  two operators editing the same assembly will overwrite each other's draft on publish rather than
+  merging. Optimistic concurrency needs a version precondition the API does not take yet.
 
 ## Verified
 

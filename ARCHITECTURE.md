@@ -229,9 +229,10 @@ reference asset into `apps/studio/public/library/` and writes a catalog. Adding 
 not a code change; a manifest that fails validation is reported in the panel rather than breaking the
 page, and two folders claiming one `assetId` stop the build instead of silently shadowing each other.
 
-**No socket.** Studio fetches manifests and GLBs, writes a JSON file, and mirrors the draft into
-`localStorage`. That is the entire I/O surface, which is why its safety posture is a one-liner rather
-than a policy.
+**No control path.** Studio reads manifests, GLBs and the reference definition, writes a JSON file or
+POSTs it to a registry an operator configured, and mirrors the draft into `localStorage`. There is no
+telemetry socket and no route that could command equipment — publishing a document is not actuating
+anything. That bounding is why the safety posture is a one-liner rather than a policy.
 
 ## 9. Agent surface (MCP)
 
