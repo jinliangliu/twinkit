@@ -865,6 +865,12 @@ h4 {
   pointer-events: none;
 }
 
+.measure-toggle {
+  width: 14px;
+  height: 14px;
+  accent-color: #5eead4;
+}
+
 .measure-readout {
   display: flex;
   flex-direction: column;

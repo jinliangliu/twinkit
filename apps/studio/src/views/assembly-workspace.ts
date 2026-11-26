@@ -122,7 +122,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   const previews = new Map<string, number>();
 
   /** Anchor pair chosen in the inspector, as `nodeId|anchorId`. Not saved. */
-  const measureChoice = { a: '', b: '' };
+  const measureChoice = { a: '', b: '', visible: true };
   let measureReadout: HTMLElement | undefined;
 
   let viewport: StudioViewport | undefined;
@@ -342,7 +342,11 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         }),
       );
     }
-    viewport?.setMeasure({ from: result.from, to: result.to, label });
+    // The readout stays visible; the line is optional and can clutter the
+    // viewport while assembling.
+    viewport?.setMeasure(
+      measureChoice.visible ? { from: result.from, to: result.to, label } : undefined,
+    );
   }
 
   function measureSection(): HTMLElement {
@@ -369,19 +373,27 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       refreshMeasure();
     });
 
+    const showLine = el('input', { class: 'measure-toggle', type: 'checkbox' });
+    showLine.checked = measureChoice.visible;
+    showLine.addEventListener('change', () => {
+      measureChoice.visible = showLine.checked;
+      refreshMeasure();
+    });
+
     measureReadout = el('div', { class: 'measure-readout' });
     return section(
       'Measure',
       el('p', {
         class: 'muted note',
-        text: 'Distance between two anchors, through the parent chain. Nothing is written to the document.',
+        text: 'Anchor-to-anchor distance through the parent chain — not a scale bar. Nothing is written to the document.',
       }),
       field('From', aSelect),
       field('To', bSelect),
+      field('Show line', showLine),
       measureReadout,
       el('p', {
         class: 'muted note',
-        text: '≈ marks an anchor derived from the part’s bounds rather than authored in CAD.',
+        text: '≈ marks an anchor derived from the part’s bounds rather than authored in CAD. Both anchors may sit on one part.',
       }),
     );
   }

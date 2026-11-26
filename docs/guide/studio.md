@@ -40,11 +40,13 @@ mistaken for a CAD mating face. Snapping is one undo step like any other edit.
 
 **Measure** uses the same anchors: pick two of them and the viewport draws a dashed line with the
 straight-line distance, in millimetres below a metre and metres above, plus the Δx/Δy/Δz breakdown.
-Both anchors may sit on one part. Measuring between anchors rather than picked points is deliberate:
-a point on a mesh is a point on a tessellation, and reporting it as an engineering distance would
-imply a tolerance nobody specified. Nothing is written to the document — a measurement describes the
-model, it is not part of it. The line is hidden while the model is exploded: its endpoints are
-authored positions, and the parts are no longer there.
+It is an anchor-to-anchor measurement, **not a fixed scale bar**: change either dropdown and the
+number changes with the model. Both anchors may sit on one part. Measuring between anchors rather
+than picked points is deliberate: a point on a mesh is a point on a tessellation, and reporting it as
+an engineering distance would imply a tolerance nobody specified. Nothing is written to the
+document — a measurement describes the model, it is not part of it. **Show line** hides the dashed
+line while leaving the readout; the line is also hidden while the model is exploded, because its
+endpoints are authored positions and the parts are no longer there.
 
 **Section** (`S`) and **Explode** (`E`) live as two icons in the left rail; their fly-outs open beside
 it instead of filling a toolbar. Section cuts with an axis-aligned plane — the slider moves it through
