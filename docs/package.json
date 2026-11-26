@@ -9,6 +9,7 @@
     "preview": "vitepress preview ."
   },
   "devDependencies": {
+    "@twinkit/mcp": "workspace:*",
     "vitepress": "^1.6.3"
   }
 }
