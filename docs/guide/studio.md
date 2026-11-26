@@ -44,13 +44,19 @@ It is an anchor-to-anchor measurement, **not a fixed scale bar**: change either 
 number changes with the model. Both anchors may sit on one part. Measuring between anchors rather
 than picked points is deliberate: a point on a mesh is a point on a tessellation, and reporting it as
 an engineering distance would imply a tolerance nobody specified. Nothing is written to the
-document — a measurement describes the model, it is not part of it. **Show line** hides the dashed
-line while leaving the readout; the line is also hidden while the model is exploded, because its
-endpoints are authored positions and the parts are no longer there.
+document — a measurement describes the model, it is not part of it. **Show line** is off by default;
+the inspector readout is always visible, and the dashed line and its value appear when it is checked.
+The line is hidden while the model is exploded, because its endpoints are authored positions and the
+parts are no longer there. All lengths are shown in metres, the protocol unit.
 
-**Section** (`S`) and **Explode** (`E`) live as two icons in the left rail; their fly-outs open beside
-it instead of filling a toolbar. Section cuts with an axis-aligned plane — the slider moves it through
-the model, the axis buttons choose X, Y or Z. Explode has two modes:
+**Section** (`S`) and **Explode** (`E`) live as two icons in the left rail. Hovering an icon brings its
+fly-out beside it — no click to see the controls — and clicking the icon turns the tool on or off; the
+fly-out stays while the tool is on. The panel says `On` or `Off`, and the readout and slider dim while
+the tool is off. Section cuts with an axis-aligned plane: the slider moves it through the model, the
+axis buttons choose X, Y or Z, `Reset` returns it to the middle, and the readout gives the plane's
+position on that axis in metres. The plane itself is drawn as an orange frame with a faint wash, over
+the model, so its position and orientation are visible; it is an indicator, not a cap — the cut
+geometry is hollow, because a mesh has no surface where it was sliced. Explode has two modes:
 
 - **Parts** separates every node along the line from the assembly centre to that part, scaled to the
   model's radius.
@@ -74,6 +80,9 @@ side. A document is an assembly definition, so its name is its `assembly id` —
 inspector, and a name already in use gets a numeric suffix rather than two indistinguishable entries.
 Each document keeps its own undo stack and its own unsaved marker, so undo always applies to what is
 on screen. Importing a file opens it as a new document instead of overwriting the current one.
+Switching documents clears the cut and the explosion: they are view state, and carrying a cut into a
+different assembly is never what the operator meant. An empty document shows a centred invitation and
+hides the rail and the cube until it has a part.
 
 The dot in the header is derived, not set: it compares the current definition with the one last
 loaded or exported. Undo back to that point and it goes out; export the file and it goes out too,

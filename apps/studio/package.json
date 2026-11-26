@@ -14,7 +14,8 @@
   "dependencies": {
     "@twinkit/authoring": "workspace:*",
     "@twinkit/core": "workspace:*",
-    "@twinkit/protocol": "workspace:*"
+    "@twinkit/protocol": "workspace:*",
+    "@twinkit/viewport": "workspace:*"
   },
   "devDependencies": {
     "@loaders.gl/core": "^4.5.5",

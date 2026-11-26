@@ -15,13 +15,12 @@ import {
   worldPose,
 } from '@twinkit/authoring';
 import type { ConstraintKind, DraftNode } from '@twinkit/authoring';
-import type { ExplodeMode } from '@twinkit/core';
 import { parseAssemblyDefinition } from '@twinkit/protocol';
 import type { Vec3 } from '@twinkit/protocol';
 
 import type { StudioApp } from '../app';
-import type { SectionState, StandardView, StudioViewport } from '../render/viewport';
-import { ViewCube } from '../render/view-cube';
+import type { StandardView, StudioViewport } from '../render/viewport';
+import { ToolRail, ViewCube } from '@twinkit/viewport';
 import { badge, button, clear, el, field, numberInput, selectInput } from '../ui/dom';
 
 /** Camera presets, matching the viewer's keys so the two apps feel the same. */
@@ -38,14 +37,6 @@ const VIEWS: { view: StandardView; label: string; key: string }[] = [
 const VIEW_KEYS: Record<string, StandardView> = Object.fromEntries(
   VIEWS.map((item) => [item.key, item.view]),
 ) as Record<string, StandardView>;
-
-/** Icon-only tool for the stage rail; the tooltip carries the name. */
-function toolButton(label: string, tooltip: string, paths: string): HTMLButtonElement {
-  const element = el('button', { class: 'stage-tool', type: 'button', title: tooltip });
-  element.setAttribute('aria-label', label);
-  element.innerHTML = `<svg viewBox="0 0 20 20" aria-hidden="true">${paths}</svg>`;
-  return element;
-}
 
 const CONSTRAINT_LABELS: { value: ConstraintKind; label: string }[] = [
   { value: 'fixed', label: 'Fixed' },
@@ -122,60 +113,45 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   const previews = new Map<string, number>();
 
   /** Anchor pair chosen in the inspector, as `nodeId|anchorId`. Not saved. */
-  const measureChoice = { a: '', b: '', visible: true };
+  const measureChoice = { a: '', b: '', visible: false };
   let measureReadout: HTMLElement | undefined;
+  /** The document the presentation state belongs to; switching resets it. */
+  let lastActiveId = store.state.activeId;
 
   let viewport: StudioViewport | undefined;
   let viewportError: string | undefined;
-  /** The explode fly-out stays open while the operator tunes it, even at 0. */
-  let explodeOpen = false;
   const treeBody = el('div', { class: 'tree-body' });
   const stage = el('div', { class: 'stage' });
   const overlay = el('div', { class: 'stage-toolbar' });
   const inspector = el('div', { class: 'inspector' });
 
-  // Section and explode live in a left rail, as icons with fly-outs, and the
-  // orientation cube is the only view control. That is the whole viewport
-  // chrome: two tools and one diagram, instead of nine text buttons.
-  const dock = el('div', { class: 'stage-dock' });
-  const sectionBar = el('div', { class: 'stage-bar section-bar' });
-  const sectionAxes = (['x', 'y', 'z'] as const).map((axis) => {
-    const element = el('button', { class: 'stage-axis', type: 'button', text: axis.toUpperCase(), title: `Cut along ${axis.toUpperCase()}` });
-    element.dataset.axis = axis;
-    return element;
-  });
-  const sectionOffset = el('input', { class: 'stage-range section-offset', type: 'range', min: '-1', max: '1', step: '0.01', value: '0', title: 'Move the plane through the model' });
-  sectionBar.append(el('span', { class: 'stage-bar-label', text: 'Cut' }), ...sectionAxes, sectionOffset);
-  sectionBar.hidden = true;
-
-  const explodeBar = el('div', { class: 'stage-bar explode-bar' });
-  const explodeModes = ([
-    ['parts', 'Parts'],
-    ['modules', 'Modules'],
-  ] as const).map(([mode, label]) => {
-    const element = el('button', { class: 'stage-mode', type: 'button', text: label, title: mode === 'parts' ? 'Separate every part' : 'Separate at subassembly boundaries: parts with children stay together' });
-    element.dataset.mode = mode;
-    return element;
-  });
-  const explodeRange = el('input', { class: 'stage-range explode-offset', type: 'range', min: '0', max: '1', step: '0.01', value: '0', title: 'How far the parts separate' });
-  const moduleHint = el('span', { class: 'stage-bar-note', text: 'Parent parts to form modules' });
-  moduleHint.hidden = true;
-  explodeBar.append(el('span', { class: 'stage-bar-label', text: 'Separate' }), el('div', { class: 'stage-modes' }, ...explodeModes), explodeRange, moduleHint);
-  explodeBar.hidden = true;
-
-  const rail = el('div', { class: 'stage-rail' });
-  const sectionButton = toolButton('Section (S)', 'Cut the assembly with a plane', '<path d="M3 3h14v14H3z" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M3 17 17 3v14z" fill="currentColor" opacity=".28"/>');
-  const explodeButton = toolButton('Explode (E)', 'Separate parts or whole modules', '<rect x="3" y="3" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="10" y="7" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="5" y="11" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1.4"/>');
-  rail.append(sectionButton, explodeButton);
-
+  // Section and explode live in a left rail: one icon per tool, its controls
+  // hovering out beside it. Hover is how the controls are found; the click is
+  // still what turns the tool on and off. The orientation cube is the only
+  // view control: two tools and one diagram, instead of nine text buttons.
+  // Both come from the shared viewport package, so the viewer wears the same.
+  const rail = new ToolRail();
   const cube = new ViewCube({
     onView: (view) => viewport?.setView(view),
     onIso: () => viewport?.setView('iso'),
     onFit: () => viewport?.frameAll(true),
   });
 
-  dock.append(sectionBar, explodeBar);
-  stage.append(rail, dock, cube.element);
+  stage.append(rail.element, cube.element);
+
+  // A blank viewport is a dead end; say what to do instead of showing a void.
+  const stageEmpty = el(
+    'div',
+    { class: 'stage-empty', hidden: true },
+    el('strong', { text: 'This document is empty' }),
+    el('p', { class: 'muted', text: 'Add a part from the asset library, then place it in the scene.' }),
+    button('Browse assets', () => app.navigate('#/assets'), 'primary'),
+  );
+  stage.append(stageEmpty);
+
+  // One primary way into the library: the header shortcut steps aside while
+  // the empty viewport already offers it.
+  const browseButton = button('Browse assets', () => app.navigate('#/assets'), 'ghost');
 
   root.append(
     el(
@@ -188,7 +164,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
           'header',
           { class: 'panel-head' },
           el('h2', { text: 'Scene tree' }),
-          el('div', { class: 'panel-head-actions' }, button('Browse assets', () => app.navigate('#/assets'), 'ghost')),
+          el('div', { class: 'panel-head-actions' }, browseButton),
         ),
         treeBody,
       ),
@@ -203,56 +179,21 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     .ensureViewport(stage)
     .then((created) => {
       viewport = created;
-      created.onSectionChange = (state) => renderSection(state);
-      created.onExplodeChange = (amount) => renderExplode(amount);
-      created.onExplodeModeChange = (mode) => renderExplodeMode(mode);
       created.onCameraChange = (camera) => cube.update(camera.yaw, camera.pitch);
+      // A click on a part selects it in the document; the viewport only reports
+      // the hit, it does not own the selection.
+      created.onSelect = (nodeId) => store.select(nodeId);
+      rail.follow(created);
       applyScene();
       created.frameAll();
       renderOverlay();
-      renderSection(created.sectionState);
-      renderExplode(created.explode);
-      renderExplodeMode(created.explodeMode);
-      cube.update(created.camera.yaw, created.camera.pitch);
-      wirePicking(created);
+      rail.render();
+      cube.update(created.cameraState.yaw, created.cameraState.pitch);
     })
     .catch((error: Error) => {
       viewportError = error.message;
       renderOverlay();
     });
-
-  /**
-   * Click to select, hover to show that a part is clickable.
-   *
-   * A pointerup that moved more than a few pixels is an orbit drag, not a
-   * click — without that check every camera move would also change the
-   * selection.
-   */
-  function wirePicking(target: StudioViewport): void {
-    let pressed: { x: number; y: number } | undefined;
-
-    target.element.addEventListener('pointerdown', (event) => {
-      pressed = { x: event.clientX, y: event.clientY };
-    });
-
-    target.element.addEventListener('pointermove', (event) => {
-      if (pressed) return; // dragging the camera
-      const over = target.pick(event.clientX, event.clientY);
-      target.element.classList.toggle('is-over-part', over !== undefined);
-    });
-
-    target.element.addEventListener('pointerup', (event) => {
-      const start = pressed;
-      pressed = undefined;
-      if (!start) return;
-      if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return;
-      store.select(target.pick(event.clientX, event.clientY));
-    });
-
-    target.element.addEventListener('pointerleave', () => {
-      target.element.classList.remove('is-over-part');
-    });
-  }
 
   function applyScene(): void {
     viewport?.setScene(store.state.draft.nodes, Object.fromEntries(previews));
@@ -298,7 +239,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   }
 
   function formatDistance(metres: number): string {
-    return metres < 1 ? `${(metres * 1000).toFixed(1)} mm` : `${metres.toFixed(3)} m`;
+    return `${metres.toFixed(3)} m`;
   }
 
   /**
@@ -467,7 +408,6 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
           'div',
           { class: 'empty-state small' },
           el('p', { text: 'The assembly is empty.' }),
-          button('Add parts from the library', () => app.navigate('#/assets'), 'primary'),
         ),
       );
       return;
@@ -586,12 +526,15 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       position[index] = next;
       store.setPosition(node.id, position);
     };
+    const axisInput = (axis: string, input: HTMLInputElement): HTMLElement =>
+      el('label', { class: 'axis-input' }, el('span', { text: axis }), input);
+
     return el(
       'div',
       { class: 'triplet' },
-      numberInput(x, (next) => write(0, next)),
-      numberInput(y, (next) => write(1, next)),
-      numberInput(z, (next) => write(2, next)),
+      axisInput('X', numberInput(x, (next) => write(0, next))),
+      axisInput('Y', numberInput(y, (next) => write(1, next))),
+      axisInput('Z', numberInput(z, (next) => write(2, next))),
     );
   }
 
@@ -744,9 +687,12 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         el('p', { class: 'muted note', text: `${node.assetId}${node.assetNodeId ? ` / ${node.assetNodeId}` : ''}` }),
         field('Parent', parentSelect),
         field('Position (m)', positionRow(node)),
-        field('Authored rotation', rotationEditor(node)),
-        el('p', { class: 'muted note', text: `World: ${world.position.map((value) => value.toFixed(3)).join(', ')}` }),
-        el('div', { class: 'button-row' }, button('Focus', () => viewport?.focus(world.position), 'ghost'), button('Remove node', () => store.remove(node.id), 'danger')),
+        field('Authored rotation (°)', rotationEditor(node)),
+        el('p', {
+          class: 'muted note',
+          text: `World: X ${world.position[0].toFixed(3)} · Y ${world.position[1].toFixed(3)} · Z ${world.position[2].toFixed(3)} m`,
+        }),
+        el('div', { class: 'button-row' }, button('Focus', () => viewport?.focusPoint(world.position), 'ghost'), button('Remove node', () => store.remove(node.id), 'danger')),
       ),
       constraintEditor(node),
     ];
@@ -758,13 +704,17 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
   function publishSection(): HTMLElement {
     const result = store.preflight();
+    const empty = result.stats.nodes === 0;
+    const ready = result.ok && !empty;
     const items: HTMLElement[] = [
       el(
         'div',
-        { class: 'publish-verdict', 'data-tone': result.ok ? 'ok' : 'error' },
-        el('strong', { text: result.ok ? 'Ready to publish' : 'Blocked' }),
+        { class: 'publish-verdict', 'data-tone': ready ? 'ok' : 'error' },
+        el('strong', { text: empty ? 'Empty assembly' : ready ? 'Ready to publish' : 'Blocked' }),
         el('span', {
-          text: `${result.stats.nodes} nodes · ${result.stats.joints} joints · ${result.stats.bindings} bindings · ${result.stats.triangles} triangles`,
+          text: empty
+            ? 'Add at least one part before exporting or publishing.'
+            : `${result.stats.nodes} nodes · ${result.stats.joints} joints · ${result.stats.bindings} bindings · ${result.stats.triangles} triangles`,
         }),
       ),
       el(
@@ -775,6 +725,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         kv('Bindings', String(result.stats.bindings)),
         kv('Assets', String(result.stats.assets)),
         kv('Triangles', String(result.stats.triangles)),
+        kv('Units', 'm'),
       ),
     ];
 
@@ -804,9 +755,12 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       );
     }
 
-    if (result.warnings.length > 0) {
+    // The verdict already says the assembly is empty; repeating it as a warning
+    // makes one condition look like two.
+    const warnings = result.warnings.filter((warning) => !(empty && warning.code === 'empty-assembly'));
+    if (warnings.length > 0) {
       items.push(el('h4', { class: 'subhead', text: 'Warnings' }));
-      items.push(el('ul', { class: 'issue-list warn' }, ...result.warnings.map((warning) => el('li', { text: warning.message }))));
+      items.push(el('ul', { class: 'issue-list warn' }, ...warnings.map((warning) => el('li', { text: warning.message }))));
     }
 
     const filePicker = el('input', { class: 'file-picker', type: 'file', accept: 'application/json,.json' });
@@ -816,19 +770,26 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       filePicker.value = '';
     });
 
+    const exportButton = button('Export JSON', () => exportDocument(), 'primary');
+    exportButton.disabled = empty;
+    if (empty) exportButton.title = 'Add a part before exporting';
+    const copyButton = button('Copy', () => {
+      const text = serializeDefinition(store.preflight().definition);
+      void navigator.clipboard.writeText(text).then(
+        () => app.toast('Definition copied'),
+        () => app.toast('Clipboard unavailable', 'warn'),
+      );
+    }, 'ghost');
+    copyButton.disabled = empty;
+    if (empty) copyButton.title = 'Add a part before copying';
+
     items.push(
       el(
         'div',
         { class: 'button-row' },
-        button('Export JSON', () => exportDocument(), 'primary'),
+        exportButton,
         button('Import JSON', () => filePicker.click(), 'ghost'),
-        button('Copy', () => {
-          const text = serializeDefinition(store.preflight().definition);
-          void navigator.clipboard.writeText(text).then(
-            () => app.toast('Definition copied'),
-            () => app.toast('Clipboard unavailable', 'warn'),
-          );
-        }, 'ghost'),
+        copyButton,
         app.exampleUrl
           ? button('Load example', () => {
               void loadExample();
@@ -863,7 +824,18 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
     const response = await fetch(`${base}${path}`, { ...init, headers });
     const text = await response.text();
-    const body = (text ? JSON.parse(text) : undefined) as Record<string, unknown> | undefined;
+    let body: Record<string, unknown> | undefined;
+    try {
+      body = (text ? JSON.parse(text) : undefined) as Record<string, unknown> | undefined;
+    } catch {
+      // A dev server or a wrong URL answers with its HTML shell. Reporting
+      // "Unexpected token '<'" tells the operator nothing.
+      throw new Error(
+        response.ok
+          ? 'That URL returned HTML, not the registry API. Check the registry URL.'
+          : `Registry returned ${response.status} and no JSON. Check the registry URL.`,
+      );
+    }
     if (!response.ok) {
       const detail = (body?.error as { message?: string } | undefined)?.message;
       throw new Error(detail ?? `${response.status} ${response.statusText}`);
@@ -871,7 +843,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     return body ?? {};
   }
 
-  async function refreshRegistry(): Promise<void> {
+  async function refreshRegistry(quiet = false): Promise<void> {
     if (!registryBase()) {
       registryView = { versions: [] };
       renderInspector();
@@ -885,8 +857,13 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     } catch (error) {
       // "Not found" is the normal state for a document that was never
       // published; showing it as an error would be noise on first open.
+      // The first probe is quiet for the same reason: a dev server that
+      // answers HTML should not greet an empty document with a red parser error.
       const message = (error as Error).message;
-      registryView = { versions: [], ...(/(404|Unknown assembly)/.test(message) ? {} : { error: message }) };
+      registryView = {
+        versions: [],
+        ...(quiet || /(404|Unknown assembly)/.test(message) ? {} : { error: message }),
+      };
     }
     renderInspector();
   }
@@ -959,6 +936,12 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       ),
     );
 
+    const empty = store.state.draft.nodes.length === 0;
+    const publishButton = button('Publish', () => void publishToRegistry(), registryBase() ? 'primary' : 'ghost');
+    publishButton.disabled = empty || !registryBase();
+    if (empty) publishButton.title = 'Add a part before publishing';
+    else if (!registryBase()) publishButton.title = 'Set a registry URL first';
+
     return section(
       'Registry',
       field('URL', urlInput),
@@ -966,12 +949,16 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       el(
         'div',
         { class: 'button-row' },
-        button('Publish', () => void publishToRegistry(), registryBase() ? 'primary' : 'ghost'),
+        publishButton,
         el('span', {
           class: 'muted note',
-          text: registryBase()
-            ? `${registryView.versions.length} version(s)`
-            : 'Optional. Publishing makes this version loadable by a twin.',
+          text: empty
+            ? 'Add a part before publishing.'
+            : registryBase()
+              ? registryView.versions.length === 0
+                ? 'No published versions yet.'
+                : `${registryView.versions.length} published version(s)`
+              : 'Optional. Publishing makes this version loadable by a twin.',
         }),
       ),
       ...(rows.length > 0 ? [el('div', { class: 'version-list' }, ...rows)] : []),
@@ -1054,69 +1041,6 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
   // ---------------------------------------------------------------- overlay
 
-  function toggleSection(): void {
-    if (!viewport) return;
-    viewport.setSection({ enabled: !viewport.sectionState.enabled });
-  }
-
-  function toggleExplode(): void {
-    if (!viewport) return;
-    explodeOpen = !explodeOpen;
-    if (explodeOpen) {
-      if (viewport.explode === 0) viewport.setExplode(1);
-      // Parts move outward; frame them again so none leaves the viewport.
-      viewport.frameAll(true);
-    } else {
-      viewport.setExplode(0);
-    }
-    renderExplode(viewport.explode);
-  }
-
-  function renderSection(state: SectionState): void {
-    sectionBar.hidden = !state.enabled;
-    sectionButton.classList.toggle('is-active', state.enabled);
-    for (const element of sectionAxes) {
-      element.classList.toggle('is-active', element.dataset.axis === state.axis);
-    }
-    if (Number(sectionOffset.value) !== state.offset) sectionOffset.value = String(state.offset);
-  }
-
-  function renderExplode(amount: number): void {
-    explodeBar.hidden = !explodeOpen;
-    explodeButton.classList.toggle('is-active', explodeOpen);
-    if (Number(explodeRange.value) !== amount) explodeRange.value = String(amount);
-  }
-
-  function renderExplodeMode(mode: ExplodeMode): void {
-    for (const element of explodeModes) {
-      element.classList.toggle('is-active', element.dataset.mode === mode);
-    }
-    // Without a parent there is no boundary to separate at; say why instead of
-    // letting Modules look identical to Parts.
-    const hasModule = store.state.draft.nodes.some((node) => node.parentId);
-    moduleHint.hidden = !(mode === 'modules' && !hasModule);
-  }
-
-  sectionButton.addEventListener('click', toggleSection);
-  explodeButton.addEventListener('click', toggleExplode);
-
-  for (const element of explodeModes) {
-    element.addEventListener('click', () => {
-      viewport?.setExplodeMode(element.dataset.mode as ExplodeMode);
-    });
-  }
-  for (const element of sectionAxes) {
-    element.addEventListener('click', () => {
-      viewport?.setSection({ axis: element.dataset.axis as SectionState['axis'], enabled: true });
-    });
-  }
-  sectionOffset.addEventListener('input', () => {
-    viewport?.setSection({ offset: Number(sectionOffset.value) });
-  });
-  explodeRange.addEventListener('input', () => {
-    viewport?.setExplode(Number(explodeRange.value));
-  });
-
   function renderOverlay(): void {
     clear(overlay);
     if (!viewportError) return;
@@ -1135,6 +1059,22 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   // ------------------------------------------------------------------ wiring
 
   function renderAll(): void {
+    const empty = store.state.draft.nodes.length === 0;
+    stageEmpty.hidden = !empty;
+    browseButton.hidden = empty;
+    // No parts, no tools: section and explode on an empty document are dead
+    // controls, and a fly-out left open from the previous document is worse.
+    rail.element.hidden = empty;
+    cube.element.hidden = empty;
+
+    if (viewport && (empty || lastActiveId !== store.state.activeId)) {
+      viewport.setSection({ enabled: false, offset: 0 });
+      viewport.setExplode(0);
+      viewport.setExplodeMode('parts');
+    }
+    if (lastActiveId !== store.state.activeId) inspector.scrollTop = 0;
+    lastActiveId = store.state.activeId;
+
     previews.forEach((_, nodeId) => {
       if (!store.state.draft.nodes.some((node) => node.id === nodeId)) previews.delete(nodeId);
     });
@@ -1145,7 +1085,8 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     renderInspector();
     renderOverlay();
     applyScene();
-    if (viewport) renderExplodeMode(viewport.explodeMode);
+    // A reparenting can make Modules mean something it did not a moment ago.
+    rail.render();
   }
 
   renderAll();
@@ -1166,10 +1107,10 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       viewport?.frameAll(true);
     } else if (event.key === 's' || event.key === 'S') {
       event.preventDefault();
-      toggleSection();
+      rail.toggleSection();
     } else if (event.key === 'e' || event.key === 'E') {
       event.preventDefault();
-      toggleExplode();
+      rail.toggleExplode();
     }
   };
   document.addEventListener('keydown', onKey);
@@ -1178,7 +1119,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
   // Fetch the version list once per visit when a registry is configured; the
   // inspector renders immediately with what it has.
-  if (registryBase()) void refreshRegistry();
+  if (registryBase()) void refreshRegistry(true);
 
   return () => {
     document.removeEventListener('keydown', onKey);

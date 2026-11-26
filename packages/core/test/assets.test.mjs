@@ -44,6 +44,17 @@ test('resolveAssets binds definition nodes by asset name or occurrence id', () =
   assert.deepEqual(resolution.bounds?.max, [0.5, 1.5, 0.5]);
 });
 
+test('an empty definition counts none of the catalogue', () => {
+  const resolution = resolveAssets(
+    { assemblyId: 'empty', version: '1.0.0', units: 'm', nodes: [] },
+    [manifest()],
+  );
+
+  assert.equal(resolution.triangleCount, 0);
+  assert.equal(resolution.bounds, undefined);
+  assert.equal(resolution.bindings.length, 0);
+});
+
 test('resolveAssets reports missing assets and missing asset nodes instead of throwing', () => {
   const broken = {
     assemblyId: 'demo',

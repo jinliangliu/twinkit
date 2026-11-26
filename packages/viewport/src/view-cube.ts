@@ -11,7 +11,7 @@
  */
 import { Matrix4 } from '@math.gl/core';
 
-import type { StandardView } from './viewport';
+import type { StandardView } from './camera.js';
 
 interface Face {
   view: StandardView;

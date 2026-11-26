@@ -1,0 +1,396 @@
+/* @twinkit/viewport — the stage and the chrome laid over it.
+ *
+ * The chrome (tool rail, fly-out panels, orientation cube) reads the host
+ * application's theme through its own tokens, each with a fallback: an app
+ * that defines no variables at all still gets the dark stage these controls
+ * were drawn for. */
+
+/* Both roots of a chrome subtree: the rail (and the fly-outs inside it) and
+   the cube sit beside the canvas, not inside its host, so they carry the
+   tokens themselves. */
+.stage-rail,
+.view-cube {
+  --vp-line: var(--line, #1f2833);
+  --vp-text: var(--text, #dce5ef);
+  --vp-text-dim: var(--text-dim, var(--dim, #93a3b6));
+  --vp-muted: var(--muted, var(--dim, #8496a8));
+  --vp-warn: var(--warn, #f3b95f);
+  --vp-accent: #5eead4;
+  --vp-accent-bg: #17303a;
+  --vp-accent-line: #25424d;
+  --vp-panel: rgba(12, 17, 22, 0.94);
+  --vp-mono: var(--mono, ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace);
+  --vp-sans: var(--sans, system-ui, -apple-system, 'Segoe UI', sans-serif);
+}
+
+/* ------------------------------------------------------------------ canvas */
+
+/* Overlays that must line up with the canvas (selection brackets, measurement
+   lines) are positioned against the host. */
+.viewport-host {
+  position: relative;
+}
+
+.viewport-host,
+.viewport-host canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.viewport-host canvas {
+  cursor: grab;
+  touch-action: none;
+}
+
+/* A part is under the pointer: clicking selects it. */
+.viewport-host.is-over-part canvas:not(.is-dragging) {
+  cursor: pointer;
+}
+
+.viewport-host canvas.is-dragging {
+  cursor: grabbing;
+}
+
+/* --------------------------------------------------------------- tool rail */
+
+/* Section / explode controls: an icon rail with fly-outs, not a button bar. */
+.stage-rail {
+  position: absolute;
+  left: 12px;
+  top: 14px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px;
+  border-radius: 8px;
+  background: rgba(12, 17, 22, 0.9);
+  border: 1px solid var(--vp-line);
+  /* No backdrop blur here: Chrome clips absolutely positioned descendants to a
+     backdrop-filtered box, and the fly-outs hang outside the rail. The fill is
+     near-opaque, so the blur was barely visible anyway. */
+}
+
+.stage-tool {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  min-width: 40px;
+  padding: 5px 4px 4px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: none;
+  color: var(--vp-text-dim);
+  cursor: pointer;
+}
+
+.stage-tool svg {
+  width: 18px;
+  height: 18px;
+}
+
+.stage-tool-label {
+  color: var(--vp-muted);
+  font: 8.5px/1.1 var(--vp-mono);
+  letter-spacing: 0.02em;
+}
+
+.stage-tool.is-active .stage-tool-label {
+  color: var(--vp-accent);
+}
+
+.stage-tool:hover {
+  background: #1c2833;
+  color: var(--vp-text);
+}
+
+/* Focus opens the same fly-out as hover, so the ring has to be visible. */
+.stage-tool:focus-visible {
+  outline: 1px solid var(--vp-accent);
+  outline-offset: 1px;
+}
+
+.stage-tool.is-active {
+  background: var(--vp-accent-bg);
+  color: var(--vp-accent);
+  border-color: var(--vp-accent-line);
+}
+
+/* Each tool is an icon with its controls beside it. The fly-out is the hover
+   target: its left padding bridges the gap so crossing from the icon onto a
+   slider never leaves the element. */
+.stage-rail-item {
+  position: relative;
+}
+
+.stage-flyout {
+  position: absolute;
+  left: 100%;
+  top: 50%;
+  z-index: 2;
+  padding-left: 6px;
+  transform: translateY(-50%);
+}
+
+.stage-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: var(--vp-panel);
+  border: 1px solid var(--vp-line);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(6px);
+  pointer-events: auto;
+  animation: stage-flyout-in 140ms ease-out;
+}
+
+/* The panel comes out of the icon rather than popping into place. The
+   animation restarts each time the fly-out is unhidden, which is why the
+   wrapper carries `hidden` and not the panel. */
+@keyframes stage-flyout-in {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.stage-bar-label {
+  padding-right: 2px;
+  color: var(--vp-muted);
+  font: 9.5px/1 var(--vp-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.stage-bar-value {
+  min-width: 58px;
+  color: var(--vp-text-dim);
+  font: 10px/1 var(--vp-mono);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.stage-bar-state {
+  padding: 2px 4px;
+  border: 1px solid var(--vp-line);
+  border-radius: 3px;
+  color: var(--vp-muted);
+  font: 8.5px/1 var(--vp-mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.stage-bar-state[data-on='true'] {
+  background: var(--vp-accent-bg);
+  border-color: var(--vp-accent-line);
+  color: var(--vp-accent);
+}
+
+.stage-bar-note {
+  /* One line: the bars are anchored to their icons, so a wrapped note would
+     make the panel grow up into the other tool's row. */
+  color: var(--vp-warn);
+  font-size: 10px;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+/* `hidden` loses to an author `display` rule; say it explicitly. */
+.stage-flyout[hidden],
+.stage-bar[hidden],
+.stage-bar-note[hidden] {
+  display: none;
+}
+
+/* `display: flex` on these would otherwise defeat the hidden attribute. */
+.stage-rail[hidden],
+.view-cube[hidden] {
+  display: none;
+}
+
+.stage-axis {
+  width: 24px;
+  padding: 3px 0;
+  border: 1px solid var(--vp-line);
+  border-radius: 4px;
+  background: #151d26;
+  color: var(--vp-text-dim);
+  font: 11px/1 var(--vp-mono);
+  cursor: pointer;
+}
+
+.stage-axis:hover {
+  color: var(--vp-text);
+  border-color: #2b3746;
+}
+
+.stage-axis.is-active {
+  background: var(--vp-accent);
+  color: #06221f;
+  border-color: var(--vp-accent);
+  font-weight: 600;
+}
+
+.stage-range {
+  width: 150px;
+  accent-color: var(--vp-accent);
+}
+
+.stage-range.is-off {
+  opacity: 0.42;
+}
+
+.stage-reset {
+  padding: 2px 5px;
+  border: 1px solid var(--vp-line);
+  border-radius: 3px;
+  background: none;
+  color: var(--vp-muted);
+  font: 9px/1.2 var(--vp-mono);
+  cursor: pointer;
+}
+
+.stage-reset:hover {
+  color: var(--vp-text);
+  border-color: #2b3746;
+}
+
+.stage-reset:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.stage-modes {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 5px;
+  background: #0d141b;
+}
+
+.stage-mode {
+  padding: 3px 7px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: none;
+  color: var(--vp-muted);
+  font: 10.5px/1.2 var(--vp-sans);
+  cursor: pointer;
+}
+
+.stage-mode:hover {
+  color: var(--vp-text);
+}
+
+.stage-mode.is-active {
+  background: var(--vp-accent);
+  border-color: var(--vp-accent);
+  color: #06221f;
+  font-weight: 600;
+}
+
+/* ---------------------------------------------------------- orientation cube */
+
+/* The only view switcher: a diagram of the model's own frame. */
+.view-cube {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 5px;
+  border-radius: 8px;
+  background: rgba(12, 17, 22, 0.72);
+  border: 1px solid var(--vp-line);
+  backdrop-filter: blur(6px);
+}
+
+.view-cube-svg {
+  width: 96px;
+  height: 96px;
+  overflow: visible;
+  touch-action: none;
+}
+
+.view-cube-face polygon {
+  fill: #1a242e;
+  stroke: #3a4c5e;
+  stroke-width: 1;
+  stroke-linejoin: round;
+  transition: fill 120ms ease;
+}
+
+.view-cube-face.is-left polygon,
+.view-cube-face.is-right polygon {
+  fill: #20343e;
+}
+
+.view-cube-face.is-top polygon,
+.view-cube-face.is-bottom polygon {
+  fill: #26313d;
+}
+
+.view-cube-face {
+  cursor: pointer;
+  outline: none;
+}
+
+.view-cube-face:hover polygon,
+.view-cube-face:focus-visible polygon {
+  fill: #214a4c;
+}
+
+/* Keyboard focus on a face is a drawn edge, not only a darker fill. */
+.view-cube-face:focus-visible polygon {
+  stroke: var(--vp-accent);
+  stroke-width: 1.5;
+}
+
+.view-cube-label {
+  fill: #a9bccd;
+  font: 8.5px var(--vp-mono);
+  letter-spacing: 0.06em;
+  text-anchor: middle;
+  dominant-baseline: middle;
+  pointer-events: none;
+}
+
+.view-cube-actions {
+  display: flex;
+  gap: 2px;
+}
+
+.view-cube-action {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: none;
+  color: var(--vp-muted);
+  cursor: pointer;
+}
+
+.view-cube-action:hover {
+  background: #1c2833;
+  color: var(--vp-text);
+}
+
+.view-cube-action svg {
+  width: 15px;
+  height: 15px;
+}

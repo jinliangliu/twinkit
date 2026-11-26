@@ -21,11 +21,15 @@ export interface RenderDevice {
   backend: Backend;
 }
 
-export async function createRenderDevice(
-  container: HTMLElement,
-  width: number,
-  height: number,
-): Promise<RenderDevice> {
+/**
+ * Create the device and its canvas inside `container`.
+ *
+ * No size is given on purpose. A canvas luma.gl sizes itself gets that size as
+ * an inline style and then ignores its container; left unsized it fills the
+ * container, and luma.gl's own observer keeps the drawing buffer in step with
+ * the container's device-pixel size.
+ */
+export async function createRenderDevice(container: HTMLElement): Promise<RenderDevice> {
   const forced = new URLSearchParams(window.location.search).get('backend');
   const preferWebGPU = forced !== 'webgl';
   const adapters = preferWebGPU ? [webgpuAdapter, webgl2Adapter] : [webgl2Adapter];
@@ -33,7 +37,7 @@ export async function createRenderDevice(
   try {
     const device = await luma.createDevice({
       adapters,
-      createCanvasContext: { container, width, height },
+      createCanvasContext: { container, width: undefined, height: undefined },
     });
     return { device, backend: device.info.type === 'webgpu' ? 'webgpu' : 'webgl2' };
   } catch (error) {
@@ -45,7 +49,7 @@ export async function createRenderDevice(
     container.replaceChildren();
     const device = await luma.createDevice({
       adapters: [webgl2Adapter],
-      createCanvasContext: { container, width, height },
+      createCanvasContext: { container, width: undefined, height: undefined },
     });
     return { device, backend: 'webgl2' };
   }

@@ -1,0 +1,59 @@
+/**
+ * `@twinkit/viewport` — what both front-ends render into.
+ *
+ * Everything here is presentation. Nothing in this package reads or writes an
+ * assembly definition; it takes nodes with matrices and draws them.
+ */
+export type { Backend, RenderDevice } from './device.js';
+export { createRenderDevice } from './device.js';
+export { configureDraco } from './draco.js';
+
+export type { LoadedAsset, ViewportAsset } from './assets.js';
+export { loadViewportAsset } from './assets.js';
+
+export {
+  clampDistance,
+  clampPitch,
+  DISTANCE_RANGE,
+  easeInOutCubic,
+  FOV,
+  HOME_ORBIT,
+  OrbitCamera,
+  ORBIT_SENSITIVITY,
+  PITCH_RANGE,
+  shortestAngleDelta,
+  VIEW_ANGLES,
+  ZOOM_SENSITIVITY,
+} from './camera.js';
+export type { OrbitGoal, OrbitState, StandardView } from './camera.js';
+
+export {
+  niceNumber,
+  PART_PALETTE,
+  partColor,
+  partIndex,
+  pixelScale,
+  srgbToLinear,
+  stageLayout,
+  STAGE_AXIS_X_COLOR,
+  STAGE_AXIS_Z_COLOR,
+  STAGE_CLEAR_COLOR,
+  STAGE_GROUND_COLOR,
+  STAGE_LIGHTING,
+  STAGE_LINE_COLOR,
+} from './look.js';
+export type { StageLayout, StageLight } from './look.js';
+
+export { projectOnScreen, rayBox, subtreeBounds, transformBox, unproject, viewRay } from './picking.js';
+export type { ViewRay, WorldBox } from './picking.js';
+
+export { SelectionOutline } from './outline.js';
+export { StageGround } from './stage-ground.js';
+export { Stage } from './stage.js';
+export type { OverlayView, SectionState, StageNode, StageOptions } from './stage.js';
+
+export { ToolRail } from './rail.js';
+export type { RailTarget } from './rail.js';
+
+export { ViewCube } from './view-cube.js';
+export type { ViewCubeOptions } from './view-cube.js';

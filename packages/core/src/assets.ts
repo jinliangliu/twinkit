@@ -34,7 +34,7 @@ export interface AssetResolution {
   unresolved: UnresolvedBinding[];
   missingAssetIds: string[];
   duplicateAssetIds: string[];
-  /** Triangles across unique assets, not per reference. */
+  /** Triangles across the assets the definition actually references. */
   triangleCount: number;
   bounds?: AssetBounds;
 }
@@ -160,14 +160,18 @@ export function resolveAssets(
   }
 
   const uniqueAssets = [...assets.values()];
-  const bounds = assetsBounds(uniqueAssets);
+  // The library can hold parts this definition never places. Counting them
+  // would make an empty assembly report the whole catalogue's triangles.
+  const usedAssetIds = new Set(definition.nodes.map((node) => node.assetId));
+  const usedAssets = uniqueAssets.filter((asset) => usedAssetIds.has(asset.assetId));
+  const bounds = assetsBounds(usedAssets);
   return {
     assets,
     bindings,
     unresolved,
     missingAssetIds,
     duplicateAssetIds,
-    triangleCount: uniqueAssets.reduce((total, asset) => total + asset.triangleCount, 0),
+    triangleCount: usedAssets.reduce((total, asset) => total + asset.triangleCount, 0),
     ...(bounds ? { bounds } : {}),
   };
 }

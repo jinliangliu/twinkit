@@ -1,0 +1,39 @@
+{
+  "name": "@twinkit/viewport",
+  "version": "0.1.0",
+  "description": "Shared viewport for TwinKit front-ends: device, glTF loading, orbit camera, stage look and chrome",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./styles.css": "./styles.css"
+  },
+  "files": ["dist", "styles.css"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@twinkit/core": "workspace:*",
+    "@twinkit/protocol": "workspace:*"
+  },
+  "peerDependencies": {
+    "@loaders.gl/core": "^4.5.5",
+    "@loaders.gl/gltf": "^4.5.5",
+    "@luma.gl/core": "^9.4.2",
+    "@luma.gl/engine": "^9.4.2",
+    "@luma.gl/gltf": "^9.4.2",
+    "@luma.gl/shadertools": "9.4.2",
+    "@luma.gl/webgl": "^9.4.2",
+    "@luma.gl/webgpu": "^9.4.2",
+    "@math.gl/core": "^4.1.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}

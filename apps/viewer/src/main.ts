@@ -9,11 +9,16 @@
  * isolate / focus. All of that is presentation state; nothing here edits the
  * document or travels back to the twin.
  *
+ * The stage chrome — the tool rail with its hover panels, the orientation cube —
+ * is the same one Studio wears, from `@twinkit/viewport`: an operator moving
+ * between the two should not have to learn the section tool twice.
+ *
  *   http://127.0.0.1:5182/?twin=http://127.0.0.1:8791
  */
-import { parseAssemblyDefinition, type AssemblyDefinition, type AssetManifest } from '@twinkit/protocol';
+import { parseAssemblyDefinition, type AssetManifest } from '@twinkit/protocol';
+import { ToolRail, ViewCube, type StandardView } from '@twinkit/viewport';
 
-import { ViewerScene, type SectionState, type StandardView } from './scene';
+import { ViewerScene } from './scene';
 import { ViewerTree } from './tree';
 
 import './styles.css';
@@ -81,7 +86,12 @@ async function main(): Promise<void> {
 
   const header = el('header', 'hud');
   const title = el('div', 'hud-title');
-  title.append(el('span', 'hud-mark', 'TK'), el('span', 'hud-name', 'TwinKit viewer'), label);
+  title.append(
+    el('span', 'hud-mark', 'TK'),
+    el('span', 'hud-name', 'TwinKit viewer'),
+    el('span', 'hud-readonly', 'Read only'),
+    label,
+  );
 
   const meta = el('div', 'hud-meta');
   meta.append(counter, backendLabel, status);
@@ -89,80 +99,35 @@ async function main(): Promise<void> {
 
   const workspace = el('div', 'workspace');
   const stage = el('div', 'stage');
-  const hint = el('div', 'hint', 'Click a part · drag to orbit · 1–7 views · Home fits · S section · E explode');
+  const hint = el('div', 'hint', 'Click a part · drag to orbit · S section · E explode · 1–7 views · Home fits');
 
   const selectionLine = el('div', 'stage-hud');
   selectionLine.hidden = true;
 
-  const viewBar = el('div', 'view-bar');
-  const VIEW_BUTTONS: { view: StandardView; label: string; key: string }[] = [
-    { view: 'iso', label: 'Iso', key: '1' },
-    { view: 'front', label: 'Front', key: '2' },
-    { view: 'back', label: 'Back', key: '3' },
-    { view: 'left', label: 'Left', key: '4' },
-    { view: 'right', label: 'Right', key: '5' },
-    { view: 'top', label: 'Top', key: '6' },
-    { view: 'bottom', label: 'Bottom', key: '7' },
-  ];
-  for (const item of VIEW_BUTTONS) {
-    const element = el('button', 'view-button', item.label);
-    element.type = 'button';
-    element.dataset.view = item.view;
-    element.title = `${item.label} view (${item.key})`;
-    viewBar.append(element);
-  }
-  const fitButton = el('button', 'view-button is-fit', 'Fit');
-  fitButton.type = 'button';
-  fitButton.title = 'Frame every visible part (Home)';
-  viewBar.append(fitButton);
-
-  const sectionButton = el('button', 'view-button is-section', 'Section');
-  sectionButton.type = 'button';
-  sectionButton.title = 'Cut the assembly with a plane (S)';
-  viewBar.append(sectionButton);
-
-  const sectionBar = el('div', 'section-bar');
-  const axisButtons = (['x', 'y', 'z'] as const).map((axis) => {
-    const element = el('button', 'section-axis', axis.toUpperCase());
-    element.type = 'button';
-    element.dataset.axis = axis;
-    element.title = `Cut along ${axis.toUpperCase()}`;
-    return element;
-  });
-
-  const offsetInput = el('input', 'section-offset');
-  offsetInput.type = 'range';
-  offsetInput.min = '-1';
-  offsetInput.max = '1';
-  offsetInput.step = '0.01';
-  offsetInput.value = '0';
-  offsetInput.title = 'Move the plane through the model';
-
-  sectionBar.append(...axisButtons, offsetInput);
-  sectionBar.hidden = true;
-
-  const explodeButton = el('button', 'view-button is-section', 'Explode');
-  explodeButton.type = 'button';
-  explodeButton.title = 'Separate the parts along their assembly axis (E)';
-  viewBar.append(explodeButton);
-
-  const explodeBar = el('div', 'section-bar explode-bar');
-  const explodeInput = el('input', 'explode-offset');
-  explodeInput.type = 'range';
-  explodeInput.min = '0';
-  explodeInput.max = '1';
-  explodeInput.step = '0.01';
-  explodeInput.value = '0';
-  explodeInput.title = 'How far the parts separate';
-  explodeBar.append(explodeInput);
-  explodeBar.hidden = true;
+  const stageError = el('div', 'stage-error-panel');
+  stageError.hidden = true;
 
   mount.append(header, workspace);
   workspace.append(stage);
-  stage.append(hint, selectionLine, viewBar, sectionBar, explodeBar);
+  stage.append(hint, selectionLine, stageError);
 
-  let definition: AssemblyDefinition | undefined;
   let selectedId: string | undefined;
+
+  // The stage has to be laid out before the device is sized to it.
+  const scene = await ViewerScene.create(stage);
+  backendLabel.textContent = scene.backend === 'webgpu' ? 'WebGPU' : 'WebGL2';
+  backendLabel.dataset.backend = scene.backend;
+  backendLabel.title = 'Rendering backend';
+
+  // Section and explode on a left rail, views on the cube: the same two tools
+  // and one diagram Studio has, instead of a row of nine text buttons.
+  const rail = new ToolRail();
+  const cube = new ViewCube({
+    onView: (view) => scene.setView(view),
+    onIso: () => scene.setView('iso'),
+    onFit: () => scene.fit(),
+  });
+  stage.append(rail.element, cube.element);
 
   const tree = new ViewerTree({
     onSelect: (nodeId) => select(nodeId),
@@ -181,10 +146,9 @@ async function main(): Promise<void> {
   actions.append(hideButton, isolateButton, showButton, focusButton);
   tree.element.append(actions);
 
-  const scene = await ViewerScene.create(stage);
-  backendLabel.textContent = scene.backend === 'webgpu' ? 'WebGPU' : 'WebGL2';
-  backendLabel.dataset.backend = scene.backend;
-  backendLabel.title = 'Rendering backend';
+  // The rail owns the section / explode reporting; the cube follows the camera.
+  rail.follow(scene);
+  scene.onCameraChange = (camera) => cube.update(camera.yaw, camera.pitch);
 
   function refresh(): void {
     const skipped = new Set(scene.skippedNodes);
@@ -228,64 +192,6 @@ async function main(): Promise<void> {
     refresh();
   }
 
-  function renderSection(state: SectionState): void {
-    sectionBar.hidden = !state.enabled;
-    sectionButton.classList.toggle('is-active', state.enabled);
-    for (const element of axisButtons) {
-      element.classList.toggle('is-active', element.dataset.axis === state.axis);
-    }
-    offsetInput.value = String(state.offset);
-  }
-
-  scene.onSectionChange = renderSection;
-  renderSection(scene.sectionState);
-
-  function renderExplode(amount: number): void {
-    explodeBar.hidden = amount === 0 && !explodeButton.classList.contains('is-on');
-    explodeButton.classList.toggle('is-active', amount > 0);
-    if (Number(explodeInput.value) !== amount) explodeInput.value = String(amount);
-  }
-
-  scene.onExplodeChange = (amount) => renderExplode(amount);
-
-  explodeButton.addEventListener('click', () => {
-    const next = scene.explode > 0 ? 0 : 1;
-    scene.setExplode(next);
-    // Exploding moves parts outward; reframe so nothing leaves the viewport.
-    if (next > 0) scene.fit();
-  });
-
-  explodeInput.addEventListener('input', () => {
-    scene.setExplode(Number(explodeInput.value));
-  });
-
-  sectionButton.addEventListener('click', () => {
-    scene.setSection({ enabled: !scene.sectionState.enabled });
-  });
-
-  for (const element of axisButtons) {
-    element.addEventListener('click', () => {
-      scene.setSection({ axis: element.dataset.axis as SectionState['axis'], enabled: true });
-    });
-  }
-
-  offsetInput.addEventListener('input', () => {
-    scene.setSection({ offset: Number(offsetInput.value) });
-  });
-
-  scene.onViewChange = (view) => {
-    for (const element of viewBar.querySelectorAll<HTMLButtonElement>('button[data-view]')) {
-      element.classList.toggle('is-active', element.dataset.view === view);
-    }
-  };
-
-  viewBar.addEventListener('click', (event) => {
-    const target = (event.target as HTMLElement).closest<HTMLButtonElement>('button');
-    if (!target) return;
-    if (target === fitButton) scene.fit();
-    else if (target.dataset.view) scene.setView(target.dataset.view as StandardView);
-  });
-
   const VIEW_KEYS: Record<string, StandardView> = {
     '1': 'iso', '2': 'front', '3': 'back', '4': 'left', '5': 'right', '6': 'top', '7': 'bottom',
   };
@@ -310,10 +216,11 @@ async function main(): Promise<void> {
       act('focus');
       event.preventDefault();
     } else if (event.key === 'e' || event.key === 'E') {
-      scene.setExplode(scene.explode > 0 ? 0 : 1);
+      // The same as the rail's icon, reframing included.
+      rail.toggleExplode();
       event.preventDefault();
     } else if (event.key === 's' || event.key === 'S') {
-      scene.setSection({ enabled: !scene.sectionState.enabled });
+      rail.toggleSection();
       event.preventDefault();
     } else if (event.key === 'Home' || event.key === '0') {
       scene.fit();
@@ -334,7 +241,7 @@ async function main(): Promise<void> {
       fetchJson<AssetManifest[]>(`${twinUrl}/catalog.json`),
     ]);
 
-    definition = parseAssemblyDefinition(definitionPayload.definition);
+    const definition = parseAssemblyDefinition(definitionPayload.definition);
     const assets = catalog.map((manifest) => ({
       assetId: manifest.assetId,
       glbUrl: new URL(manifest.glb.uri, `${twinUrl}/`).href,
@@ -351,20 +258,22 @@ async function main(): Promise<void> {
     tree.render(definition);
     label.textContent = `${definition.assemblyId} v${definition.version}`;
     refresh();
+    // A new document can give Modules a meaning it did not have.
+    rail.render();
 
     const state = await fetchJson<TwinState>(`${twinUrl}/state`);
     scene.applyPose(state.joints);
-    counter.textContent = `${state.joints.length} nodes · ${state.frames} frames`;
-    status.textContent = 'live';
-    status.dataset.tone = 'ok';
+    counter.textContent = state.frames > 0 ? `${state.joints.length} nodes · ${state.frames} frames` : `${state.joints.length} nodes · no telemetry yet`;
+    status.textContent = state.frames > 0 ? 'live' : 'idle';
+    status.dataset.tone = state.frames > 0 ? 'ok' : 'warn';
 
     const source = new EventSource(`${twinUrl}/events`);
     source.addEventListener('state', (event) => {
       const payload = JSON.parse((event as MessageEvent).data) as TwinState;
       scene.applyPose(payload.joints);
-      counter.textContent = `${payload.joints.length} nodes · ${payload.frames} frames`;
-      status.textContent = 'live';
-      status.dataset.tone = 'ok';
+      counter.textContent = payload.frames > 0 ? `${payload.joints.length} nodes · ${payload.frames} frames` : `${payload.joints.length} nodes · no telemetry yet`;
+      status.textContent = payload.frames > 0 ? 'live' : 'idle';
+      status.dataset.tone = payload.frames > 0 ? 'ok' : 'warn';
     });
     source.addEventListener('error', () => {
       status.textContent = 'reconnecting';
@@ -384,9 +293,35 @@ async function main(): Promise<void> {
       explode: () => scene.explode,
     };
   } catch (error) {
-    label.textContent = `twin ${twinUrl}`;
-    status.textContent = (error as Error).message;
+    label.textContent = 'twin unavailable';
+    status.textContent = 'offline';
     status.dataset.tone = 'error';
+
+    // A bare "Failed to fetch" in a 12px HUD leaves the operator with an empty
+    // screen and no way out. Say what failed, and offer both retry and editor.
+    const retry = el('button', 'stage-error-action', 'Retry');
+    retry.type = 'button';
+    retry.addEventListener('click', () => window.location.reload());
+    const editor = el('a', 'stage-error-action', 'Open editor');
+    editor.href = new URL('../', window.location.href).href;
+    const actions = el('div', 'stage-error-actions');
+    actions.append(retry, editor);
+    stageError.append(
+      el('strong', undefined, 'Cannot reach the twin service'),
+      el('p', undefined, 'The viewer loaded, but the service did not answer. Check that it is running and reachable from this page.'),
+      el('code', undefined, twinUrl),
+      el('p', 'stage-error-detail', (error as Error).message),
+      actions,
+    );
+    stageError.hidden = false;
+    hint.hidden = true;
+    tree.element.append(
+      el('p', 'tree-note', 'No parts loaded. The twin service did not answer.'),
+    );
+    // No document means no tools; a rail and cube over an empty stage imply
+    // there is something to cut or orbit.
+    rail.element.hidden = true;
+    cube.element.hidden = true;
   }
 }
 

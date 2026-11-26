@@ -32,8 +32,16 @@ test('the reference assembly passes preflight', () => {
   assert.equal(describePreflight(result), 'ready: 4 nodes, 2 joints, 2 bindings, 48 triangles');
 });
 
-test('a missing asset blocks publishing and names the node', () => {
-  const result = preflight(fromDefinition(valveDefinition), []);
+test('an empty draft reports zero geometry and no used assets', () => {
+  const result = preflight(createDraft({ assemblyId: 'empty', version: '1.0.0' }), [valveManifest]);
+
+  assert.equal(result.stats.nodes, 0);
+  assert.equal(result.stats.assets, 0);
+  assert.equal(result.stats.triangles, 0);
+  assert.ok(result.warnings.some((warning) => warning.code === 'empty-assembly'));
+});
+
+test('a missing asset blocks publishing and names the node', () => {  const result = preflight(fromDefinition(valveDefinition), []);
 
   assert.equal(result.ok, false);
   assert.equal(result.unresolved.length, 4);

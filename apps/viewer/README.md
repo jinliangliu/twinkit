@@ -19,6 +19,11 @@ the viewer applies verbatim: it computes no joints, so what you see is what the 
 
 ## Looking at it
 
+The header carries a `Read only` badge: a viewer that could change the assembly would be a second
+editor. If the twin service does not answer, the stage shows what failed, the URL and a **Retry** /
+**Open editor** pair instead of an empty viewport with a one-line status error. With no telemetry
+yet, the counter says so rather than `0 frames`.
+
 Rendering is the floor, not the ceiling. An operator needs to *find* a part in a valve body, so the
 viewer also owns presentation state:
 

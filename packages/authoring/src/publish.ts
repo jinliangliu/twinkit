@@ -111,7 +111,7 @@ export function preflight(draft: AssemblyDraft, manifests: readonly AssetManifes
       nodes: definition.nodes.length,
       joints: draft.nodes.filter((node) => node.constraint !== 'fixed').length,
       bindings: draft.nodes.filter((node) => Boolean(node.dataBinding)).length,
-      assets: resolution.assets.size,
+      assets: new Set(definition.nodes.map((node) => node.assetId)).size,
       triangles: resolution.triangleCount,
     },
     ok: validation.ok && resolution.unresolved.length === 0,

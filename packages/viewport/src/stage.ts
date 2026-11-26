@@ -1,0 +1,950 @@
+/**
+ * Stage: the viewport both front-ends render into.
+ *
+ * It owns everything that is the same in Studio and the viewer — the device,
+ * the render loop, the orbit camera, picking, the selection silhouette, the
+ * section plane, the explosion, the floor and the lights. An app hands it a
+ * flat list of nodes with a local matrix each, and gets back a stage it can
+ * orbit, cut and separate. Who computes those matrices is the app's business:
+ * Studio poses joints from the draft, the viewer applies what the twin sends.
+ *
+ * The scene graph is rebuilt from the node list on every structural edit
+ * rather than diffed. An assembly is tens to hundreds of parts, and a rebuild
+ * is a few hundred group allocations; the simplicity is worth more than the
+ * millisecond.
+ *
+ * Presentation state — section, explosion, hidden parts, part colours — lives
+ * here and never leaves: it changes what an operator sees, never what the
+ * document says.
+ */
+import type { Device, RenderPass } from '@luma.gl/core';
+import {
+  AnimationLoop,
+  GroupNode,
+  ModelNode,
+  type AnimationProps,
+  type ScenegraphNode,
+} from '@luma.gl/engine';
+import { Matrix4 } from '@math.gl/core';
+import {
+  assetsBounds,
+  boundsCenter,
+  boundsRadius,
+  explodeOffsets,
+  findAssetNode,
+  obliqueNearPlane,
+  sectionPlaneInView,
+  sectionPlanePosition,
+  toZeroToOneClip,
+  unionBoxes,
+  type ExplodeMode,
+  type SectionAxis,
+} from '@twinkit/core';
+import type { AssetManifestNode, Quat, Vec3 } from '@twinkit/protocol';
+
+import { loadViewportAsset, type LoadedAsset, type ViewportAsset } from './assets.js';
+import { FOV, OrbitCamera, type OrbitState, type StandardView } from './camera.js';
+import { createRenderDevice, type Backend } from './device.js';
+import { partColor, partIndex, pixelScale, STAGE_CLEAR_COLOR, STAGE_LIGHTING } from './look.js';
+import { SelectionOutline } from './outline.js';
+import { SectionPlane } from './section-plane.js';
+import { projectOnScreen, rayBox, subtreeBounds, transformBox, viewRay, type WorldBox } from './picking.js';
+import { StageGround } from './stage-ground.js';
+
+/**
+ * One thing to draw: a node of the document, with the local matrix the app
+ * computed for it.
+ *
+ * `position` and `rotation` are the authored placement, which the explosion
+ * and the section use; `localMatrix` is where the part is right now, which
+ * may differ from it (a previewed joint, a live pose).
+ */
+export interface StageNode {
+  id: string;
+  assetId: string;
+  assetNodeId?: string;
+  parentId?: string;
+  position: Vec3;
+  rotation: Quat;
+  /** Column-major, in the parent's frame. */
+  localMatrix: number[];
+}
+
+/** A section plane: axis-aligned, moved by a normalised offset across the model. */
+export interface SectionState {
+  enabled: boolean;
+  axis: SectionAxis;
+  /**
+   * -1..1 across the model along `axis`: -1 leaves it intact, +1 cuts it away.
+   * The half nearer the camera is what goes.
+   */
+  offset: number;
+}
+
+/** What a subclass needs to draw an overlay that must line up with the scene. */
+export interface OverlayView {
+  /** View-projection *without* the section clip: x/y still match what is on screen. */
+  viewProjection: Matrix4;
+  /** Size in CSS pixels, the space DOM overlays are laid out in. */
+  width: number;
+  height: number;
+}
+
+export interface StageOptions {
+  /** Extra class for the host element. */
+  className?: string;
+  /** How the canvas is described to assistive technology. */
+  label?: string;
+}
+
+interface Mounted {
+  group: GroupNode;
+  source: ScenegraphNode;
+  asset: LoadedAsset;
+  /** The part's bounds in its own space; its geometry does not change. */
+  localBounds: WorldBox | undefined;
+  /** The palette colour, when the asset is offered one. */
+  tint: readonly [number, number, number] | undefined;
+}
+
+/** The framed distance is this many bounding-sphere radii, so the model has air around it. */
+const FIT_MARGIN = 1.3;
+/** A click is a press that moved less than this many CSS pixels. */
+const CLICK_TOLERANCE = 4;
+
+/**
+ * Distance from which a sphere of `radius` fits the view.
+ *
+ * The vertical field of view is fixed, so on a portrait viewport the
+ * horizontal one is the narrower: fitting the height alone would crop the
+ * model's sides in a tall, narrow panel.
+ */
+function fitDistance(radius: number, aspect: number): number {
+  const tanHalf = Math.tan(FOV / 2);
+  return (radius / Math.min(tanHalf, tanHalf * Math.max(0.05, aspect))) * FIT_MARGIN;
+}
+
+export class Stage {
+  readonly element: HTMLDivElement;
+  /** Which backend the device actually got, not which one was requested. */
+  readonly backend: Backend;
+
+  protected readonly device: Device;
+  protected readonly root = new GroupNode({ id: 'stage-root' });
+
+  private readonly loop: AnimationLoop;
+  private readonly outline: SelectionOutline;
+  private readonly sectionPlane: SectionPlane;
+  private readonly ground: StageGround;
+  private readonly camera = new OrbitCamera();
+  private readonly assets = new Map<string, LoadedAsset>();
+  private readonly groups = new Map<string, GroupNode>();
+  private readonly mounted = new Map<string, Mounted>();
+  private readonly ownerOf = new Map<ScenegraphNode, string>();
+  private readonly parentIdOf = new Map<string, string | undefined>();
+  private readonly suppressed = new Set<string>();
+  private readonly skipped = new Set<string>();
+  private readonly baseLocal = new Map<string, Matrix4>();
+  private readonly explodeOffset = new Map<string, Vec3>();
+
+  private nodes: readonly StageNode[] = [];
+  /** Bounds of the assembled scene, for mapping the section offset. */
+  private modelBounds: WorldBox | undefined;
+  private selection: string | undefined;
+  private hoverId: string | undefined;
+  private reportedView: StandardView | undefined;
+  private section: SectionState = { enabled: false, axis: 'y', offset: 0 };
+  /** 0 = assembled, 1 = fully separated. */
+  private explodeAmount = 0;
+  private explodeModeValue: ExplodeMode = 'parts';
+  private usePartColors = true;
+  private dragging = false;
+  private lastPointer = { x: 0, y: 0 };
+  private pressAt: { x: number; y: number } | undefined;
+  private disposed = false;
+
+  /** Called when the viewport itself changes the selection (a click on the canvas). */
+  onSelect: ((nodeId: string | undefined) => void) | undefined;
+  /** Called when the part under the pointer changes. */
+  onHover: ((nodeId: string | undefined) => void) | undefined;
+  /** Called when a named view is entered, or left by taking over the camera. */
+  onViewChange: ((view: StandardView | undefined) => void) | undefined;
+  /** Called when the section plane changes. */
+  onSectionChange: ((state: SectionState) => void) | undefined;
+  /** Called when the explode amount changes. */
+  onExplodeChange: ((amount: number) => void) | undefined;
+  /** Called when the explosion switches between parts and modules. */
+  onExplodeModeChange: ((mode: ExplodeMode) => void) | undefined;
+  /** Called every frame with the orbit angles, for an orientation gizmo. */
+  onCameraChange: ((camera: { yaw: number; pitch: number }) => void) | undefined;
+
+  protected constructor(host: HTMLDivElement, device: Device, backend: Backend, options: StageOptions) {
+    this.element = host;
+    this.device = device;
+    this.backend = backend;
+    this.element.dataset.backend = backend;
+
+    const canvas = device.canvasContext?.canvas;
+    if (canvas instanceof HTMLCanvasElement && options.label) {
+      canvas.setAttribute('aria-label', options.label);
+    }
+
+    this.outline = new SelectionOutline(device);
+    this.sectionPlane = new SectionPlane(device);
+    this.ground = new StageGround(device);
+    this.attachInput();
+
+    this.loop = new AnimationLoop({
+      device,
+      onRender: (props) => this.render(props),
+      onError: (error) => {
+        this.element.dataset.error = error.message;
+        console.error('[viewport]', error);
+      },
+    });
+  }
+
+  /**
+   * Create the host, the device and the loop.
+   *
+   * A stage is created once and re-parented between views: a GPU device and a
+   * set of GLBs should not be rebuilt because someone opened another panel.
+   */
+  protected static async mount<T extends Stage>(
+    container: HTMLElement,
+    options: StageOptions,
+    make: (host: HTMLDivElement, device: Device, backend: Backend) => T,
+  ): Promise<T> {
+    const host = document.createElement('div');
+    host.className = ['viewport-host', options.className].filter(Boolean).join(' ');
+    container.append(host);
+
+    // No fixed size: the canvas fills its host, and luma.gl's own observer
+    // keeps the drawing buffer at the host's device-pixel size as it changes.
+    const { device, backend } = await createRenderDevice(host);
+    const stage = make(host, device, backend);
+    await stage.loop.start();
+    return stage;
+  }
+
+  // ------------------------------------------------------------------ assets
+
+  /** Load every asset the document might reference. Repeated calls are cheap. */
+  async loadAssets(
+    assets: readonly ViewportAsset[],
+    options: { dracoBase: string },
+  ): Promise<string[]> {
+    const failures: string[] = [];
+
+    await Promise.all(
+      assets.map(async (asset) => {
+        if (this.assets.has(asset.assetId)) return;
+        try {
+          this.assets.set(asset.assetId, await loadViewportAsset(this.device, asset, options));
+        } catch (error) {
+          failures.push(`${asset.assetId}: ${(error as Error).message}`);
+        }
+      }),
+    );
+
+    return failures;
+  }
+
+  /** Frame whatever has been loaded, for a document that is still empty. */
+  protected frameAssets(): void {
+    const bounds = assetsBounds([...this.assets.values()].map((asset) => asset.manifest));
+    if (!bounds) return;
+    this.camera.set({
+      ...this.camera.current,
+      target: boundsCenter(bounds),
+      distance: fitDistance(boundsRadius(bounds), this.aspect()),
+    });
+  }
+
+  // ------------------------------------------------------------------- scene
+
+  /** True when some node is the parent of another: the only case the two explosion modes differ. */
+  get hasModules(): boolean {
+    return this.nodes.some((node) => node.parentId !== undefined);
+  }
+
+  /** Names of nodes that could not be mounted (missing asset or part). */
+  get skippedNodes(): string[] {
+    return [...this.skipped];
+  }
+
+  /** Mounted nodes, in document order. */
+  get nodeIds(): string[] {
+    return [...this.groups.keys()];
+  }
+
+  /** Replace the scene. Cheap enough to run per edit. */
+  setNodes(nodes: readonly StageNode[]): void {
+    this.nodes = nodes;
+    this.release();
+    this.build();
+    this.refreshPresentation();
+    this.placeAll();
+    this.rebuildOutline();
+  }
+
+  /**
+   * Move one node without rebuilding: the twin sends a pose, or an operator
+   * drags a joint. The floor is deliberately *not* re-laid — it is laid out
+   * from the assembly, and a reciprocating stem must not make it bob.
+   */
+  setNodeMatrix(nodeId: string, localMatrix: number[]): void {
+    const group = this.groups.get(nodeId);
+    if (!group) return;
+    const base = new Matrix4(localMatrix);
+    this.baseLocal.set(nodeId, base);
+    this.place(nodeId, base);
+  }
+
+  /** Current local matrix of a node, for debugging and tests. */
+  nodeMatrix(nodeId: string): number[] | undefined {
+    const group = this.groups.get(nodeId);
+    return group ? [...group.matrix.toArray()] : undefined;
+  }
+
+  /** Axis-aligned world box of one node, from its own geometry. */
+  worldBox(nodeId: string): WorldBox | undefined {
+    const entry = this.mounted.get(nodeId);
+    if (!entry?.localBounds) return undefined;
+    return transformBox(this.worldMatrixOf(nodeId), entry.localBounds);
+  }
+
+  /** Union of the boxes of every part that is not hidden. */
+  visibleBounds(): WorldBox | undefined {
+    const boxes: WorldBox[] = [];
+    for (const nodeId of this.groups.keys()) {
+      if (this.suppressed.has(nodeId)) continue;
+      const box = this.worldBox(nodeId);
+      if (box) boxes.push(box);
+    }
+    return unionBoxes(boxes);
+  }
+
+  /** Bounds of the assembled scene, as last measured. */
+  get bounds(): WorldBox | undefined {
+    return this.modelBounds;
+  }
+
+  // --------------------------------------------------------------- selection
+
+  get selectedId(): string | undefined {
+    return this.selection;
+  }
+
+  /**
+   * Select a node, or clear with `undefined`. An id that is not mounted is
+   * ignored, and the selection survives a rebuild: the silhouette is rebuilt
+   * from the new scene.
+   */
+  setSelection(nodeId: string | undefined): void {
+    const next = nodeId && this.mounted.has(nodeId) ? nodeId : undefined;
+    if (next === this.selection) return;
+    this.selection = next;
+    this.rebuildOutline();
+  }
+
+  /** True when the GPU silhouette is being drawn for the selection. */
+  get hasOutline(): boolean {
+    return this.outline.count > 0 && !(this.selection && this.suppressed.has(this.selection));
+  }
+
+  /** Node ids currently suppressed. Read-only view for a tree. */
+  get hiddenIds(): ReadonlySet<string> {
+    return this.suppressed;
+  }
+
+  /** Suppress or restore one node. An unknown id is ignored. */
+  setNodeVisible(nodeId: string, visible: boolean): void {
+    if (!this.groups.has(nodeId)) return;
+    if (visible) this.suppressed.delete(nodeId);
+    else this.suppressed.add(nodeId);
+  }
+
+  /** True when no corner of `box` survives the section plane. */
+  survivesSection(box: WorldBox): boolean {
+    if (!this.section.enabled || !this.modelBounds) return true;
+
+    const axis = this.section.axis === 'x' ? 0 : this.section.axis === 'y' ? 1 : 2;
+    const bounds = this.modelBounds;
+    const center = (bounds.min[axis]! + bounds.max[axis]!) / 2;
+    const half = Math.max(1e-3, (bounds.max[axis]! - bounds.min[axis]!) / 2);
+    const position = center - this.section.offset * half * 1.15;
+    const cameraSide = Math.sign(this.camera.eye().eye[axis]! - position) || 1;
+
+    // The kept half is the one the camera is *not* on.
+    for (const x of [box.min[0], box.max[0]]) {
+      for (const y of [box.min[1], box.max[1]]) {
+        for (const z of [box.min[2], box.max[2]]) {
+          const point: Vec3 = [x, y, z];
+          if (Math.sign(point[axis]! - position) !== cameraSide) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Which node is under the pointer, if any.
+   *
+   * World matrices are composed from the node list rather than read back from
+   * the last render, so a pick right after a rebuild is still correct.
+   */
+  pick(clientX: number, clientY: number): string | undefined {
+    const rect = this.canvasRect();
+    if (!rect) return undefined;
+
+    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ndcY = 1 - ((clientY - rect.top) / rect.height) * 2;
+    // Near plane is z = 0 in WebGPU clip space and z = -1 in OpenGL's.
+    const ray = viewRay(
+      this.cameraMatrices(rect.width, rect.height).viewProjection,
+      ndcX,
+      ndcY,
+      this.backend === 'webgpu' ? 0 : -1,
+    );
+    if (!ray) return undefined;
+
+    let best: { id: string; distance: number } | undefined;
+    for (const nodeId of this.groups.keys()) {
+      if (this.suppressed.has(nodeId)) continue;
+      const box = this.worldBox(nodeId);
+      if (!box) continue;
+      const distance = rayBox(ray.origin, ray.direction, box.min, box.max);
+      if (distance === undefined) continue;
+      if (!best || distance < best.distance) best = { id: nodeId, distance };
+    }
+    return best?.id;
+  }
+
+  // ------------------------------------------------------------------ camera
+
+  /** Current orbit, for tests and the HUD. A copy. */
+  get cameraState(): OrbitState {
+    return this.camera.current;
+  }
+
+  /** The named view currently in effect, if the camera has not been moved since. */
+  get view(): StandardView | undefined {
+    return this.camera.view;
+  }
+
+  /** Frame every part that is not hidden. */
+  frameAll(animate = false): void {
+    const bounds =
+      this.visibleBounds() ?? assetsBounds([...this.assets.values()].map((asset) => asset.manifest));
+    if (!bounds) return;
+    this.camera.moveTo(
+      { target: boundsCenter(bounds), distance: fitDistance(boundsRadius(bounds), this.aspect()) },
+      animate,
+    );
+  }
+
+  /** Jump to a named direction, keeping the framing distance. */
+  setView(view: StandardView, animate = true): void {
+    this.camera.moveView(view, animate);
+    this.reportView();
+  }
+
+  /** Point the camera at one node and frame it. */
+  focus(nodeId: string): void {
+    const box = this.worldBox(nodeId);
+    if (!box) return;
+    const radius = Math.max(
+      0.05,
+      0.5 * Math.hypot(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]),
+    );
+    const current = this.camera.current;
+    this.camera.set({
+      ...current,
+      target: boundsCenter(box),
+      distance: fitDistance(radius, this.aspect()) * (1.9 / FIT_MARGIN),
+    });
+    this.reportView();
+  }
+
+  /** Point the camera at a place, framed by a radius. Used by "focus an anchor". */
+  focusPoint(position: Vec3, radius = 0.35): void {
+    const current = this.camera.current;
+    this.camera.set({ ...current, target: position, distance: Math.max(0.6, radius * 3.2) });
+    this.reportView();
+  }
+
+  // ----------------------------------------------------------- presentation
+
+  get explode(): number {
+    return this.explodeAmount;
+  }
+
+  get explodeMode(): ExplodeMode {
+    return this.explodeModeValue;
+  }
+
+  /** Separate the parts along the assembly's own axes. Presentation only. */
+  setExplode(amount: number): void {
+    this.explodeAmount = Math.min(1, Math.max(0, amount));
+    this.placeAll();
+    this.onExplodeChange?.(this.explodeAmount);
+  }
+
+  /**
+   * Switch between separating every part and lifting whole modules.
+   * Recomputes the offsets first: a module root's offset is the same either
+   * way, but its children's offsets are zero in module mode.
+   */
+  setExplodeMode(mode: ExplodeMode): void {
+    if (mode === this.explodeModeValue) return;
+    this.explodeModeValue = mode;
+    this.refreshPresentation();
+    this.placeAll();
+    this.onExplodeModeChange?.(mode);
+  }
+
+  get sectionState(): SectionState {
+    return { ...this.section };
+  }
+
+  /**
+   * Where the cut sits on its axis, in metres of the assembled model.
+   *
+   * The rail shows this instead of a bare 0–1 slider: an operator needs to know
+   * *where* the plane is, and "0.2" of a normalised range means nothing.
+   */
+  get sectionPosition(): number | undefined {
+    return sectionPlanePosition(this.modelBounds, this.section.axis, this.section.offset);
+  }
+
+  /** Turn the section plane on/off or move it. Clearing it restores the view. */
+  setSection(patch: Partial<SectionState>): void {
+    this.section = { ...this.section, ...patch };
+    this.onSectionChange?.(this.sectionState);
+  }
+
+  /** Whether parts of a single-colour asset are told apart with the palette. */
+  get partColors(): boolean {
+    return this.usePartColors;
+  }
+
+  setPartColors(enabled: boolean): void {
+    this.usePartColors = enabled;
+    for (const { source, asset, tint } of this.mounted.values()) {
+      if (tint) asset.tint(source, enabled ? tint : undefined);
+    }
+  }
+
+  // ----------------------------------------------------------------- overlay
+
+  /**
+   * What an overlay needs to line up with the scene: the unclipped projection
+   * and the CSS-pixel size of the canvas.
+   */
+  protected overlayView(): OverlayView | undefined {
+    const rect = this.canvasRect();
+    if (!rect) return undefined;
+    return {
+      viewProjection: this.cameraMatrices(rect.width, rect.height).viewProjection,
+      width: rect.width,
+      height: rect.height,
+    };
+  }
+
+  /** Project a world point to CSS pixels, or `undefined` when it is behind the eye. */
+  protected project(view: OverlayView, point: Vec3): { x: number; y: number } | undefined {
+    return projectOnScreen(view.viewProjection, point, view.width, view.height);
+  }
+
+  /** Called after the frame is drawn, for overlays that must follow the camera. */
+  protected afterRender(_frame: { width: number; height: number }): void {
+    // Optional hook.
+  }
+
+  // ------------------------------------------------------------------ layout
+
+  destroy(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    void this.loop.stop();
+    this.release();
+    this.ground.destroy();
+    this.sectionPlane.destroy();
+    for (const asset of this.assets.values()) asset.destroy();
+    this.assets.clear();
+  }
+
+  /** Width over height of the canvas; 1 before it has been laid out. */
+  private aspect(): number {
+    const rect = this.canvasRect();
+    return rect ? rect.width / Math.max(1, rect.height) : 1;
+  }
+
+  private canvasRect(): DOMRect | undefined {
+    const canvas = this.device.canvasContext?.canvas;
+    if (!(canvas instanceof HTMLCanvasElement)) return undefined;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) return undefined;
+    return rect;
+  }
+
+  private sourceFor(
+    node: StageNode,
+  ): { asset: LoadedAsset; source: ScenegraphNode; part: AssetManifestNode | undefined } | undefined {
+    const asset = this.assets.get(node.assetId);
+    if (!asset) return undefined;
+
+    const part = node.assetNodeId ? findAssetNode(asset.manifest, node.assetNodeId) : undefined;
+    const key = part?.name ?? part?.id ?? node.assetNodeId;
+    if (!key) return undefined;
+
+    const source = asset.byNodeId.get(key) ?? asset.byNodeId.get(part?.id ?? key);
+    return source ? { asset, source, part } : undefined;
+  }
+
+  private build(): void {
+    const claimed = new Set<ScenegraphNode>();
+
+    // Pass 1: one wrapper group per resolvable node.
+    for (const node of this.nodes) {
+      const resolved = this.sourceFor(node);
+      if (!resolved || claimed.has(resolved.source)) {
+        this.skipped.add(node.id);
+        continue;
+      }
+      claimed.add(resolved.source);
+
+      const group = new GroupNode({ id: `node:${node.id}` });
+      this.groups.set(node.id, group);
+      const base = new Matrix4(node.localMatrix);
+      this.baseLocal.set(node.id, base);
+      group.setMatrix(base);
+
+      // Detach from the asset's own tree first: the document owns placement now.
+      resolved.asset.parentOf.get(resolved.source)?.remove(resolved.source);
+      resolved.source.setMatrix(new Matrix4());
+
+      const tint =
+        resolved.asset.tintable && this.usePartColors
+          ? partColor(partIndex(resolved.asset.manifest, resolved.part?.id ?? resolved.source.id ?? node.id))
+          : undefined;
+      if (tint) resolved.asset.tint(resolved.source, tint);
+
+      this.mounted.set(node.id, {
+        group,
+        source: resolved.source,
+        asset: resolved.asset,
+        localBounds: subtreeBounds(resolved.source),
+        tint,
+      });
+
+      // Every scenegraph node under the part belongs to it, for visibility.
+      const claim = (current: ScenegraphNode): void => {
+        this.ownerOf.set(current, node.id);
+        if (current instanceof GroupNode) for (const child of current.children) claim(child);
+      };
+      claim(resolved.source);
+    }
+
+    // Pass 2: graft the wrappers onto each other, exactly like the document.
+    for (const node of this.nodes) {
+      const group = this.groups.get(node.id);
+      if (!group) continue;
+      this.parentIdOf.set(node.id, node.parentId);
+      const entry = this.mounted.get(node.id);
+      if (entry) group.add(entry.source);
+
+      const parent = node.parentId ? this.groups.get(node.parentId) : undefined;
+      (parent ?? this.root).add(group);
+    }
+  }
+
+  /** Put every moved source node back where the file put it, and its colour back. */
+  private release(): void {
+    this.outline.clear();
+    for (const { group, source, asset, tint } of this.mounted.values()) {
+      group.remove(source);
+      if (tint) asset.tint(source, undefined);
+      source.setMatrix(new Matrix4());
+    }
+    this.mounted.clear();
+    this.ownerOf.clear();
+    this.parentIdOf.clear();
+    this.groups.clear();
+    this.root.removeAll();
+    this.skipped.clear();
+    this.baseLocal.clear();
+    this.explodeOffset.clear();
+    this.modelBounds = undefined;
+  }
+
+  private rebuildOutline(): void {
+    const source = this.selection ? this.mounted.get(this.selection)?.source : undefined;
+    this.outline.set(this.selection, source);
+  }
+
+  /** Local matrices composed down the document's own parent chain. */
+  private worldMatrixOf(nodeId: string): Matrix4 {
+    const chain: Matrix4[] = [];
+    let current: string | undefined = nodeId;
+    const guard = new Set<string>();
+    while (current && !guard.has(current)) {
+      guard.add(current);
+      const group = this.groups.get(current);
+      if (!group) break;
+      chain.unshift(group.matrix);
+      current = this.parentIdOf.get(current);
+    }
+    const matrix = new Matrix4();
+    for (const local of chain) matrix.multiplyRight(local);
+    return matrix;
+  }
+
+  /**
+   * Measure the assembled model and work out which way each part separates.
+   *
+   * Called after every rebuild and mode switch: reparenting a part changes
+   * which way it separates, and a stale offset would push it along its old
+   * axis. The bounds are taken at the assembled pose, not wherever the
+   * explosion last left it, or toggling Parts/Modules would feed the moved
+   * bounds back in and the offsets would drift.
+   */
+  private refreshPresentation(): void {
+    for (const [nodeId, base] of this.baseLocal) this.groups.get(nodeId)?.setMatrix(base);
+
+    const boxes: WorldBox[] = [];
+    for (const nodeId of this.groups.keys()) {
+      const box = this.worldBox(nodeId);
+      if (box) boxes.push(box);
+    }
+    this.modelBounds = unionBoxes(boxes);
+
+    this.explodeOffset.clear();
+    const offsets = explodeOffsets(
+      this.nodes.map((node) => ({
+        id: node.id,
+        parentId: node.parentId,
+        position: node.position,
+        rotation: node.rotation,
+      })),
+      this.modelBounds,
+      undefined,
+      this.explodeModeValue,
+    );
+    for (const [nodeId, offset] of offsets) this.explodeOffset.set(nodeId, offset);
+  }
+
+  /** Apply every node's base pose plus its share of the explosion. */
+  private placeAll(): void {
+    for (const nodeId of this.baseLocal.keys()) this.place(nodeId, this.baseLocal.get(nodeId)!);
+    // The floor follows the explosion — a part pushed down must not go through
+    // it — but not a live pose; see `setNodeMatrix`.
+    this.ground.setBounds(this.visibleBounds() ?? this.modelBounds);
+  }
+
+  private place(nodeId: string, base: Matrix4): void {
+    const group = this.groups.get(nodeId);
+    if (!group) return;
+
+    const offset = this.explodeOffset.get(nodeId);
+    if (this.explodeAmount === 0 || !offset) {
+      group.setMatrix(base);
+      return;
+    }
+    const matrix = base.clone();
+    matrix.multiplyRight(
+      new Matrix4().translate([
+        offset[0] * this.explodeAmount,
+        offset[1] * this.explodeAmount,
+        offset[2] * this.explodeAmount,
+      ]),
+    );
+    group.setMatrix(matrix);
+  }
+
+  private isHidden(node: ScenegraphNode): boolean {
+    const owner = this.ownerOf.get(node);
+    return owner !== undefined && this.suppressed.has(owner);
+  }
+
+  /**
+   * View and projection for the current camera.
+   *
+   * With `section`, the near plane is swapped for the section plane when it
+   * is on: WebGL has no `glClipPlane`, and an oblique frustum clips at the
+   * plane without a shader edit. Picking and overlays call this *without* the
+   * clip so their projection still matches the x/y the user sees.
+   */
+  private cameraMatrices(width: number, height: number, section = false): { eye: Vec3; viewProjection: Matrix4 } {
+    const { eye, target } = this.camera.eye();
+    const view = new Matrix4().lookAt({ eye, center: target, up: [0, 1, 0] });
+    const distance = this.camera.current.distance;
+    const projection = new Matrix4().perspective({
+      fovy: FOV,
+      aspect: width / Math.max(1, height),
+      near: Math.max(0.01, distance / 500),
+      far: distance * 200 + 100,
+    });
+
+    if (section && this.section.enabled) {
+      const plane = sectionPlaneInView(
+        Array.from(view.toArray()),
+        this.modelBounds,
+        this.section.axis,
+        this.section.offset,
+      );
+      if (plane) projection.fromArray(obliqueNearPlane(Array.from(projection.toArray()), plane));
+    }
+
+    // WebGPU clips z to [0, 1]; the projection above is OpenGL-style [-1, 1].
+    // Convert after the section edit so the plane lands on z = 0.
+    if (this.backend === 'webgpu') {
+      projection.fromArray(toZeroToOneClip(Array.from(projection.toArray())));
+    }
+
+    return { eye, viewProjection: projection.multiplyRight(view) };
+  }
+
+  private reportView(): void {
+    const view = this.camera.view;
+    if (view === this.reportedView) return;
+    this.reportedView = view;
+    this.onViewChange?.(view);
+  }
+
+  private setHover(nodeId: string | undefined): void {
+    this.element.classList.toggle('is-over-part', nodeId !== undefined);
+    if (nodeId === this.hoverId) return;
+    this.hoverId = nodeId;
+    this.onHover?.(nodeId);
+  }
+
+  private attachInput(): void {
+    const canvas = this.device.canvasContext?.canvas;
+    if (!(canvas instanceof HTMLCanvasElement)) return;
+
+    canvas.addEventListener('pointerdown', (event) => {
+      // Taking over the camera mid-flight is what an operator expects; the
+      // transition must not fight the pointer.
+      this.dragging = true;
+      this.lastPointer = { x: event.clientX, y: event.clientY };
+      this.pressAt = { x: event.clientX, y: event.clientY };
+      canvas.setPointerCapture(event.pointerId);
+      canvas.classList.add('is-dragging');
+      this.camera.interrupt();
+      this.reportView();
+    });
+
+    canvas.addEventListener('pointermove', (event) => {
+      if (!this.dragging) {
+        // Hover feedback: a part under the pointer is clickable.
+        this.setHover(this.pick(event.clientX, event.clientY));
+        return;
+      }
+      const dx = event.clientX - this.lastPointer.x;
+      const dy = event.clientY - this.lastPointer.y;
+      this.lastPointer = { x: event.clientX, y: event.clientY };
+      this.camera.orbitBy(dx, dy);
+      this.reportView();
+    });
+
+    const endDrag = (event: PointerEvent): void => {
+      this.dragging = false;
+      canvas.classList.remove('is-dragging');
+      if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+    };
+
+    canvas.addEventListener('pointerup', (event) => {
+      endDrag(event);
+
+      // An orbit ends with the pointer far from where it started; a click does not.
+      const press = this.pressAt;
+      this.pressAt = undefined;
+      if (!press || Math.hypot(event.clientX - press.x, event.clientY - press.y) > CLICK_TOLERANCE) return;
+
+      const hit = this.pick(event.clientX, event.clientY);
+      this.setSelection(hit);
+      this.setHover(hit);
+      this.onSelect?.(hit);
+    });
+
+    canvas.addEventListener('pointercancel', (event) => {
+      this.pressAt = undefined;
+      endDrag(event);
+    });
+
+    canvas.addEventListener('pointerleave', () => this.setHover(undefined));
+
+    canvas.addEventListener(
+      'wheel',
+      (event) => {
+        event.preventDefault();
+        this.camera.zoomBy(event.deltaY);
+        this.reportView();
+      },
+      { passive: false },
+    );
+  }
+
+  private render({ device, canvasContext, width, height }: AnimationProps): void {
+    if (this.disposed) return;
+
+    this.camera.step(performance.now());
+    this.onCameraChange?.({ yaw: this.camera.current.yaw, pitch: this.camera.current.pitch });
+
+    const { eye, viewProjection } = this.cameraMatrices(width, height, true);
+    this.updateOutline(viewProjection, width, height);
+
+    // glTF materials read `pbrProjection`, not a generic projection uniform.
+    this.root.traverse((node, { worldMatrix }) => {
+      if (!(node instanceof ModelNode) || this.isHidden(node)) return;
+      const normalMatrix = worldMatrix.clone().invert().transpose().toArray();
+      normalMatrix[12] = 0;
+      normalMatrix[13] = 0;
+      normalMatrix[14] = 0;
+      node.model.shaderInputs.setProps({
+        pbrProjection: {
+          modelViewProjectionMatrix: viewProjection.clone().multiplyRight(worldMatrix),
+          modelMatrix: worldMatrix,
+          normalMatrix,
+          camera: eye,
+        },
+        lighting: STAGE_LIGHTING,
+      });
+    });
+
+    // One CSS pixel, in world units at unit distance: what keeps the grid a pixel wide.
+    const canvas = canvasContext.canvas;
+    const cssHeight = canvas instanceof HTMLCanvasElement ? canvas.clientHeight : height;
+    this.ground.update(viewProjection, eye, pixelScale(FOV, cssHeight));
+    this.sectionPlane.update(viewProjection, this.modelBounds, this.section);
+
+    const framebuffer = canvasContext.getCurrentFramebuffer({ depthStencilFormat: 'depth24plus' });
+    const renderPass = device.beginRenderPass({ framebuffer, clearColor: [...STAGE_CLEAR_COLOR] });
+    this.ground.draw(renderPass);
+    this.root.traverse((node) => {
+      if (node instanceof ModelNode && !this.isHidden(node)) node.draw(renderPass);
+    });
+    // After the scene: the shell reads the depth the models just wrote.
+    if (this.hasOutline) this.outline.draw(renderPass);
+    this.sectionPlane.draw(renderPass);
+    renderPass.end();
+
+    this.afterRender({ width, height });
+  }
+
+  private updateOutline(viewProjection: Matrix4, width: number, height: number): void {
+    const nodeId = this.selection;
+    if (!nodeId || !this.hasOutline) return;
+
+    const box = this.worldBox(nodeId);
+    const center: Vec3 = box ? boundsCenter(box) : [0, 0, 0];
+
+    const canvas = this.device.canvasContext?.canvas;
+    const cssWidth = canvas instanceof HTMLCanvasElement ? canvas.clientWidth : width;
+    const pixelRatio = cssWidth > 0 ? width / cssWidth : 1;
+
+    this.outline.update(viewProjection, this.worldMatrixOf(nodeId), center, width, height, pixelRatio);
+  }
+}

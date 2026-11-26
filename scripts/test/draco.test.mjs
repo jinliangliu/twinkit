@@ -33,15 +33,16 @@ test('the draco decoder is staged next to both browser apps', async () => {
   }
 });
 
-test('both apps install the decoder before the first asset load', () => {
-  const sources = ['apps/studio/src/render/viewport.ts', 'apps/viewer/src/scene.ts'];
+test('the shared loader installs the decoder before the first asset load', () => {
+  // Both frontends render through @twinkit/viewport, so the decoder setup moved
+  // with the shared Stage. It still has to happen before loaders.gl reads a
+  // GLB, otherwise a Draco mesh fails only on a network with no CDN.
+  const file = 'packages/viewport/src/assets.ts';
+  const source = readFileSync(path.join(repo, file), 'utf8');
 
-  for (const file of sources) {
-    const source = readFileSync(path.join(repo, file), 'utf8');
-    assert.match(source, /configureDraco\(\)/, `${file}: does not configure the decoder`);
-    assert.ok(
-      source.indexOf('configureDraco()') < source.indexOf('await load('),
-      `${file}: configures the decoder after it is already needed`,
-    );
-  }
+  assert.match(source, /configureDraco\(/, `${file}: does not configure the decoder`);
+  assert.ok(
+    source.indexOf('await configureDraco(') < source.indexOf('await load('),
+    `${file}: configures the decoder after it is already needed`,
+  );
 });
