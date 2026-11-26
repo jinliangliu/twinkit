@@ -13,12 +13,14 @@
  */
 import { GLTFLoader, postProcessGLTF } from '@loaders.gl/gltf';
 import { load } from '@loaders.gl/core';
-import type { Device } from '@luma.gl/core';
+import type { Buffer, Device, RenderPass } from '@luma.gl/core';
 import {
   AnimationLoop,
   GroupNode,
+  Model,
   ModelNode,
   type AnimationProps,
+  type GPUGeometry,
   type ScenegraphNode,
 } from '@luma.gl/engine';
 import { createScenegraphsFromGLTF, type GLTFScenegraphs } from '@luma.gl/gltf';
@@ -35,6 +37,11 @@ import {
   obliqueNearPlane,
   poseJointWithConstraint,
   sectionPlaneInView,
+  SELECTION_OUTLINE_COLOR,
+  SELECTION_OUTLINE_FS,
+  SELECTION_OUTLINE_MODULE,
+  SELECTION_OUTLINE_VS,
+  SELECTION_OUTLINE_WGSL,
   toZeroToOneClip,
   unionBoxes,
   type SectionAxis,
@@ -148,6 +155,10 @@ export class StudioViewport {
   private readonly measureDots: [SVGCircleElement, SVGCircleElement];
   private readonly measureLabel: HTMLDivElement;
   private measure: MeasureOverlay | undefined;
+
+  /** Selected part, drawn again as an enlarged shell after the scene. */
+  private outline: { model: Model; local: Matrix4 }[] = [];
+  private outlineNodeId: string | undefined;
 
   /** Called when the section plane changes. */
   onSectionChange: ((state: SectionState) => void) | undefined;
@@ -264,6 +275,127 @@ export class StudioViewport {
   /** Names of draft nodes that could not be mounted (missing asset or part). */
   get skippedNodes(): string[] {
     return [...this.skipped];
+  }
+
+  /**
+   * Highlight one draft node with a GPU silhouette.
+   *
+   * The shell is built from the same interleaved vertex buffer as the real
+   * part, one per mesh under the node, and drawn after the scene so it reads
+   * the depth the models wrote — a part behind another is not outlined through
+   * it. Passing `undefined` clears it.
+   */
+  setSelection(nodeId: string | undefined): void {
+    if (nodeId === this.outlineNodeId) return;
+    this.rebuildOutline(nodeId);
+  }
+
+  private rebuildOutline(nodeId: string | undefined): void {
+    this.disposeOutline();
+    if (!nodeId) return;
+
+    const node = this.nodes.find((item) => item.id === nodeId);
+    const source = this.mounted.get(nodeId)?.source;
+    if (!node || !source) return;
+
+    this.outlineNodeId = nodeId;
+    const visit = (current: ScenegraphNode, matrix: Matrix4): void => {
+      const local = matrix.clone().multiplyRight(current.matrix);
+      if (current instanceof ModelNode) {
+        const shell = this.createOutlineShell(current, local);
+        if (shell) this.outline.push(shell);
+      }
+      if (current instanceof GroupNode) {
+        for (const child of current.children) visit(child, local);
+      }
+    };
+    visit(source, new Matrix4());
+  }
+
+  private createOutlineShell(
+    node: ModelNode,
+    local: Matrix4,
+  ): { model: Model; local: Matrix4 } | undefined {
+    const gpu = (node.model as unknown as { _gpuGeometry?: GPUGeometry })._gpuGeometry;
+    if (!gpu) return undefined;
+
+    // glTF interleaves position and normal; keep the stride, drop the normal.
+    const bufferLayout = node.model.bufferLayout
+      .map((group) => ({
+        ...group,
+        attributes: (group.attributes ?? []).filter((attribute) => attribute.attribute === 'positions'),
+      }))
+      .filter((group) => (group.attributes?.length ?? 0) > 0);
+    if (bufferLayout.length === 0) return undefined;
+
+    const attributes: Record<string, Buffer> = {};
+    for (const group of bufferLayout) {
+      const buffer = gpu.attributes[group.name];
+      if (buffer) attributes[group.name] = buffer;
+    }
+    if (Object.keys(attributes).length === 0) return undefined;
+
+    const model = new Model(this.device, {
+      id: `outline:${node.id ?? 'part'}`,
+      modules: [SELECTION_OUTLINE_MODULE],
+      source: SELECTION_OUTLINE_WGSL,
+      vs: SELECTION_OUTLINE_VS,
+      fs: SELECTION_OUTLINE_FS,
+      bufferLayout,
+      attributes,
+      indexBuffer: node.model.indexBuffer,
+      vertexCount: node.model.vertexCount,
+      topology: node.model.topology,
+      parameters: {
+        // Back faces sit behind the part's surface: no fill inside the
+        // silhouette, only the rim that extends past it.
+        depthCompare: 'less',
+        depthWriteEnabled: false,
+        depthFormat: 'depth24plus',
+        cullMode: 'front',
+      },
+    });
+    return { model, local };
+  }
+
+  private disposeOutline(): void {
+    for (const shell of this.outline) shell.model.destroy();
+    this.outline = [];
+    this.outlineNodeId = undefined;
+  }
+
+  private updateOutline(viewProjection: Matrix4, width: number, height: number): void {
+    const nodeId = this.outlineNodeId;
+    if (!nodeId || this.outline.length === 0) return;
+
+    const node = this.nodes.find((item) => item.id === nodeId);
+    if (!node) return;
+    const box = this.worldBox(nodeId);
+    const center: Vec3 = box
+      ? [(box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2, (box.min[2] + box.max[2]) / 2]
+      : [0, 0, 0];
+    const world = this.worldMatrixOf(node);
+
+    const canvas = this.device.canvasContext?.canvas;
+    const cssWidth = canvas instanceof HTMLCanvasElement ? canvas.clientWidth : width;
+    const pixelRatio = cssWidth > 0 ? width / cssWidth : 1;
+    const thickness = 3 * Math.max(1, pixelRatio);
+
+    for (const shell of this.outline) {
+      const mvp = viewProjection.clone().multiplyRight(world).multiplyRight(shell.local);
+      shell.model.shaderInputs.setProps({
+        outline: {
+          mvp: Array.from(mvp.toArray()),
+          center: [center[0], center[1], center[2], thickness],
+          viewport: [width, height, 0, 0],
+          color: [...SELECTION_OUTLINE_COLOR],
+        },
+      });
+    }
+  }
+
+  private drawOutline(renderPass: RenderPass): void {
+    for (const shell of this.outline) shell.model.draw(renderPass);
   }
 
   /**
@@ -461,6 +593,7 @@ export class StudioViewport {
 
   /** Put every moved source node back where the glTF put it. */
   private release(): void {
+    this.disposeOutline();
     for (const { group, source } of this.mounted.values()) {
       group.remove(source);
       source.setMatrix(new Matrix4());
@@ -811,6 +944,7 @@ export class StudioViewport {
     this.stepTransition(performance.now());
 
     const { eye, viewProjection } = this.cameraMatrices(width, height, true);
+    this.updateOutline(viewProjection, width, height);
 
     // glTF materials read `pbrProjection`, not a generic projection uniform.
     this.root.traverse((node, { worldMatrix }) => {
@@ -835,6 +969,8 @@ export class StudioViewport {
     this.root.traverse((node) => {
       if (node instanceof ModelNode) node.draw(renderPass);
     });
+    // After the scene: the shell reads the depth the models just wrote.
+    this.drawOutline(renderPass);
     renderPass.end();
 
     // Cheap: two projections and four attributes. Keeps the line glued while

@@ -18,7 +18,9 @@ parents, so an import arrives in the same shape as the source CAD.
 **Assembly workspace** is a scene tree, a viewport and an inspector over the same draft object. The
 tree shows parent/child structure and badges for joints and bindings. In the viewport, clicking a part
 selects it and hovering marks it as clickable; the test is a ray against each part's world bounding
-box, which is enough to pick a part but not to measure one. Clicking empty space clears the
+box, which is enough to pick a part but not to measure one. The selected part is redrawn as an
+enlarged back-face shell after the scene, so the outline respects depth: a part in front hides it, and
+the shell is clipped by the same section plane as the geometry. Clicking empty space clears the
 selection. The inspector edits the parent, position, authored rotation, joint type, axis, travel
 limits and telemetry signal. Selecting a joint also reveals a preview slider that poses the part
 without touching the document: a revolute joint turns by degrees, a prismatic joint slides by metres.

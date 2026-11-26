@@ -232,6 +232,17 @@ GPU readback 能到三角形精度，但要额外 framebuffer 和一次管线停
 - **luma.gl 9.4 的 glTF 模块已经带 WGSL**（`create-gltf-model.js` 里就是 `/* WGSL */`），
   所以接 WebGPU 不需要重写材质；真正要改的是投影约定、设备创建和回退策略。先读依赖包里的
   着色器，比读博客可靠。
+- **反向壳轮廓必须只画背面，且用 `depthCompare: 'less'`。** 同时画正面会与零件表面等深，
+  浮点插值让部分像素"赢"了深度测试，结果整个底座被涂成青色，而不是一圈边。背面在表面之后，
+  壳只在伸出轮廓的地方存活；`less`（不是 `less-equal`）再消掉边缘的等深像素。
+- **GLSL 的 uniform block 名字有约定**：模块名 `outline` 对应块名 `outlineUniforms`，
+  实例名可以叫 `outline`。名字不一致时 luma 静默不绑定，矩阵保持全零，什么也不画、也不报错；
+  WebGPU 的 WGSL 路径反而正常，所以只在回退路径上看到"少了一整块"。
+- **直接给 `Model` 传 `vs` 时要自己写 `#version 300 es`**，否则报"only supports GLSL 3.00
+  shader sources"；走 shader module 注入的片段不需要。
+- **借用 glTF 的交错顶点缓冲**：`bufferAttributes` 是空的，真正的 buffer 在 `_gpuGeometry`；
+  保留 `byteStride`、只留下 `positions` 属性，并把 `attributes` 按 layout 名传回去。这样
+  `Model.destroy()` 只释放自己的 pipeline/uniform，不会误删网格。
 
 ---
 

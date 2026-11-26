@@ -218,6 +218,9 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
   function applyScene(): void {
     viewport?.setScene(store.state.draft.nodes, Object.fromEntries(previews));
+    // Every rebuild recreates the geometry the shell borrows, so the selection
+    // is re-applied rather than assumed to survive.
+    viewport?.setSelection(store.state.selectedId);
     // Anchors live on the draft, so the measurement follows an edit like any
     // other view of it.
     refreshMeasure();

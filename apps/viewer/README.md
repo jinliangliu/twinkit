@@ -24,7 +24,7 @@ viewer also owns presentation state:
 
 | Action | How | What it does |
 | --- | --- | --- |
-| Select | click a part or a tree row | brackets the part's world box, names it in the HUD |
+| Select | click a part or a tree row | draws a teal silhouette shell around it, names it in the HUD |
 | Hide | `H` | hides the selected part; the row is struck through |
 | Show all | `Shift+H` | clears every hide and any isolation |
 | Isolate | `I` | hides everything else — the fastest way to see a stem inside a body |
@@ -35,13 +35,15 @@ viewer also owns presentation state:
 | Section | `S`, or the bar top-right | cuts the near half away with a plane on X, Y or Z |
 | Explode | `E`, or the bar top-right | separates the parts along their assembly axes |
 
-**Section** is a near-plane replacement, not a shader: WebGL has no `glClipPlane`, so the projection
-matrix is rewritten (Lengyel's oblique frustum) to clip at the plane. That keeps it independent of
-material and decoder, and because only the z row changes, picking and the selection box still line up.
-The geometry is hollow where it is cut — a mesh has no cap — which is stated rather than faked. The
-plane's normal must point *away* from the camera; passing the other orientation still clips
-something, but for an oblique plane it collapses the depth range into a thin sheet, which is how the
-first version looked. The slider's ends sit outside the model, so -1 is "off" and +1 is "gone".
+**Section** is a near-plane replacement, not a shader: there is no portable clip plane across WebGPU
+and WebGL2, so the projection matrix is rewritten (Lengyel's oblique frustum) to clip at the plane.
+That keeps it independent of material and decoder, and because only the z row changes, picking and
+the outline still line up. The geometry is hollow where it is cut — a mesh has no cap — which is
+stated rather than faked. The plane's normal must point *away* from the camera; passing the other
+orientation still clips something, but for an oblique plane it collapses the depth range into a thin
+sheet, which is how the first version looked. The slider's ends sit outside the model, so -1 is "off"
+and +1 is "gone". On WebGPU the projection is then converted from OpenGL's [-1, 1] clip depth to
+WebGPU's [0, 1]; skipping that conversion clips the whole kept half away with no error.
 
 **Explode** moves each part along the line from the assembly centre to that part, scaled to a third of
 the model's radius. Because the document is a tree, a child inherits its parent's motion, so the local
@@ -60,9 +62,19 @@ telemetry drives.
 
 Picking is a ray against each part's **own** bounds (`ModelNode.getBounds()` composed through the
 definition's parent chain), not the asset manifest's box — one manifest box per asset would select
-the whole valve wherever you clicked. The selection indicator is projected to screen space instead of
-drawn in 3D: a world-space wireframe would need its own shader and a per-frame uniform, and the
-screen-space box stays visible when the part is buried inside the assembly.
+the whole valve wherever you clicked.
+
+Selection is a GPU silhouette, not a box: the part is drawn a second time as an enlarged back-face
+shell after the scene, sharing the interleaved vertex buffer and reading the depth the real parts just
+wrote. Inside the part's footprint the shell is behind the surface and loses the depth test, so only
+the rim survives; a part in front of the selection occludes the rim, which a screen-space rectangle
+cannot do. The expansion is radial in screen space from the part's projected centre, not along vertex
+normals, so it does not depend on normals existing and keeps a three-pixel width at any zoom. A part
+with no usable geometry falls back to the projected box.
+
+The two shader versions — WGSL on WebGPU, GLSL 300 es on WebGL2 — share one uniform block. The GLSL
+block must be named `outlineUniforms` while the instance is `outline`; luma.gl reflects the block name
+and otherwise leaves the matrix at zero, which draws nothing and reports no error.
 
 | Piece | Purpose |
 | --- | --- |
@@ -81,7 +93,7 @@ usually live.
 ## Verified
 
 Headless Edge against the production build, through the deployment: the tree lists all four nodes
-with hierarchy (indent 8/22/36/22 px), clicking a row selects exactly one node and draws the box,
-a centre ray picks `valve_body_01` and clicking there selects it, an orbit drag leaves the selection
+with hierarchy (indent 8/22/36/22 px), clicking a row selects exactly one node and draws the outline
+shell, a centre ray picks `valve_body_01` and clicking there selects it, an orbit drag leaves the selection
 alone, `H` hides the body and the lit share drops to 6.2%, `Shift+H` restores it, `I` leaves three
 hidden, `Esc` clears that, and `F` moves the camera from 2.85 m to 2.28 m with the target on the part.

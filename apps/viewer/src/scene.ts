@@ -9,12 +9,14 @@
  */
 import { load } from '@loaders.gl/core';
 import { GLTFLoader, postProcessGLTF } from '@loaders.gl/gltf';
-import type { Device } from '@luma.gl/core';
+import type { Buffer, Device, RenderPass } from '@luma.gl/core';
 import {
   AnimationLoop,
   GroupNode,
+  Model,
   ModelNode,
   type AnimationProps,
+  type GPUGeometry,
   type ScenegraphNode,
 } from '@luma.gl/engine';
 import { createScenegraphsFromGLTF } from '@luma.gl/gltf';
@@ -30,6 +32,11 @@ import {
   findAssetNode,
   obliqueNearPlane,
   sectionPlaneInView,
+  SELECTION_OUTLINE_COLOR,
+  SELECTION_OUTLINE_FS,
+  SELECTION_OUTLINE_MODULE,
+  SELECTION_OUTLINE_VS,
+  SELECTION_OUTLINE_WGSL,
   toZeroToOneClip,
 } from '@twinkit/core';
 import type { AssemblyDefinition, AssetManifest, Vec3 } from '@twinkit/protocol';
@@ -117,6 +124,9 @@ export class ViewerScene {
   private selected: string | undefined;
   private hiddenIds = new Set<string>();
   private isolatedId: string | undefined;
+  /** Enlarged shells drawn after the scene, one per mesh under the selection. */
+  private outline: { model: Model; local: Matrix4 }[] = [];
+  private outlineNodeId: string | undefined;
 
   private orbit: Orbit = { target: [0, 0.4, 0], yaw: 45, pitch: 35.264, distance: 3.4 };
   private transition: Transition | undefined;
@@ -384,7 +394,127 @@ export class ViewerScene {
     const next = nodeId && this.groups.has(nodeId) ? nodeId : undefined;
     if (next === this.selected) return;
     this.selected = next;
+    this.rebuildOutline();
     this.renderSelectionBox();
+  }
+
+  /**
+   * Build the enlarged shells for the selection.
+   *
+   * One shell per `ModelNode` under the selected part: a part that is a glTF
+   * group can carry several meshes, and they need the same treatment. The
+   * buffers are shared with the real model; `destroy()` only releases the
+   * pipeline and uniform buffer, never the geometry.
+   */
+  private rebuildOutline(): void {
+    this.disposeOutline();
+    const nodeId = this.selected;
+    if (!nodeId || this.hiddenIds.has(nodeId)) return;
+
+    const source = this.mounted.get(nodeId);
+    if (!source) return;
+    this.outlineNodeId = nodeId;
+
+    const visit = (node: ScenegraphNode, matrix: Matrix4): void => {
+      const local = matrix.clone().multiplyRight(node.matrix);
+      if (node instanceof ModelNode) {
+        const shell = this.createOutlineShell(node, local);
+        if (shell) this.outline.push(shell);
+      }
+      if (node instanceof GroupNode) {
+        for (const child of node.children) visit(child, local);
+      }
+    };
+    visit(source, new Matrix4());
+  }
+
+  private createOutlineShell(
+    node: ModelNode,
+    local: Matrix4,
+  ): { model: Model; local: Matrix4 } | undefined {
+    const gpu = (node.model as unknown as { _gpuGeometry?: GPUGeometry })._gpuGeometry;
+    if (!gpu) return undefined;
+
+    // The glTF loader interleaves position + normal in one buffer. Keep the
+    // stride, drop every attribute the outline shader does not read.
+    const bufferLayout = node.model.bufferLayout
+      .map((group) => ({
+        ...group,
+        attributes: (group.attributes ?? []).filter((attribute) => attribute.attribute === 'positions'),
+      }))
+      .filter((group) => (group.attributes?.length ?? 0) > 0);
+    if (bufferLayout.length === 0) return undefined;
+
+    const attributes: Record<string, Buffer> = {};
+    for (const group of bufferLayout) {
+      const buffer = gpu.attributes[group.name];
+      if (buffer) attributes[group.name] = buffer;
+    }
+    if (Object.keys(attributes).length === 0) return undefined;
+
+    const model = new Model(this.device, {
+      id: `outline:${node.id ?? 'part'}`,
+      modules: [SELECTION_OUTLINE_MODULE],
+      source: SELECTION_OUTLINE_WGSL,
+      vs: SELECTION_OUTLINE_VS,
+      fs: SELECTION_OUTLINE_FS,
+      bufferLayout,
+      attributes,
+      indexBuffer: node.model.indexBuffer,
+      vertexCount: node.model.vertexCount,
+      topology: node.model.topology,
+      parameters: {
+        // Back faces only: they sit behind the part's own surface, so the
+        // shell fills nothing inside the silhouette and survives only where
+        // it extends past it. Drawing front faces too z-fights the plate.
+        depthCompare: 'less',
+        depthWriteEnabled: false,
+        depthFormat: 'depth24plus',
+        cullMode: 'front',
+      },
+    });
+    return { model, local };
+  }
+
+  private disposeOutline(): void {
+    for (const shell of this.outline) shell.model.destroy();
+    this.outline = [];
+    this.outlineNodeId = undefined;
+  }
+
+  /** Feed the current camera and part centre to every shell, once per frame. */
+  private updateOutline(viewProjection: Matrix4, width: number, height: number): void {
+    const nodeId = this.outlineNodeId;
+    if (!nodeId || this.outline.length === 0 || this.hiddenIds.has(nodeId)) return;
+
+    const box = this.worldBox(nodeId);
+    const center: Vec3 = box
+      ? [(box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2, (box.min[2] + box.max[2]) / 2]
+      : [0, 0, 0];
+    const world = this.worldMatrixOf(nodeId);
+
+    const canvas = this.device.canvasContext?.canvas;
+    const cssWidth = canvas instanceof HTMLCanvasElement ? canvas.clientWidth : width;
+    const pixelRatio = cssWidth > 0 ? width / cssWidth : 1;
+    // Three CSS pixels reads as an outline at any DPR without swallowing small parts.
+    const thickness = 3 * Math.max(1, pixelRatio);
+
+    for (const shell of this.outline) {
+      const mvp = viewProjection.clone().multiplyRight(world).multiplyRight(shell.local);
+      shell.model.shaderInputs.setProps({
+        outline: {
+          mvp: Array.from(mvp.toArray()),
+          center: [center[0], center[1], center[2], thickness],
+          viewport: [width, height, 0, 0],
+          color: [...SELECTION_OUTLINE_COLOR],
+        },
+      });
+    }
+  }
+
+  private drawOutline(renderPass: RenderPass): void {
+    if (this.outlineNodeId && this.hiddenIds.has(this.outlineNodeId)) return;
+    for (const shell of this.outline) shell.model.draw(renderPass);
   }
 
   /** Hide one node. The selection stays, so Show all can bring it back. */
@@ -581,6 +711,12 @@ export class ViewerScene {
    */
   private renderSelectionBox(): void {
     const nodeId = this.selected;
+    // The GPU shell is the primary cue; the box is the fallback for a part
+    // whose geometry could not produce one.
+    if (this.outline.length > 0) {
+      this.overlay.hidden = true;
+      return;
+    }
     if (!nodeId || this.hiddenIds.has(nodeId)) {
       this.overlay.hidden = true;
       return;
@@ -754,6 +890,7 @@ export class ViewerScene {
   }
 
   private release(): void {
+    this.disposeOutline();
     for (const [nodeId, source] of this.mounted) {
       this.groups.get(nodeId)?.remove(source);
       source.setMatrix(new Matrix4());
@@ -786,6 +923,7 @@ export class ViewerScene {
     this.stepTransition(performance.now());
 
     const { eye, viewProjection } = this.cameraMatrices(width, height, true);
+    this.updateOutline(viewProjection, width, height);
 
     this.root.traverse((node, { worldMatrix }) => {
       if (!(node instanceof ModelNode)) return;
@@ -810,6 +948,8 @@ export class ViewerScene {
     this.root.traverse((node) => {
       if (node instanceof ModelNode && !this.isHidden(node)) node.draw(renderPass);
     });
+    // After the scene: the shells read the depth the models just wrote.
+    this.drawOutline(renderPass);
     renderPass.end();
 
     // Cheap enough per frame, and it keeps the brackets glued while orbiting.
