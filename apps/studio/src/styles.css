@@ -584,16 +584,62 @@ h4 {
   font-size: 11px;
 }
 
-/* Section / explode controls, anchored to the geometry they change. */
-.stage-dock {
+/* Section / explode controls: an icon rail with fly-outs, not a button bar. */
+.stage-rail {
   position: absolute;
   left: 12px;
-  bottom: 12px;
+  top: 50%;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px;
+  border-radius: 8px;
+  background: rgba(12, 17, 22, 0.9);
+  border: 1px solid var(--line);
+  backdrop-filter: blur(6px);
+  transform: translateY(-50%);
+}
+
+.stage-tool {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: none;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.stage-tool svg {
+  width: 18px;
+  height: 18px;
+}
+
+.stage-tool:hover {
+  background: #1c2833;
+  color: var(--text);
+}
+
+.stage-tool.is-active {
+  background: #17303a;
+  color: #5eead4;
+  border-color: #25424d;
+}
+
+.stage-dock {
+  position: absolute;
+  left: 58px;
+  top: 50%;
   z-index: 2;
   display: flex;
   flex-direction: column;
   gap: 6px;
   pointer-events: none;
+  transform: translateY(-50%);
 }
 
 .stage-bar {
@@ -603,10 +649,30 @@ h4 {
   width: fit-content;
   padding: 5px 7px;
   border-radius: 6px;
-  background: rgba(12, 17, 22, 0.9);
+  background: rgba(12, 17, 22, 0.94);
   border: 1px solid var(--line);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
   backdrop-filter: blur(6px);
   pointer-events: auto;
+}
+
+.stage-bar-label {
+  padding-right: 2px;
+  color: var(--muted);
+  font: 9.5px/1 var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.stage-bar-note {
+  max-width: 130px;
+  color: var(--warn);
+  font-size: 10px;
+  line-height: 1.25;
+}
+
+.stage-bar-note[hidden] {
+  display: none;
 }
 
 /* `hidden` loses to an author `display` rule; say it explicitly. */
@@ -640,6 +706,124 @@ h4 {
 .stage-range {
   width: 150px;
   accent-color: #5eead4;
+}
+
+/* Parts / Modules: two words, one choice. */
+.stage-modes {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 5px;
+  background: #0d141b;
+}
+
+.stage-mode {
+  padding: 3px 7px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  font: 10.5px/1.2 var(--sans);
+  cursor: pointer;
+}
+
+.stage-mode:hover {
+  color: var(--text);
+}
+
+.stage-mode.is-active {
+  background: #17303a;
+  border-color: #25424d;
+  color: #5eead4;
+}
+
+/* Orientation cube: the only view switcher. */
+.view-cube {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 5px;
+  border-radius: 8px;
+  background: rgba(12, 17, 22, 0.72);
+  border: 1px solid var(--line);
+  backdrop-filter: blur(6px);
+}
+
+.view-cube-svg {
+  width: 96px;
+  height: 96px;
+  overflow: visible;
+  touch-action: none;
+}
+
+.view-cube-face polygon {
+  fill: #1a242e;
+  stroke: #3a4c5e;
+  stroke-width: 1;
+  stroke-linejoin: round;
+  transition: fill 120ms ease;
+}
+
+.view-cube-face.is-left polygon,
+.view-cube-face.is-right polygon {
+  fill: #20343e;
+}
+
+.view-cube-face.is-top polygon,
+.view-cube-face.is-bottom polygon {
+  fill: #26313d;
+}
+
+.view-cube-face {
+  cursor: pointer;
+  outline: none;
+}
+
+.view-cube-face:hover polygon,
+.view-cube-face:focus-visible polygon {
+  fill: #214a4c;
+}
+
+.view-cube-label {
+  fill: #a9bccd;
+  font: 8.5px var(--mono);
+  letter-spacing: 0.06em;
+  text-anchor: middle;
+  dominant-baseline: middle;
+  pointer-events: none;
+}
+
+.view-cube-actions {
+  display: flex;
+  gap: 2px;
+}
+
+.view-cube-action {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.view-cube-action:hover {
+  background: #1c2833;
+  color: var(--text);
+}
+
+.view-cube-action svg {
+  width: 15px;
+  height: 15px;
 }
 
 .stage-views .btn.is-active {

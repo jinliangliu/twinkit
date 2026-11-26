@@ -54,6 +54,38 @@ test('a child inherits its parent motion instead of being pushed twice', () => {
   assertPoint(offsets.get('wheel'), [2 * reach, 0, 0], 'wheel');
 });
 
+test('module mode separates at subassembly boundaries only', () => {
+  const nodes = [
+    node('body', [-1, 0, 0]),
+    node('stem', [1, 0, 0], { parentId: 'body' }),
+    node('handwheel', [0.4, 0.2, 0], { parentId: 'stem' }),
+    node('sensor', [0.2, 0, 0], { parentId: 'body' }),
+  ];
+  const offsets = explodeOffsets(nodes, bounds, 0.35, 'modules');
+
+  assert.ok(magnitude(offsets.get('body')) > 0, 'module root moves');
+  assert.ok(magnitude(offsets.get('stem')) > 0, 'nested module separates from its parent');
+  assertPoint(offsets.get('handwheel'), [0, 0, 0], 'leaf stays bolted to the stem');
+  assertPoint(offsets.get('sensor'), [0, 0, 0], 'leaf stays bolted to the body');
+
+  const parts = explodeOffsets(nodes, bounds, 0.35, 'parts');
+  assert.ok(magnitude(parts.get('handwheel')) > 0, 'parts mode still separates the handwheel');
+});
+
+test('module mode keeps a top-level subtree together', () => {
+  const nodes = [
+    node('arm', [-1, 0, 0]),
+    node('wheel', [2, 0, 0], { parentId: 'arm' }),
+  ];
+
+  const parts = explodeOffsets(nodes, bounds);
+  const modules = explodeOffsets(nodes, bounds, 0.35, 'modules');
+
+  assertPoint(modules.get('arm'), [-reach, 0, 0], 'module root still moves');
+  assertPoint(modules.get('wheel'), [0, 0, 0], 'leaf child has no local offset');
+  assert.notDeepEqual(parts.get('wheel'), modules.get('wheel'), 'parts mode still separates');
+});
+
 test('a local offset is expressed in the parent frame', () => {
   const rotation = [0, Math.SQRT1_2, 0, Math.SQRT1_2]; // 90° about Y
   const offsets = explodeOffsets(

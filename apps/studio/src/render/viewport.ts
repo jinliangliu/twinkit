@@ -44,6 +44,7 @@ import {
   SELECTION_OUTLINE_WGSL,
   toZeroToOneClip,
   unionBoxes,
+  type ExplodeMode,
   type SectionAxis,
 } from '@twinkit/core';
 import type { AssetBounds, AssetManifest, Constraint, Vec3 } from '@twinkit/protocol';
@@ -144,6 +145,8 @@ export class StudioViewport {
   private section: SectionState = { enabled: false, axis: 'y', offset: 0 };
   /** 0 = assembled, 1 = fully separated. */
   private explodeAmount = 0;
+  /** Whether the explosion separates parts or whole top-level modules. */
+  private explodeModeValue: ExplodeMode = 'parts';
   /** Authored/preview local matrix per node, before any explode offset. */
   private readonly baseLocal = new Map<string, Matrix4>();
   private readonly explodeOffset = new Map<string, Vec3>();
@@ -164,6 +167,10 @@ export class StudioViewport {
   onSectionChange: ((state: SectionState) => void) | undefined;
   /** Called when the explode amount changes. */
   onExplodeChange: ((amount: number) => void) | undefined;
+  /** Called when the explosion switches between parts and modules. */
+  onExplodeModeChange: ((mode: ExplodeMode) => void) | undefined;
+  /** Called every frame with the orbit angles, for an orientation gizmo. */
+  onCameraChange: ((camera: { yaw: number; pitch: number }) => void) | undefined;
 
   private constructor(host: HTMLDivElement, device: Device, backend: Backend) {
     this.host = host;
@@ -692,6 +699,11 @@ export class StudioViewport {
    * separates, and a stale offset would push it along its old axis.
    */
   private refreshPresentation(): void {
+    // Measure against the assembled model, not whatever the previous explode
+    // left on screen: otherwise toggling Parts/Modules while exploded feeds
+    // the moved bounds back in and the offsets drift.
+    for (const [nodeId, base] of this.baseLocal) this.groups.get(nodeId)?.setMatrix(base);
+
     const boxes: { min: Vec3; max: Vec3 }[] = [];
     for (const nodeId of this.groups.keys()) {
       const box = this.worldBox(nodeId);
@@ -708,6 +720,8 @@ export class StudioViewport {
         rotation: node.rotation,
       })),
       this.modelBounds,
+      undefined,
+      this.explodeModeValue,
     );
     for (const [nodeId, offset] of offsets) this.explodeOffset.set(nodeId, offset);
   }
@@ -737,6 +751,23 @@ export class StudioViewport {
 
   get explode(): number {
     return this.explodeAmount;
+  }
+
+  get explodeMode(): ExplodeMode {
+    return this.explodeModeValue;
+  }
+
+  /**
+   * Switch between separating every part and lifting whole top-level modules.
+   * Recomputes the offsets first: a module root's offset is the same either
+   * way, but its children's offsets are zero in module mode.
+   */
+  setExplodeMode(mode: ExplodeMode): void {
+    if (mode === this.explodeModeValue) return;
+    this.explodeModeValue = mode;
+    this.refreshPresentation();
+    this.placeAll();
+    this.onExplodeModeChange?.(mode);
   }
 
   /** Separate the parts along the assembly's own axes. Presentation only. */
@@ -773,7 +804,9 @@ export class StudioViewport {
    */
   private updateMeasure(): void {
     const measure = this.measure;
-    if (!measure) {
+    // The anchors are authored positions; during an explosion the parts are
+    // somewhere else, so a line between the assembled points would be a lie.
+    if (!measure || this.explodeAmount > 0) {
       this.hideMeasure();
       return;
     }
@@ -942,6 +975,10 @@ export class StudioViewport {
     if (this.disposed) return;
 
     this.stepTransition(performance.now());
+    this.onCameraChange?.({
+      yaw: this.orbit.yaw,
+      pitch: this.orbit.pitch,
+    });
 
     const { eye, viewProjection } = this.cameraMatrices(width, height, true);
     this.updateOutline(viewProjection, width, height);

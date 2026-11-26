@@ -15,11 +15,13 @@ import {
   worldPose,
 } from '@twinkit/authoring';
 import type { ConstraintKind, DraftNode } from '@twinkit/authoring';
+import type { ExplodeMode } from '@twinkit/core';
 import { parseAssemblyDefinition } from '@twinkit/protocol';
 import type { Vec3 } from '@twinkit/protocol';
 
 import type { StudioApp } from '../app';
 import type { SectionState, StandardView, StudioViewport } from '../render/viewport';
+import { ViewCube } from '../render/view-cube';
 import { badge, button, clear, el, field, numberInput, selectInput } from '../ui/dom';
 
 /** Camera presets, matching the viewer's keys so the two apps feel the same. */
@@ -36,6 +38,14 @@ const VIEWS: { view: StandardView; label: string; key: string }[] = [
 const VIEW_KEYS: Record<string, StandardView> = Object.fromEntries(
   VIEWS.map((item) => [item.key, item.view]),
 ) as Record<string, StandardView>;
+
+/** Icon-only tool for the stage rail; the tooltip carries the name. */
+function toolButton(label: string, tooltip: string, paths: string): HTMLButtonElement {
+  const element = el('button', { class: 'stage-tool', type: 'button', title: tooltip });
+  element.setAttribute('aria-label', label);
+  element.innerHTML = `<svg viewBox="0 0 20 20" aria-hidden="true">${paths}</svg>`;
+  return element;
+}
 
 const CONSTRAINT_LABELS: { value: ConstraintKind; label: string }[] = [
   { value: 'fixed', label: 'Fixed' },
@@ -117,13 +127,16 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
   let viewport: StudioViewport | undefined;
   let viewportError: string | undefined;
+  /** The explode fly-out stays open while the operator tunes it, even at 0. */
+  let explodeOpen = false;
   const treeBody = el('div', { class: 'tree-body' });
   const stage = el('div', { class: 'stage' });
   const overlay = el('div', { class: 'stage-toolbar' });
   const inspector = el('div', { class: 'inspector' });
 
-  // Section and explode live in the stage, next to the geometry they change.
-  // Both are presentation state: nothing here reaches the draft or the twin.
+  // Section and explode live in a left rail, as icons with fly-outs, and the
+  // orientation cube is the only view control. That is the whole viewport
+  // chrome: two tools and one diagram, instead of nine text buttons.
   const dock = el('div', { class: 'stage-dock' });
   const sectionBar = el('div', { class: 'stage-bar section-bar' });
   const sectionAxes = (['x', 'y', 'z'] as const).map((axis) => {
@@ -132,16 +145,37 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     return element;
   });
   const sectionOffset = el('input', { class: 'stage-range section-offset', type: 'range', min: '-1', max: '1', step: '0.01', value: '0', title: 'Move the plane through the model' });
-  sectionBar.append(...sectionAxes, sectionOffset);
+  sectionBar.append(el('span', { class: 'stage-bar-label', text: 'Cut' }), ...sectionAxes, sectionOffset);
   sectionBar.hidden = true;
 
   const explodeBar = el('div', { class: 'stage-bar explode-bar' });
+  const explodeModes = ([
+    ['parts', 'Parts'],
+    ['modules', 'Modules'],
+  ] as const).map(([mode, label]) => {
+    const element = el('button', { class: 'stage-mode', type: 'button', text: label, title: mode === 'parts' ? 'Separate every part' : 'Separate at subassembly boundaries: parts with children stay together' });
+    element.dataset.mode = mode;
+    return element;
+  });
   const explodeRange = el('input', { class: 'stage-range explode-offset', type: 'range', min: '0', max: '1', step: '0.01', value: '0', title: 'How far the parts separate' });
-  explodeBar.append(explodeRange);
+  const moduleHint = el('span', { class: 'stage-bar-note', text: 'Parent parts to form modules' });
+  moduleHint.hidden = true;
+  explodeBar.append(el('span', { class: 'stage-bar-label', text: 'Separate' }), el('div', { class: 'stage-modes' }, ...explodeModes), explodeRange, moduleHint);
   explodeBar.hidden = true;
 
+  const rail = el('div', { class: 'stage-rail' });
+  const sectionButton = toolButton('Section (S)', 'Cut the assembly with a plane', '<path d="M3 3h14v14H3z" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M3 17 17 3v14z" fill="currentColor" opacity=".28"/>');
+  const explodeButton = toolButton('Explode (E)', 'Separate parts or whole modules', '<rect x="3" y="3" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="10" y="7" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="5" y="11" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1.4"/>');
+  rail.append(sectionButton, explodeButton);
+
+  const cube = new ViewCube({
+    onView: (view) => viewport?.setView(view),
+    onIso: () => viewport?.setView('iso'),
+    onFit: () => viewport?.frameAll(true),
+  });
+
   dock.append(sectionBar, explodeBar);
-  stage.append(dock);
+  stage.append(rail, dock, cube.element);
 
   root.append(
     el(
@@ -171,11 +205,15 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       viewport = created;
       created.onSectionChange = (state) => renderSection(state);
       created.onExplodeChange = (amount) => renderExplode(amount);
+      created.onExplodeModeChange = (mode) => renderExplodeMode(mode);
+      created.onCameraChange = (camera) => cube.update(camera.yaw, camera.pitch);
       applyScene();
       created.frameAll();
       renderOverlay();
       renderSection(created.sectionState);
       renderExplode(created.explode);
+      renderExplodeMode(created.explodeMode);
+      cube.update(created.camera.yaw, created.camera.pitch);
       wirePicking(created);
     })
     .catch((error: Error) => {
@@ -368,6 +406,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         visited.add(node.id);
 
         const joint = node.constraint !== 'fixed';
+        const isModule = (byParent.get(node.id)?.length ?? 0) > 0;
         const row = el(
           'div',
           {
@@ -377,7 +416,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
             tabindex: '0',
           },
           el('span', { class: 'tree-name', title: node.id, text: node.id }),
-          el('span', { class: 'tree-badges' }, ...(joint ? [badge(node.constraint === 'revolute' ? 'rev' : 'pris', 'accent')] : []), ...(node.dataBinding ? [badge('bind', 'ok')] : [])),
+          el('span', { class: 'tree-badges' }, ...(isModule ? [badge('mod')] : []), ...(joint ? [badge(node.constraint === 'revolute' ? 'rev' : 'pris', 'accent')] : []), ...(node.dataBinding ? [badge('bind', 'ok')] : [])),
           el(
             'button',
             { class: 'tree-remove', type: 'button', title: `Remove ${node.id}`, text: '×' },
@@ -1010,31 +1049,50 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
   function toggleExplode(): void {
     if (!viewport) return;
-    const next = viewport.explode > 0 ? 0 : 1;
-    viewport.setExplode(next);
-    // Parts move outward; frame them again so none leaves the viewport.
-    if (next > 0) viewport.frameAll(true);
+    explodeOpen = !explodeOpen;
+    if (explodeOpen) {
+      if (viewport.explode === 0) viewport.setExplode(1);
+      // Parts move outward; frame them again so none leaves the viewport.
+      viewport.frameAll(true);
+    } else {
+      viewport.setExplode(0);
+    }
+    renderExplode(viewport.explode);
   }
 
   function renderSection(state: SectionState): void {
     sectionBar.hidden = !state.enabled;
+    sectionButton.classList.toggle('is-active', state.enabled);
     for (const element of sectionAxes) {
       element.classList.toggle('is-active', element.dataset.axis === state.axis);
     }
     if (Number(sectionOffset.value) !== state.offset) sectionOffset.value = String(state.offset);
-    overlay
-      .querySelector<HTMLButtonElement>('button[data-stage="section"]')
-      ?.classList.toggle('is-active', state.enabled);
   }
 
   function renderExplode(amount: number): void {
-    explodeBar.hidden = amount === 0;
+    explodeBar.hidden = !explodeOpen;
+    explodeButton.classList.toggle('is-active', explodeOpen);
     if (Number(explodeRange.value) !== amount) explodeRange.value = String(amount);
-    overlay
-      .querySelector<HTMLButtonElement>('button[data-stage="explode"]')
-      ?.classList.toggle('is-active', amount > 0);
   }
 
+  function renderExplodeMode(mode: ExplodeMode): void {
+    for (const element of explodeModes) {
+      element.classList.toggle('is-active', element.dataset.mode === mode);
+    }
+    // Without a parent there is no boundary to separate at; say why instead of
+    // letting Modules look identical to Parts.
+    const hasModule = store.state.draft.nodes.some((node) => node.parentId);
+    moduleHint.hidden = !(mode === 'modules' && !hasModule);
+  }
+
+  sectionButton.addEventListener('click', toggleSection);
+  explodeButton.addEventListener('click', toggleExplode);
+
+  for (const element of explodeModes) {
+    element.addEventListener('click', () => {
+      viewport?.setExplodeMode(element.dataset.mode as ExplodeMode);
+    });
+  }
   for (const element of sectionAxes) {
     element.addEventListener('click', () => {
       viewport?.setSection({ axis: element.dataset.axis as SectionState['axis'], enabled: true });
@@ -1049,50 +1107,17 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
   function renderOverlay(): void {
     clear(overlay);
-    if (viewportError) {
-      overlay.append(
-        el(
-          'div',
-          { class: 'stage-error' },
-          el('strong', { text: 'Renderer unavailable' }),
-          el('p', { text: viewportError }),
-          el('p', { class: 'muted', text: 'Studio needs WebGL2. The library and publish panel still work.' }),
-        ),
-      );
-      return;
-    }
-
-    const selected = store.selected;
-    const sectionButton = button('Section', toggleSection, 'ghost', 'Cut the assembly with a plane (S)');
-    sectionButton.dataset.stage = 'section';
-    const explodeButton = button('Explode', toggleExplode, 'ghost', 'Separate the parts (E)');
-    explodeButton.dataset.stage = 'explode';
+    if (!viewportError) return;
 
     overlay.append(
-      el('div', { class: 'stage-actions' },
-        el('div', { class: 'stage-views' },
-          ...VIEWS.map((item) =>
-            button(item.label, () => viewport?.setView(item.view), 'ghost', `${item.label} view (${item.key})`),
-          ),
-          button('Fit', () => viewport?.frameAll(true), 'ghost', 'Frame every part (Home)'),
-          sectionButton,
-          explodeButton,
-        ),
-        selected
-          ? button('Focus node', () => {
-              const world = worldPose(store.state.draft, selected.id);
-              viewport?.focus(world.position);
-            }, 'ghost')
-          : el('span'),
+      el(
+        'div',
+        { class: 'stage-error' },
+        el('strong', { text: 'Renderer unavailable' }),
+        el('p', { text: viewportError }),
+        el('p', { class: 'muted', text: 'Studio needs WebGL2. The library and publish panel still work.' }),
       ),
-      el('div', { class: 'stage-hint', text: 'Drag to orbit · wheel to zoom' }),
     );
-
-    // A rebuild drops the class; restore it from the viewport's own state.
-    if (viewport) {
-      renderSection(viewport.sectionState);
-      renderExplode(viewport.explode);
-    }
   }
 
   // ------------------------------------------------------------------ wiring
@@ -1108,6 +1133,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     renderInspector();
     renderOverlay();
     applyScene();
+    if (viewport) renderExplodeMode(viewport.explodeMode);
   }
 
   renderAll();

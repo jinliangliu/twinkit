@@ -16,7 +16,8 @@ on its own or the whole asset tree can be imported; imported children are grafte
 parents, so an import arrives in the same shape as the source CAD.
 
 **Assembly workspace** is a scene tree, a viewport and an inspector over the same draft object. The
-tree shows parent/child structure and badges for joints and bindings. In the viewport, clicking a part
+tree shows parent/child structure and badges for modules (a part with children), joints and bindings.
+In the viewport, clicking a part
 selects it and hovering marks it as clickable; the test is a ray against each part's world bounding
 box, which is enough to pick a part but not to measure one. The selected part is redrawn as an
 enlarged back-face shell after the scene, so the outline respects depth: a part in front hides it, and
@@ -24,6 +25,12 @@ the shell is clipped by the same section plane as the geometry. Clicking empty s
 selection. The inspector edits the parent, position, authored rotation, joint type, axis, travel
 limits and telemetry signal. Selecting a joint also reveals a preview slider that poses the part
 without touching the document: a revolute joint turns by degrees, a prismatic joint slides by metres.
+
+**View** is a single orientation cube in the bottom-right, not a row of view buttons. Click the face
+you want to look at; the cube is projected with the camera's own view matrix, so it always shows the
+current orientation. The two small icons underneath return to isometric and fit the visible parts.
+`1`–`7` and `Home` still work for operators who prefer keys, but the cube is the primary control and
+the only view chrome on screen.
 
 **Snap** sits under the node editor and appears when the selected part has anchors. Choose one of its
 anchors, choose an anchor on another part, press **Snap**: the part moves so the two points coincide
@@ -36,13 +43,22 @@ straight-line distance, in millimetres below a metre and metres above, plus the 
 Both anchors may sit on one part. Measuring between anchors rather than picked points is deliberate:
 a point on a mesh is a point on a tessellation, and reporting it as an engineering distance would
 imply a tolerance nobody specified. Nothing is written to the document — a measurement describes the
-model, it is not part of it.
+model, it is not part of it. The line is hidden while the model is exploded: its endpoints are
+authored positions, and the parts are no longer there.
 
-**Section** (`S`) cuts the assembly with an axis-aligned plane; the slider moves it through the model
-and the axis buttons choose X, Y or Z. **Explode** (`E`) separates the parts along the line from the
-assembly centre to each part, scaled to the model's radius. Both are presentation state: the draft,
-the published document and the twin never see them. They use the same maths as the viewer
-(`@twinkit/core` presentation helpers), so a cut designed here looks the same to an operator.
+**Section** (`S`) and **Explode** (`E`) live as two icons in the left rail; their fly-outs open beside
+it instead of filling a toolbar. Section cuts with an axis-aligned plane — the slider moves it through
+the model, the axis buttons choose X, Y or Z. Explode has two modes:
+
+- **Parts** separates every node along the line from the assembly centre to that part, scaled to the
+  model's radius.
+- **Modules** separates at subassembly boundaries. A part with children is a module, and its leaf
+  parts stay bolted to it: the handwheel travels with the stem, the sensor with the body. To build a
+  module, reparent its parts under one node in the tree; the `mod` badge marks it.
+
+Both are presentation state: the draft, the published document and the twin never see them. They use
+the same maths as the viewer (`@twinkit/core` presentation helpers), so a cut designed here looks the
+same to an operator.
 
 **Undo/redo** covers every draft edit — adding and removing parts, reparenting, numeric fields, joint
 settings, and opening a document. `Ctrl+Z` steps back, `Ctrl+Shift+Z` (or `Ctrl+Y`) steps forward, and

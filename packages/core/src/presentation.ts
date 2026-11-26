@@ -23,6 +23,16 @@ export interface Box {
 }
 
 export type SectionAxis = 'x' | 'y' | 'z';
+
+/**
+ * What the explosion moves.
+ *
+ * `parts` separates every node individually. `modules` separates at module
+ * boundaries — a node with children is a subassembly, and its leaf parts stay
+ * bolted to it. The handwheel travels with the stem, the stem lifts off the
+ * body, and a one-part module still moves on its own.
+ */
+export type ExplodeMode = 'parts' | 'modules';
 /** The authored placement of a part, flattened for the explode maths. */
 export interface ExplodeNode {
   id: string;
@@ -77,8 +87,31 @@ export function explodeOffsets(
   nodes: readonly ExplodeNode[],
   bounds: Box | undefined,
   spread = 0.35,
+  mode: ExplodeMode = 'parts',
 ): Map<string, Vec3> {
   const { center, radius } = centerAndRadius(bounds);
+
+  // A module is a node with children: a subassembly. Leaves stay with their
+  // nearest module root; a root leaf is a module of one.
+  const childCount = new Map<string, number>();
+  for (const node of nodes) {
+    if (node.parentId) childCount.set(node.parentId, (childCount.get(node.parentId) ?? 0) + 1);
+  }
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const isModuleRoot = (node: ExplodeNode): boolean =>
+    !node.parentId || (childCount.get(node.id) ?? 0) > 0;
+
+  const moduleRootOf = (node: ExplodeNode): ExplodeNode => {
+    let current = node;
+    const guard = new Set<string>();
+    while (current.parentId && !isModuleRoot(current) && !guard.has(current.id)) {
+      guard.add(current.id);
+      const parent = byId.get(current.parentId);
+      if (!parent) break;
+      current = parent;
+    }
+    return current;
+  };
 
   // Authored world transforms, in declaration order (parents come first).
   const world = new Map<string, { position: Vec3; rotation: Quat }>();
@@ -112,12 +145,22 @@ export function explodeOffsets(
 
   const offsets = new Map<string, Vec3>();
   for (const node of nodes) {
-    const parentId = node.parentId;
-    const parentPose = parentId ? world.get(parentId) : undefined;
+    if (mode === 'modules' && !isModuleRoot(node)) {
+      // Leaf parts inherit the whole module's translation.
+      offsets.set(node.id, [0, 0, 0]);
+      continue;
+    }
+
+    const parentModule = node.parentId ? byId.get(node.parentId) : undefined;
+    const parentRoot = parentModule ? moduleRootOf(parentModule) : undefined;
+    // Parts mode subtracts the immediate parent so every node separates by its
+    // own share. Modules mode subtracts the parent *module*, so a module stays
+    // rigid and only its boundary moves.
+    const reference = mode === 'parts' ? parentModule : parentRoot;
     const own = worldOffset.get(node.id) ?? ([0, 0, 0] as Vec3);
-    const inherited = parentId ? (worldOffset.get(parentId) ?? ([0, 0, 0] as Vec3)) : ([0, 0, 0] as Vec3);
+    const inherited = reference ? (worldOffset.get(reference.id) ?? ([0, 0, 0] as Vec3)) : ([0, 0, 0] as Vec3);
     const delta: Vec3 = [own[0] - inherited[0], own[1] - inherited[1], own[2] - inherited[2]];
-    const rotation = parentPose?.rotation ?? ([0, 0, 0, 1] as Quat);
+    const rotation = reference ? (world.get(reference.id)?.rotation ?? node.rotation) : ([0, 0, 0, 1] as Quat);
     offsets.set(node.id, rotateVectorByQuaternion(conjugateQuaternion(rotation), delta));
   }
   return offsets;
