@@ -1,0 +1,54 @@
+# TwinKit
+
+> WebGPU-powered open source toolkit for industrial digital twins: STEP to Draco GLB,
+> versioned assembly definitions, a twin service, and Studio/viewer frontends.
+
+TwinKit is an Apache-2.0 TypeScript monorepo. The protocol package is the contract;
+`core` owns scene, joint and presentation maths; `authoring` owns the design-time draft;
+`runtime`, `registry` and the twin service run published definitions. The MCP server exposes
+the same operations to agents. Nothing in this project commands equipment.
+
+## Docs
+
+- [TwinKit](/): What TwinKit is, the package map and the safety boundary
+- [Getting started](/guide/getting-started): Install, build, and run Studio, viewer and registry
+- [Studio](/guide/studio): Authoring: tree, viewport, snap, measure, section, publish
+- [Asset pipeline](/guide/asset-pipeline): STEP to Draco GLB plus a validated asset manifest
+- [Live telemetry](/guide/telemetry): WebSocket telemetry, reconnect, staleness and simulation
+- [Deployment: registry and twin](/guide/deployment): Registry, twin, nginx, WebGPU secure contexts
+- [Agent access (MCP)](/guide/mcp): What the MCP server does and the loop an agent runs
+- [MCP tool reference](/guide/mcp-tools): Every MCP tool, parameter and annotation
+- [Architecture](/guide/architecture): Package boundaries and rendering model
+
+## Also useful
+
+- [TwinKit Architecture](https://github.com/jinliangliu/twinkit/blob/main/ARCHITECTURE.md): Long-form architecture: principles, package boundaries, data flow
+- [@twinkit/mcp](https://github.com/jinliangliu/twinkit/blob/main/packages/mcp/README.md): MCP tools, resources and prompts, with CLI and HTTP usage
+- [@twinkit/core](https://github.com/jinliangliu/twinkit/blob/main/packages/core/README.md): Scene graph, joint and presentation maths
+- [@twinkit/authoring](https://github.com/jinliangliu/twinkit/blob/main/packages/authoring/README.md): The DOM-free design-time draft model
+- [TwinKit viewer](https://github.com/jinliangliu/twinkit/blob/main/apps/viewer/README.md): The read-only viewer and its controls
+
+## MCP tools
+
+Start with `twinkit_workspace_summary`, then `twinkit_open_assembly`. Descriptions and
+parameters are in [the tool reference](/guide/mcp-tools).
+
+- `twinkit_workspace_summary` — List the assembly definitions and asset manifests indexed under the workspace root, report files that failed to load, and state the safety posture.
+- `twinkit_list_assets` — List every asset in the library: assetId, version, triangle count, node count, GLB size and whether the GLB file exists.
+- `twinkit_inspect_asset` — Return the full manifest for one asset, including the STEP/glTF node tree.
+- `twinkit_validate_definition` — Validate an inline Assembly_Definition document against the protocol contract and return every issue with a JSON path, so a bad quaternion or a dangling parentId is reported precisely instead of failing at load time.
+- `twinkit_open_assembly` — Validate a definition, resolve every node against the asset library, build the scene graph and make it the active assembly for joint and telemetry tools.
+- `twinkit_read_joints` — Return the current simulated joint value (degrees for revolute, metres for prismatic), local position, local rotation quaternion and local matrix for every node of the active assembly.
+- `twinkit_set_joint` — Move one joint to an absolute value, clamped to its declared limits: degrees for a revolute joint, metres for a prismatic one.
+- `twinkit_simulate_telemetry` — Apply a fabricated telemetry value to every node bound to a signal (for example "PLC.valve_01_status"), pose them and return what moved.
+- `twinkit_draft_control_request` — Build a protocol-shaped control request (type, nodeId, command, value, nonce) for a human or backend to approve.
+- `twinkit_compute_joint_rotation` — Pure math helper: turn an axis and an angle in degrees into a unit quaternion [x, y, z, w] and a column-major 4x4 local matrix, optionally composed onto an authored rotation.
+- `twinkit_convert_step` — Run the TwinKit asset pipeline on a STEP/STP (or glTF) file inside the workspace: emits a Draco-compressed model.glb plus a validated asset.manifest.json, then registers the asset.
+
+## Full text
+
+- [llms-full.txt](/llms-full.txt): every guide above in one file, ready to paste into a context.
+
+## Source
+
+- [GitHub repository](https://github.com/jinliangliu/twinkit)

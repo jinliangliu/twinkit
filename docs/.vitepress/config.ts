@@ -22,6 +22,7 @@ export default defineConfig({
           { text: 'Live telemetry', link: '/guide/telemetry' },
           { text: 'Deployment', link: '/guide/deployment' },
           { text: 'Agent access (MCP)', link: '/guide/mcp' },
+          { text: 'MCP tool reference', link: '/guide/mcp-tools' },
           { text: 'Architecture', link: '/guide/architecture' },
         ],
       },

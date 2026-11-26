@@ -6,6 +6,8 @@ resolve every asset binding, pose a joint, replay a telemetry frame.
 
 The reference for every tool, resource and flag is
 [`packages/mcp/README.md`](https://github.com/jinliangliu/twinkit/blob/main/packages/mcp/README.md).
+The [MCP tool reference](/guide/mcp-tools) is generated from the registration call the server uses,
+so titles, descriptions, parameters and annotations cannot drift from what an agent receives.
 This page is the short version.
 
 ## Why an MCP server at all
