@@ -14,6 +14,7 @@ import {
   lastKeyTime,
   measureAnchors,
   motionOf,
+  occurrenceCode,
   serializeDefinition,
   trackOf,
   worldPose,
@@ -189,8 +190,8 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   const treeSearch = el('input', {
     class: 'input tree-search',
     type: 'search',
-    placeholder: 'Filter nodes by name…',
-    'aria-label': 'Filter scene tree nodes by name',
+    placeholder: 'Filter by name or occurrence id…',
+    'aria-label': 'Filter scene tree nodes by name or occurrence id',
     value: treeView.query,
   });
   const treeResultCount = el('span', { class: 'tree-result-count' });
@@ -863,23 +864,25 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     syncFoldAllButton();
   });
 
-  /** Apply a query change and keep selection in sync with the visible matches.
-   * "Search is locate": the first genuine match becomes the selected node and
-   * the camera focuses on it, so the inspector and viewport both follow it.
-   * Ancestors are shown only as path context and are never auto-selected.
-   * Clearing the filter keeps the located node — it is now the working
-   * selection, and silently reverting it would discard the user's context. */
+  /**
+   * Apply a query change.
+   *
+   * Searching is navigation, not editing: typing must never move the selection,
+   * because the selection is what `Apply`, `Remove node` and `Add this joint`
+   * act on. The filter narrows the tree and highlights the matched text; the
+   * operator clicks the row they actually mean.
+   *
+   * Clearing the filter reveals the current selection again, expanding its
+   * ancestors: the located part is where the user left it, not wherever the
+   * scroll happens to be.
+   */
   function applyQuery(next: string): void {
     const wasFiltering = treeView.query.trim() !== '';
     treeView.query = next;
     treeSearch.value = next;
-    const filter = matchingNodeIds(next);
 
     let revealId: string | undefined;
     if (!next.trim() && wasFiltering) {
-      // The located node stays selected (see above). Reveal it in the tree so
-      // all three panels agree: expand its ancestor chain, ignoring the fold
-      // state that hid it. Keep focus in the search box for continued typing.
       const selected = store.state.selectedId;
       if (selected) {
         const byId = new Map(store.state.draft.nodes.map((node) => [node.id, node]));
@@ -892,16 +895,6 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       }
     }
 
-    if (filter && filter.matched.size > 0) {
-      const first = store.state.draft.nodes.find((node) => filter.matched.has(node.id));
-      if (first && first.id !== store.state.selectedId) {
-        store.select(first.id); // sync() -> renderAll -> inspector + applyScene
-        // focus(nodeId) uses the part's world box from the mounted asset. The
-        // draft transform is origin-only for imported parts, so focusing on
-        // worldPose() would merely zoom the origin instead of the part.
-        viewport?.focus(first.id);
-      }
-    }
     renderTree();
     syncFoldAllButton();
     if (revealId) {
@@ -930,7 +923,12 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     const byId = new Map(nodes.map((node) => [node.id, node]));
     const matched = new Set<string>();
     for (const node of nodes) {
-      if (node.id.toLowerCase().includes(q)) matched.add(node.id);
+      // The tree shows labels, but a label is not an identity: 32 parts of the
+      // pressure-regulation skid are `unnamed`. Searching the occurrence id is
+      // how a part named in a ticket or a script becomes selectable here.
+      if (node.id.toLowerCase().includes(q) || node.assetNodeId?.toLowerCase().includes(q)) {
+        matched.add(node.id);
+      }
     }
     const visible = new Set<string>();
     for (const id of matched) {
@@ -944,16 +942,16 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   }
 
   /** Highlight the matching substring inside a node name. */
-  function nameWithHighlight(id: string, query: string): HTMLElement {
+  function nameWithHighlight(label: string, title: string, query: string): HTMLElement {
     const q = query.trim();
-    if (!q) return el('span', { class: 'tree-name', title: id, text: id });
-    const at = id.toLowerCase().indexOf(q.toLowerCase());
-    if (at < 0) return el('span', { class: 'tree-name', title: id, text: id });
-    const span = el('span', { class: 'tree-name', title: id });
+    if (!q) return el('span', { class: 'tree-name', title, text: label });
+    const at = label.toLowerCase().indexOf(q.toLowerCase());
+    if (at < 0) return el('span', { class: 'tree-name', title, text: label });
+    const span = el('span', { class: 'tree-name', title });
     span.append(
-      document.createTextNode(id.slice(0, at)),
-      el('mark', { class: 'tree-match', text: id.slice(at, at + q.length) }),
-      document.createTextNode(id.slice(at + q.length)),
+      document.createTextNode(label.slice(0, at)),
+      el('mark', { class: 'tree-match', text: label.slice(at, at + q.length) }),
+      document.createTextNode(label.slice(at + q.length)),
     );
     return span;
   }
@@ -1064,6 +1062,18 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         if (animated) dots.push(el('i', { class: 'tree-dot is-act', title: 'Drives the action sequence' }));
         if (node.dataBinding) dots.push(el('i', { class: 'tree-dot is-bind', title: node.dataBinding }));
 
+        // `dn80_vana_flan_2_9f207f10` is a label with an occurrence code glued
+        // to it. Split them: the label scans, the code is what distinguishes
+        // the five identical valves, and it must not live inside the ellipsis.
+        const suffix = node.assetNodeId ? occurrenceCode(node.assetNodeId) : '';
+        const code = suffix && node.id.endsWith(`_${suffix}`) ? suffix : '';
+        const label = code ? node.id.slice(0, -(code.length + 1)) : node.id;
+        const title = node.assetNodeId ? `${node.id} · ${node.assetNodeId}` : node.id;
+        // A query that matches the id must light up the id, not the label: the
+        // label did not match, and a silent hit reads as "search is broken".
+        const query = treeView.query.trim().toLowerCase();
+        const codeHit = Boolean(code && query && node.assetNodeId?.toLowerCase().includes(query));
+
         const row = el(
           'div',
           {
@@ -1087,7 +1097,11 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
               )
             : el('span', { class: 'tree-fold-spacer' }),
           nodeIcon(node, hasChildren),
-          nameWithHighlight(node.id, treeView.query),
+          nameWithHighlight(label, title, treeView.query),
+          // The code sits against the label it disambiguates, not at the far
+          // edge of the panel: across 95 rows, a 200 px gap makes the pair
+          // unreadable. The name shrinks (ellipsis) before the code gives way.
+          code ? el('code', { class: `tree-code${codeHit ? ' is-match' : ''}`, title: `Occurrence ${node.assetNodeId}`, text: code }) : null,
           el('span', { class: 'tree-badges' }, ...dots),
           el(
             'button',
@@ -1142,7 +1156,8 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
     // Filter status lives in the bar, above the scrollable tree.
     if (filter) {
-      treeResultCount.textContent = `${filter.matched.size} matches`;
+      const count = filter.matched.size;
+      treeResultCount.textContent = `${count} ${count === 1 ? 'match' : 'matches'}`;
       treeResultCount.hidden = false;
     } else {
       treeResultCount.hidden = true;
@@ -1262,6 +1277,31 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
   function section(title: string, ...children: (HTMLElement | string)[]): HTMLElement {
     return el('section', { class: 'inspector-section' }, el('h3', { class: 'section-title', text: title }), ...children);
+  }
+
+  /**
+   * The occurrence id is what motion tracks, anchors and the twin bind to, so
+   * it must leave the editor intact. Retyping 36 characters from a screenshot
+   * is not a workflow.
+   */
+  function copyOccurrence(id: string): HTMLElement {
+    const control = el(
+      'button',
+      { class: 'copy-code', type: 'button', title: `Copy ${id}`, 'aria-label': `Copy occurrence id ${id}` },
+      el('code', { text: id }),
+    );
+    control.addEventListener('click', () => {
+      const write = navigator.clipboard?.writeText(id);
+      if (!write) {
+        app.toast('Clipboard unavailable in this browser', 'error');
+        return;
+      }
+      void write.then(
+        () => app.toast('Occurrence id copied'),
+        () => app.toast('Clipboard blocked by the browser', 'error'),
+      );
+    });
+    return control;
   }
 
   function assemblySection(): HTMLElement {
@@ -1615,7 +1655,13 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       section(
         'Node',
         el('div', { class: 'node-title' }, el('code', { text: node.id }), badge(node.constraint, node.constraint === 'fixed' ? 'neutral' : 'accent')),
-        el('p', { class: 'muted note', text: `${node.assetId}${node.assetNodeId ? ` / ${node.assetNodeId}` : ''}` }),
+        el(
+          'p',
+          { class: 'muted note node-source' },
+          el('span', { text: node.assetId }),
+          node.assetNodeId ? el('span', { text: ' / ' }) : null,
+          node.assetNodeId ? copyOccurrence(node.assetNodeId) : null,
+        ),
         field('Parent', parentSelect),
         field('Position (m)', positionRow(node)),
         field('Authored rotation (°)', rotationEditor(node)),

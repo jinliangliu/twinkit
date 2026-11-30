@@ -93,6 +93,32 @@ test('distinct occurrences of same-name parts keep their own bindings and offset
   assert.deepEqual(child.position, [0, 0.5, 0]);
 });
 
+test('repeated and unnamed CAD labels carry the occurrence code, not an import counter', () => {
+  const [root, a, b] = valveManifest.nodes;
+  const entry = buildCatalog([{
+    ...valveManifest,
+    anchors: [],
+    nodes: [root, a, b].map((node) => ({ ...node, name: 'unnamed' })),
+  }]).entries[0];
+  const draft = createDraft();
+  const assetRoot = addAssetInstance(draft, entry, { partId: root.id });
+  const first = addAssetInstance(draft, entry, { partId: a.id });
+  const second = addAssetInstance(draft, entry, { partId: b.id });
+
+  // An unnamed STEP root is the most visible row of a 95-node tree; the asset
+  // name is the only label that means anything there.
+  assert.equal(assetRoot.id, 'twinkit_demo_valve');
+  assert.match(first.id, /^unnamed_[a-z0-9]{8}$/);
+  assert.notEqual(first.id, second.id, 'two `unnamed` parts must stay distinguishable');
+
+  // Stability, not cosmetics: the old `-2` counter shifted every later node
+  // when an earlier sibling was deleted, so a motion track could silently end
+  // up driving a different valve. An occurrence code cannot shift.
+  removeNode(draft, first.id);
+  const again = addAssetInstance(draft, entry, { partId: a.id });
+  assert.equal(again.id, first.id);
+});
+
 test('reparenting keeps the node where it is in the world', () => {
   const draft = createDraft({ assemblyId: 'station' });
   const body = addAssetInstance(draft, valve, { partId: 'valve_body_01' });

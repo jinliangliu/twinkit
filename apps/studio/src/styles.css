@@ -541,6 +541,89 @@ h4 {
   text-align: right;
 }
 
+/* ------------------------------------------------- asset-library parts list */
+
+/* One line per fact: the name answers "what is it", the occurrence id answers
+   "which one". They must not compete for the same 20 characters. */
+.part-name code {
+  font-size: 11.5px;
+}
+
+.part-occ {
+  margin-top: 2px;
+}
+
+.part-occ code {
+  font-size: 10px;
+  color: var(--text-dim);
+  letter-spacing: 0.2px;
+}
+
+/* 95 rows of dashed underlines would read as noise; the table gets the hover
+   cue and the copy cursor instead of the inspector's persistent affordance. */
+.part-occ .copy-code {
+  border-bottom: none;
+}
+
+.part-occ .copy-code:hover code,
+.part-occ .copy-code:focus-visible code {
+  color: var(--accent);
+}
+
+.parts-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+}
+
+.parts-filter .input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  font-size: 11px;
+}
+
+.parts-hint {
+  margin: 0 0 8px;
+}
+
+.parts-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 0;
+}
+
+.parts-empty p {
+  margin: 0;
+  color: var(--text);
+}
+
+/* Click-to-copy: dashed underline says "this text is actionable" without
+   turning an id into a button that competes with the primary action. */
+.copy-code {
+  display: inline;
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: copy;
+  border-bottom: 1px dashed currentColor;
+}
+
+.copy-code:hover,
+.copy-code:focus-visible {
+  color: var(--accent);
+  outline: none;
+}
+
+.node-source .copy-code code {
+  color: var(--text-dim);
+  font-size: 10.5px;
+}
+
 .note {
   font-size: 11.5px;
   line-height: 1.5;
@@ -729,6 +812,10 @@ h4 {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  /* Take only the width the label needs, then shrink. Growing would push the
+     occurrence code out of the row on long CAD names. */
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .tree-badges {
@@ -736,6 +823,30 @@ h4 {
   align-items: center;
   gap: 4px;
   margin-left: auto;
+  flex: none;
+}
+
+/* Occurrence code: the identity half of `dn80_vana_flan_2_9f207f10`. A tag, not
+   a whisper — 95 rows of 9px grey text is a code nobody can compare. */
+.tree-code {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--text-dim);
+  background: rgba(148, 163, 184, 0.13);
+  border-radius: 3px;
+  padding: 1px 4px;
+  letter-spacing: 0.2px;
+  flex: none;
+  margin-left: 2px;
+}
+
+.tree-code.is-match {
+  color: var(--accent);
+  background: rgba(79, 209, 197, 0.18);
+}
+
+.tree-row.is-selected .tree-code {
+  color: var(--text);
 }
 
 .tree-dot {

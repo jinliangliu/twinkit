@@ -4,7 +4,7 @@
  * Design-time only: it lists what the pipeline produced, and what a part's
  * authored offset is. It never reads telemetry and never opens a socket.
  */
-import type { CatalogPart } from '@twinkit/authoring';
+import { occurrenceCode, partDisplayName, type CatalogPart } from '@twinkit/authoring';
 
 import type { StudioApp } from '../app';
 import type { LibraryAsset } from '../library';
@@ -14,6 +14,8 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
   const { store } = app;
   let selectedId = store.state.catalog[0]?.assetId;
   let filter = '';
+  /** Per-asset part filter. Reset on selection: a query from another asset's parts means nothing here. */
+  let partFilter = '';
   const checkedIds = new Set<string>();
   const selectionCount = el('span', { class: 'asset-selection-count', role: 'status', 'aria-live': 'polite' });
   const selectionError = el('p', { class: 'issue', role: 'alert' });
@@ -127,6 +129,8 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
       // and drop keyboard focus. Toggle the active class in place instead.
       card.addEventListener('click', () => {
         selectedId = entry.assetId;
+        // A query typed for another asset's parts means nothing here.
+        partFilter = '';
         for (const other of list.querySelectorAll('.asset-card')) {
           other.classList.toggle('is-active', other === card);
         }
@@ -149,22 +153,186 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
     return el('div', { class: 'kv' }, el('span', { class: 'kv-key', text: label }), el('span', { class: 'kv-value', text: value }));
   }
 
-  function partRow(entry: LibraryAsset, part: CatalogPart): HTMLElement {
+  /** Wrap the fragment the query matched, so a row says *why* it is here. */
+  function appendMarked(node: HTMLElement, text: string, query: string): void {
+    const q = query.trim();
+    const at = q ? text.toLowerCase().indexOf(q) : -1;
+    if (at < 0) {
+      node.textContent = text;
+      return;
+    }
+    node.append(
+      document.createTextNode(text.slice(0, at)),
+      el('mark', { class: 'tree-match', text: text.slice(at, at + q.length) }),
+      document.createTextNode(text.slice(at + q.length)),
+    );
+  }
+
+  /** The occurrence id is the only stable handle on a part; make it copyable. */
+  function copyableId(id: string, label: string, query: string): HTMLElement {
+    const code = el('code', {});
+    appendMarked(code, label, query);
+    const control = el(
+      'button',
+      { class: 'copy-code', type: 'button', title: `Copy ${id}`, 'aria-label': `Copy occurrence id ${id}` },
+      code,
+    );
+    control.addEventListener('click', () => {
+      const write = navigator.clipboard?.writeText(id);
+      if (!write) {
+        app.toast('Clipboard unavailable in this browser', 'error');
+        return;
+      }
+      void write.then(
+        () => app.toast('Occurrence id copied'),
+        () => app.toast('Clipboard blocked by the browser', 'error'),
+      );
+    });
+    return control;
+  }
+
+  function partRow(entry: LibraryAsset, part: CatalogPart, query: string, depth: number): HTMLElement {
     const hasChildren = entry.manifest.nodes.some((node) => node.parentId === part.id);
-    const add = button(hasChildren ? 'Add whole' : 'Add', () => addPart(entry, part), 'ghost');
-    add.disabled = app.creatingDocument;
-    add.title = hasChildren
-      ? 'Add this subtree as one scene node. Use Add all parts for an exploded view of individual parts.'
-      : 'Add this part to the assembly';
+    // One GLB node cannot be rendered twice: `publish` rejects a second
+    // reference. Say so on the row instead of letting the click create a
+    // duplicate the preflight has to explain later.
+    const placed = !app.creatingDocument && store.state.draft.nodes.some(
+      (node) => node.assetId === entry.assetId && (node.assetNodeId ?? entry.manifest.rootId) === part.id,
+    );
+    const add = button(
+      placed ? 'In assembly' : hasChildren ? 'Add whole' : 'Add',
+      () => addPart(entry, part),
+      'ghost',
+    );
+    add.disabled = app.creatingDocument || placed;
+    add.title = placed
+      ? 'Already placed in this document. Select it in the scene tree to edit it.'
+      : hasChildren
+        ? 'Add this subtree as one scene node. Use Add all parts for an exploded view of individual parts.'
+        : 'Add this part to the assembly';
     add.classList.add('btn-compact');
+    // A CAD export repeats names and writes `unnamed` where it has none, so the
+    // occurrence id is the only thing that tells those rows apart. It gets its
+    // own line: the name answers "what is it", the id answers "which one".
+    const occurrence = part.id.startsWith('occ_') ? `occ_${occurrenceCode(part.id)}` : part.id;
+    const indent = depth > 0 ? { style: `padding-left:${depth * 12}px` } : {};
+    const name = el('code', {});
+    appendMarked(name, partDisplayName(entry, part), query);
     return el(
       'tr',
       {},
-      el('td', {}, el('code', { text: part.name ?? part.id })),
+      el(
+        'td',
+        {},
+        el('div', { class: 'part-name', ...indent }, name),
+        el('div', { class: 'part-occ', ...indent }, copyableId(part.id, occurrence, query)),
+      ),
       el('td', {}, badge(part.kind, part.kind === 'part' ? 'neutral' : 'accent')),
       el('td', { class: 'num', text: part.offset.map((value) => value.toFixed(2)).join(', ') }),
       el('td', { class: 'num', text: part.meshIndex === null ? '—' : String(part.meshIndex) }),
       el('td', { class: 'right' }, add),
+    );
+  }
+
+  /**
+   * Parts table with its own filter.
+   *
+   * A skid carries ~95 parts, of which 32 are literally `unnamed`; without a
+   * filter the only way to add the right flange is to scroll and guess. The
+   * filter matches the occurrence id as well as the name, so a part pasted
+   * from a script or an issue can be located here.
+   */
+  function partsSection(entry: LibraryAsset): HTMLElement {
+    const parts = entry.parts;
+    const body = el('tbody', {});
+    const count = el('span', { class: 'tree-result-count', role: 'status', 'aria-live': 'polite' });
+    const input = el('input', {
+      class: 'input',
+      type: 'search',
+      placeholder: 'Filter parts by name or occurrence id…',
+      value: partFilter,
+      'aria-label': 'Filter parts by name or occurrence id',
+    });
+    const resetFilter = (): void => {
+      partFilter = '';
+      input.value = '';
+      draw();
+      input.focus();
+    };
+    const clearFilter = button('Clear', resetFilter, 'ghost');
+    clearFilter.classList.add('btn-compact');
+    clearFilter.title = 'Clear the part filter';
+
+    // Depth from the manifest, not from row order: a sub-assembly owns the rows
+    // that follow it, and 95 flat rows hide that structure.
+    const parents = new Map(entry.manifest.nodes.map((node) => [node.id, node.parentId]));
+    const depthOf = (id: string): number => {
+      let depth = 0;
+      let cursor = parents.get(id);
+      while (cursor && depth < 64) {
+        depth += 1;
+        cursor = parents.get(cursor);
+      }
+      return depth;
+    };
+
+    const draw = (): void => {
+      clear(body);
+      const query = partFilter.trim().toLowerCase();
+      const rows = query
+        ? parts.filter((part) =>
+            `${partDisplayName(entry, part)} ${part.id}`.toLowerCase().includes(query))
+        : parts;
+      // Indentation describes ownership, so it only makes sense while the
+      // parents are on screen. A filtered row is not "under" anything visible.
+      body.append(...rows.map((part) => partRow(entry, part, query, query ? 0 : depthOf(part.id))));
+      if (rows.length === 0) {
+        body.append(
+          el(
+            'tr',
+            {},
+            el(
+              'td',
+              { colspan: '5' },
+              el(
+                'div',
+                { class: 'parts-empty' },
+                el('p', { text: `No part matches “${partFilter.trim()}”.` }),
+                el('p', { class: 'muted note', text: 'Search a name, or the occ_… id printed under each part.' }),
+              ),
+            ),
+          ),
+        );
+      }
+      count.textContent = query ? `${rows.length} of ${parts.length}` : '';
+      clearFilter.hidden = !query;
+    };
+
+    input.addEventListener('input', () => {
+      partFilter = input.value;
+      draw();
+    });
+    draw();
+
+    return el(
+      'div',
+      {},
+      el('h3', { class: 'section-title', text: `Parts (${parts.length})` }),
+      el('div', { class: 'parts-filter' }, input, count, clearFilter),
+      el('p', {
+        class: 'muted note parts-hint',
+        text: 'Bind by the occ_… id under each name, not the name: CAD labels repeat, and some parts are only called “unnamed”.',
+      }),
+      el(
+        'table',
+        { class: 'table' },
+        el('thead', {}, el('tr', {}, el('th', { text: 'Part' }), el('th', { text: 'Kind' }), el('th', { text: 'Offset' }), el('th', { text: 'Mesh' }), el('th', {}))),
+        body,
+      ),
+      el('p', {
+        class: 'muted note',
+        text: 'Offsets are the authored translations inside the asset. Adding a part copies its offset, so the assembly starts in the same shape as the source CAD.',
+      }),
     );
   }
 
@@ -194,7 +362,6 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
     }
 
     const compression = entry.compression?.reductionPercent;
-    const parts = entry.parts;
 
     details.append(
       el(
@@ -212,10 +379,16 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
         el(
           'div',
           { class: 'details-actions' },
-          ...(!app.creatingDocument ? [button('Add all parts', () => {
-            store.addAllParts(entry);
-            app.navigate('#/assembly');
-          }, 'primary')] : []),
+          ...(!app.creatingDocument ? [(() => {
+            // Say the number out loud: with the parts filter showing 31 of 95,
+            // a bare "Add all parts" reads as "add what I see".
+            const addAll = button(`Add all ${entry.parts.length} parts`, () => {
+              store.addAllParts(entry);
+              app.navigate('#/assembly');
+            }, 'primary');
+            addAll.title = `Adds every part in ${entry.displayName}, ignoring the parts filter.`;
+            return addAll;
+          })()] : []),
         ),
       ),
       el(
@@ -235,17 +408,7 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
         ),
         detailRow('Source', `${entry.manifest.source.type} · ${entry.manifest.source.name}`),
       ),
-      el('h3', { class: 'section-title', text: `Parts (${parts.length})` }),
-      el(
-        'table',
-        { class: 'table' },
-        el('thead', {}, el('tr', {}, el('th', { text: 'Part' }), el('th', { text: 'Kind' }), el('th', { text: 'Offset' }), el('th', { text: 'Mesh' }), el('th', {}))),
-        el('tbody', {}, ...parts.map((part) => partRow(entry, part))),
-      ),
-      el('p', {
-        class: 'muted note',
-        text: 'Offsets are the authored translations inside the asset. Adding a part copies its offset, so the assembly starts in the same shape as the source CAD.',
-      }),
+      partsSection(entry),
     );
 
     if (entry.compression) {

@@ -200,22 +200,68 @@ function placeAtWorld(draft: AssemblyDraft, nodeId: string, pose: Pose): void {
   node.rotation = roundQuat(multiplyQuaternion(inverseParent, pose.rotation));
 }
 
-/** Make `base` unique inside the draft, e.g. `valve_body_01-2`. */
-export function uniqueNodeId(draft: AssemblyDraft, base: string): string {
-  const slug = base
+/** Lowercase, ASCII-safe fragment. CAD labels are not ids: `DN80 VANA FLANܭ2` breaks selectors. */
+function slugOf(value: string): string {
+  const slug = value
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_]+/g, '_')
     .replace(/^_+|_+$/g, '');
-  const safe = /^[a-z]/.test(slug) ? slug : `n_${slug || 'node'}`;
+  return /^[a-z]/.test(slug) ? slug : `n_${slug || 'node'}`;
+}
+
+/** Make `base` unique inside the draft, e.g. `valve_body_01-2`. */
+export function uniqueNodeId(draft: AssemblyDraft, base: string): string {
+  const safe = slugOf(base);
   if (!draft.nodes.some((node) => node.id === safe)) return safe;
   let suffix = 2;
   while (draft.nodes.some((node) => node.id === `${safe}-${suffix}`)) suffix += 1;
   return `${safe}-${suffix}`;
 }
 
+/**
+ * `occ_8d530e54038e…` → `8d530e54`.
+ *
+ * Enough to tell two `DN50 FLAN` apart in a tree, short enough to read, and
+ * stable across imports because it is the identity, not a sequence number.
+ */
+export function occurrenceCode(assetNodeId: string): string {
+  return assetNodeId
+    .replace(/^occ_/i, '')
+    .replace(/[^a-z0-9]/gi, '')
+    .toLowerCase()
+    .slice(0, 8);
+}
+
+/** `unnamed` is what a CAD export writes when it has no name to write. */
+function isUninformativeLabel(label: string): boolean {
+  const text = label.trim().toLowerCase();
+  return text === '' || text === 'unnamed' || text.startsWith('unnamed ') || text.startsWith('unnamed_');
+}
+
 function partLabel(part: CatalogPart): string {
   return part.name ?? part.id;
+}
+
+/**
+ * What to call a part in the UI.
+ *
+ * A STEP root is often named `unnamed`, which makes the first row of a 95-node
+ * tree the least informative one. For an unnamed root, the asset's own name is
+ * the honest label: it is what the catalog card, the manifest and the operator
+ * all call it. Every other part keeps its CAD label and is disambiguated by the
+ * occurrence code instead.
+ */
+export function partDisplayName(entry: CatalogEntry, part: CatalogPart): string {
+  const label = partLabel(part);
+  if (part.id === entry.manifest.rootId && isUninformativeLabel(label)) {
+    const named = entry.displayName?.trim();
+    // An all-CJK display name slugs to nothing; the asset id is at least
+    // typeable, and this only happens for a nameless root.
+    if (named && /[a-z0-9]/i.test(named)) return named;
+    return entry.assetId;
+  }
+  return label;
 }
 
 /**
@@ -244,14 +290,21 @@ export function addAssetInstance(
 
   if (options.parentId) requireNode(draft, options.parentId);
 
-  // Keep readable draft node labels, but bind to a unique CAD occurrence.
+  // Bind by occurrence, label by name — and only fall back to the occurrence
+  // code when the label cannot carry the disambiguation. A CAD export repeats
+  // names (`DN50 FLAN` ×7 here) and writes `unnamed` when it has none, so a
+  // label is not an identity. Counting inside the asset, not the draft, keeps
+  // ids independent of import order: deleting a part and adding it back must
+  // never renumber the rest, which would silently retarget motion tracks.
   const assetNodeId = part.id;
-  const label = partLabel(part);
-  const samePart = draft.nodes.some((node) => node.assetId === entry.assetId &&
-    findAssetNode(entry.manifest, node.assetNodeId ?? entry.manifest.rootId)?.id === assetNodeId,
-  );
-  const labelTaken = draft.nodes.some((node) => node.id === label);
-  const base = !labelTaken || samePart ? label : `${label}_${entry.assetId.replace(/^lib_/, '')}`;
+  const label = partDisplayName(entry, part);
+  const labelCounts = new Map<string, number>();
+  for (const item of parts) {
+    const key = slugOf(partDisplayName(entry, item));
+    labelCounts.set(key, (labelCounts.get(key) ?? 0) + 1);
+  }
+  const ambiguous = (labelCounts.get(slugOf(label)) ?? 0) > 1 || isUninformativeLabel(label);
+  const base = ambiguous ? `${label}_${occurrenceCode(assetNodeId)}` : label;
 
   const node: DraftNode = {
     id: uniqueNodeId(draft, base),

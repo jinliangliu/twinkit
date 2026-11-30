@@ -59,8 +59,28 @@ Measured on a real pressure-regulation skid (9.3 MB STEP, 95 occurrences, 84 par
 
 The two triangle numbers differ because the `web` preset tessellates coarser than `inspect`; the
 manifest records the GLB one. In this file the CAD names are Turkish and partly garbled
-(`DN80 VANA FLANܭ2`), and 31 of 84 parts are `unnamed`. Studio derives tree labels from those names,
-so treat a label as decoration and bind by occurrence id.
+(`DN80 VANA FLANܭ2`), and 31 of 84 parts are `unnamed`. Treat a label as decoration and bind by
+occurrence id.
+
+### How Studio names an imported part
+
+The draft node id is what motion tracks, anchors and the twin bind to, so it has to be both readable
+and stable. Three rules, all decided from the asset document rather than from import order:
+
+| CAD label | Draft id | Why |
+| --- | --- | --- |
+| unique name (`DN80 TE 1`) | `dn80_te_1` | read it, bind it |
+| repeated name (`DN50 FLAN` ×7) | `dn50_flan_44ded109` | the occurrence code is the only thing that differs |
+| `unnamed` | `unnamed_62503693` | same |
+| `unnamed` **root** | `pressure_regulation_skid` | the first row of a 95-node tree should say what the asset is |
+
+The suffix is the first eight hex characters of the occurrence id, and it replaces the old `-2`,
+`-3` counters. That is a correctness fix, not cosmetics: a counter depends on import order, so
+deleting one part and adding it back renumbered its siblings, and a motion track could end up driving
+a different valve. Every id is unique inside the draft and identical across re-imports.
+
+The full id is never hidden — it is the row's tooltip, the inspector's `occ_…` line (click to copy),
+and searchable in both the parts table and the scene tree.
 
 ## What the manifest guarantees
 
@@ -91,7 +111,7 @@ For a second part (`TAIL_TURBINE.stp`, 39,730 B) the GLB is 2,840 B with 328 tri
 ## Known caveats
 
 1. **Structure-only STEP assemblies.** An assembly file that references external part files (for example `s1-c5-214.stp`, which contains five `NEXT_ASSEMBLY_USAGE_OCCURRENCE` entries and zero faces) converts to a valid but empty GLB. This is correct behaviour: there is no geometry to convert. Export a fully populated assembly, or convert each part and assemble in Studio.
-2. **Names come from the CAD tree.** A part may be named `unnamed` when the STEP has no product name. Bind by occurrence id when the name is unstable.
+2. **Names come from the CAD tree.** A part may be named `unnamed` when the STEP has no product name. Studio keeps the name for humans and appends the occurrence code when the name cannot identify the part alone; bind by the occurrence id, never by the label.
 3. **Compression numbers are end-to-end.** The reduction above compares the STEP file with the Draco GLB; it includes tessellation and quantisation, not Draco alone.
 
 ## The decoder is part of the deployment
