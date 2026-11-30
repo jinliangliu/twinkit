@@ -92,7 +92,14 @@ sha256, node count, measured triangles, bounds — and the bindable occurrence i
 ```bash
 node scripts/build-studio-library.js                                  # everything in the repo
 node scripts/build-studio-library.js path/to/asset.manifest.json ...  # plus explicit manifests
+node scripts/build-studio-library.js --out .workbuddy/viewer-qa/cascade-studio-public  # frozen copy
 ```
+
+`--out` is how a frozen catalog is made — a QA run that must not change when `assets/` does.
+`scripts/dev-stack.mjs` serves the repo library (same as `pnpm studio`); point
+`STUDIO_PUBLIC_DIR` at that copy to run Studio against a frozen set instead. It used to serve the
+copy by default, which is why a freshly converted part could be missing from Studio's ASSET LIBRARY
+while sitting in `assets/`.
 
 Sources are the shipped `examples/joint-animation/valve.asset.json` plus every
 `assets/<name>/asset.manifest.json`, discovered by convention rather than a registry list — a list

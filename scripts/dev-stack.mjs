@@ -30,6 +30,7 @@ Options:
 Environment overrides:
   STUDIO_PORT, VIEWER_PORT, TWIN_PORT, BACKEND_PORT, REGISTRY_PORT
   TWIN_TELEMETRY_TOKEN, TWIN_CONTROL_TOKEN, MOCK_REJECT_NODES
+  STUDIO_PUBLIC_DIR (Studio publicDir), TWIN_LIBRARY (Twin catalog)
 `);
   process.exit(0);
 }
@@ -55,7 +56,12 @@ const telemetryToken = process.env.TWIN_TELEMETRY_TOKEN ?? 'e2e_telemetry_creden
 const controlToken = process.env.TWIN_CONTROL_TOKEN ?? 'e2e_control_credential_32_chars_ok';
 const rejectNodes = process.env.MOCK_REJECT_NODES ?? 'valve_stem_01';
 const signal = 'PLC.valve_01_status';
-const library = path.join(repo, '.workbuddy/viewer-qa/cascade-studio-public/library/catalog.json');
+// Twin reads the same catalog Studio shows: one library, so "the asset is in
+// Studio" and "the asset can be served" cannot drift apart. TWIN_LIBRARY
+// overrides it when a frozen QA set is wanted.
+const library = process.env.TWIN_LIBRARY
+  ? path.resolve(repo, process.env.TWIN_LIBRARY)
+  : path.join(repo, 'apps/studio/public/library/catalog.json');
 const definition = path.join(repo, '.workbuddy/viewer-qa/twin-control/Assembly_Definition.json');
 
 const env = { ...process.env };
@@ -217,5 +223,6 @@ for (const service of services) {
   process.stdout.write(`  ${service.name.padEnd(13)} ${service.ready}\n`);
 }
 process.stdout.write(`\n  Studio  ${urls.studio}/#/assembly\n`);
-process.stdout.write(`  Viewer  ${urls.viewer}/?twin=${urls.twin}\n\n`);
+process.stdout.write(`  Viewer  ${urls.viewer}/?twin=${urls.twin}\n`);
+process.stdout.write(`  Library ${path.relative(repo, library)}\n\n`);
 process.stdout.write('Ctrl+C stops every service.\n');

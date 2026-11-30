@@ -105,30 +105,20 @@ node scripts/dev-stack.mjs --with-registry
 node scripts/dev-stack.mjs --help
 ```
 
-可用环境变量：`STUDIO_PORT`、`VIEWER_PORT`、`TWIN_PORT`、`BACKEND_PORT`、`REGISTRY_PORT`、`TWIN_TELEMETRY_TOKEN`、`TWIN_CONTROL_TOKEN`、`MOCK_REJECT_NODES`。脚本检测到端口已被占用会直接退出，避免悄悄连到旧服务上。
+可用环境变量：`STUDIO_PORT`、`VIEWER_PORT`、`TWIN_PORT`、`BACKEND_PORT`、`REGISTRY_PORT`、`TWIN_TELEMETRY_TOKEN`、`TWIN_CONTROL_TOKEN`、`MOCK_REJECT_NODES`、`STUDIO_PUBLIC_DIR`、`TWIN_LIBRARY`。脚本检测到端口已被占用会直接退出，避免悄悄连到旧服务上。
 
 已验证：启动后四个端口都返回 200；运行 `.workbuddy/viewer-qa/twin-control-check.mjs` 的控制闭环仍然通过；停止脚本后四个端口全部释放。
 
-## 1.2 一键启动测试服务
-
-不用逐个端口手动启动。`scripts/dev-stack.mjs` 会按依赖顺序拉起 **模拟后端 → Twin → Viewer → Studio**，等所有健康检查通过后再打印地址；按 `Ctrl+C` 会同时停掉全部子进程。
+Studio 在 5188 上服务的是 `apps/studio/public/library`，和 `pnpm studio` 是同一份：`pnpm asset` / `pnpm cad` 转完、刷新页面就能在 **ASSET LIBRARY** 里看到新资产。Twin 读的也是同一份 catalog，因此「Studio 里看得见」与「Twin 能加载」不会各说各话。要冻结一份不随仓库变化的资产库（例如给 Viewer 截图固定素材），先生成再指过去：
 
 ```bash
-pnpm dev:stack              # 5188 + 5182 + 8791 + 8792
-pnpm dev:stack:registry     # 额外启动 8790（memory store）
+node scripts/build-studio-library.js --out .workbuddy/viewer-qa/cascade-studio-public
+STUDIO_PUBLIC_DIR=.workbuddy/viewer-qa/cascade-studio-public node scripts/dev-stack.mjs
 ```
 
-也可以直接调用脚本并按需要裁剪：
+`STUDIO_PUBLIC_DIR` 指向的目录只读不重建；`TWIN_LIBRARY=<catalog.json>` 可单独指定 Twin 的资产集。
 
-```bash
-node scripts/dev-stack.mjs --no-viewer
-node scripts/dev-stack.mjs --with-registry
-node scripts/dev-stack.mjs --help
-```
-
-可用环境变量：`STUDIO_PORT`、`VIEWER_PORT`、`TWIN_PORT`、`BACKEND_PORT`、`REGISTRY_PORT`、`TWIN_TELEMETRY_TOKEN`、`TWIN_CONTROL_TOKEN`、`MOCK_REJECT_NODES`。脚本检测到端口已被占用会直接退出，避免悄悄连到旧服务上。
-
-已验证：启动后四个端口都返回 200；运行 `.workbuddy/viewer-qa/twin-control-check.mjs` 的控制闭环仍然通过；停止脚本后四个端口全部释放。
+> 历史坑：早期 `dev-stack` 的 Studio 服务的是 `.workbuddy/viewer-qa/cascade-studio-public` 这份手工快照，而 `pnpm asset` 写的是 `apps/studio/public/library`。两边一旦不同步，新转的零件在 5188 的资产库里就是不出现，重启也没用——因为重启只会再打开那份旧快照。现在默认指向真库，快照只能显式指定。
 
 ## 2. 在 Studio 里编排一个动作
 

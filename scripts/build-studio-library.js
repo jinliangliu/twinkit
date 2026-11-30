@@ -9,6 +9,7 @@
  *
  *   node scripts/build-studio-library.js            # shipped + converted assets
  *   node scripts/build-studio-library.js path/to/asset.manifest.json ...
+ *   node scripts/build-studio-library.js --out .workbuddy/viewer-qa/cascade-studio-public
  */
 import { copyFile, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -78,9 +79,27 @@ export async function buildLibrary({ root = repo, extra = [], out, documents = D
   return { outDir, manifests, glbCount: files.length };
 }
 
+/**
+ * `--out <dir>` writes the library somewhere other than the Studio public dir.
+ * That is how a frozen copy is made (viewer QA screenshots must not change when
+ * the repo's `assets/` does) — regenerable, instead of a directory someone
+ * copied by hand and then forgot to refresh.
+ */
+function parseArgv(argv) {
+  const extra = [];
+  let out;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === '--out') out = path.resolve(repo, argv[index += 1] ?? '');
+    else if (arg.startsWith('--out=')) out = path.resolve(repo, arg.slice('--out='.length));
+    else extra.push(arg);
+  }
+  return { extra, out };
+}
+
 async function main() {
-  const extra = process.argv.slice(2);
-  const { outDir, manifests, glbCount } = await buildLibrary({ extra });
+  const { extra, out } = parseArgv(process.argv.slice(2));
+  const { outDir, manifests, glbCount } = await buildLibrary({ extra, ...(out ? { out } : {}) });
 
   process.stdout.write(
     `Studio library: ${manifests.length} asset(s), ${glbCount} GLB(s) -> ${path.relative(repo, outDir)}\n`,
