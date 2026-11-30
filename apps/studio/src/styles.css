@@ -211,12 +211,127 @@ h4 {
   letter-spacing: 0.9px;
   text-transform: uppercase;
   color: var(--text-dim);
+  white-space: nowrap;
+  flex: none;
 }
 
 .panel-head-actions {
   margin-left: auto;
   display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: rgba(148, 163, 184, 0.1);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.icon-btn:hover:not(:disabled) {
+  color: var(--accent);
+  background: rgba(79, 209, 197, 0.18);
+  box-shadow: inset 0 0 0 1px rgba(79, 209, 197, 0.5);
+}
+
+.icon-btn:focus-visible {
+  outline: 3px solid #f8fafc;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px rgba(9, 12, 20, 0.95);
+}
+
+.icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.fold-all-icon {
+  display: block;
+  width: 15px;
+  height: 15px;
+}
+
+.fold-all-icon-slot {
+  display: inline-flex;
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  align-items: center;
+  justify-content: center;
+}
+
+.fold-all-icon-slot > svg {
+  width: 16px;
+  height: 16px;
+}
+
+.fold-all-label {
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.tree-fold-all {
+  width: auto;
+  gap: 5px;
+  padding: 0 8px;
+}
+
+/* ------------------------------------------------------- scene-tree filter */
+
+.tree-search-bar {
+  display: flex;
+  align-items: center;
   gap: 6px;
+  padding: 8px 10px 6px;
+  border-bottom: 1px solid var(--line-soft);
+  flex: none;
+}
+
+.tree-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  font-size: 11px;
+}
+
+.tree-result-count {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.tree-search-bar.is-filtering .tree-result-count {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.tree-match {
+  background: rgba(79, 209, 197, 0.28);
+  color: var(--text);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.tree-no-match {
+  padding: 18px 12px;
+  text-align: left;
+}
+
+.tree-no-match p {
+  margin: 0 0 6px;
+}
+
+.tree-no-match .btn {
+  margin-top: 4px;
 }
 
 .panel-body {
@@ -239,6 +354,34 @@ h4 {
   flex-direction: column;
   gap: 6px;
 }
+
+.asset-create-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 22px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.asset-create-intro { flex: 1 1 300px; min-width: 0; }
+.asset-create-intro h2 { margin: 0 0 6px; }
+.asset-create-intro p { margin: 0; }
+.asset-create-bar .issue { flex-basis: 100%; margin: 0; }
+.asset-bulk-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.asset-selection-count { flex-basis: 100%; color: var(--text-dim); font-size: 11px; }
+.asset-item { display: flex; align-items: stretch; min-width: 0; border-radius: var(--radius); }
+.asset-item.is-checked { background: rgba(79, 209, 197, 0.09); }
+.asset-check-hit { display: flex; align-items: flex-start; justify-content: center; padding: 12px 7px; cursor: pointer; }
+.asset-check { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.asset-check:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.asset-item .asset-card { flex: 1; min-width: 0; }
+.asset-card-title, .asset-card-meta code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asset-card-stats { flex-wrap: wrap; }
 
 .asset-card {
   text-align: left;
@@ -444,23 +587,140 @@ h4 {
   min-height: 0;
 }
 
+.tree-collapsed-hint {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  margin: 12px 8px 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(79, 209, 197, 0.34);
+  border-left: 3px solid var(--accent);
+  border-radius: 5px;
+  background: rgba(79, 209, 197, 0.08);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.tree-collapsed-hint strong {
+  color: var(--text);
+  font-size: 12px;
+}
+
+.tree-collapsed-hint .muted {
+  color: var(--text-dim);
+}
+
 .tree-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
   height: 26px;
-  padding-right: 8px;
+  margin: 0 6px;
+  padding-right: 4px;
+  border-radius: 5px;
   cursor: pointer;
-  border-left: 2px solid transparent;
 }
 
 .tree-row:hover {
-  background: var(--panel-raised);
+  background: rgba(148, 163, 184, 0.08);
 }
 
-.tree-row.is-selected {
-  background: linear-gradient(90deg, rgba(79, 209, 197, 0.16), rgba(79, 209, 197, 0.02));
-  border-left-color: var(--accent);
+.tree-row.is-selected,
+.tree-row.is-selected:hover {
+  background: rgba(148, 163, 184, 0.2);
+}
+
+.tree-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* One rail per ancestor level. Consecutive rows butt together, so the rails
+   read as continuous lines down the branch without any per-branch bookkeeping. */
+.tree-guides {
+  display: flex;
+  align-self: stretch;
+  flex: none;
+}
+
+.tree-guides i {
+  position: relative;
+  width: 18px;
+}
+
+.tree-guides i::before {
+  content: '';
+  position: absolute;
+  left: 9px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(148, 163, 184, 0.26);
+}
+
+.tree-row.is-selected .tree-guides i::before {
+  /* The selected block is a translucent slate wash; the rail has to stay
+     readable on top of it or the indent disappears exactly where the eye is. */
+  background: rgba(220, 229, 239, 0.4);
+}
+
+.tree-fold,
+.tree-fold-spacer {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 22px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tree-fold-icon {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+
+.tree-fold-spacer {
+  position: relative;
+}
+
+/* A leaf keeps the chevron slot empty: a stub dash there reads as a control
+   that failed to render. */
+
+.tree-row:hover .tree-fold,
+.tree-fold:focus-visible {
+  color: var(--text);
+  background: rgba(148, 163, 184, 0.16);
+}
+
+.tree-fold:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Type is carried by the glyph, so the teal stays free for state. */
+.tree-icon {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--text-dim);
+}
+
+.tree-icon.is-module {
+  color: var(--indigo);
+}
+
+.tree-icon.is-revolute,
+.tree-icon.is-prismatic {
+  color: var(--accent);
 }
 
 .tree-name {
@@ -473,8 +733,24 @@ h4 {
 
 .tree-badges {
   display: flex;
-  gap: 3px;
+  align-items: center;
+  gap: 4px;
   margin-left: auto;
+}
+
+.tree-dot {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.tree-dot.is-act {
+  background: var(--warn);
+}
+
+.tree-dot.is-bind {
+  background: var(--ok);
 }
 
 .tree-remove {
@@ -489,8 +765,15 @@ h4 {
   opacity: 0;
 }
 
-.tree-row:hover .tree-remove {
+.tree-row:hover .tree-remove,
+.tree-row:focus-within .tree-remove,
+.tree-remove:focus-visible {
   opacity: 1;
+}
+
+.tree-remove:focus-visible {
+  outline: 2px solid #f8fafc;
+  outline-offset: 1px;
 }
 
 .tree-remove:hover {
@@ -1120,4 +1403,331 @@ input[type="number"].input {
   .field {
     grid-template-columns: 78px minmax(0, 1fr);
   }
+}
+
+/* --------------------------------------------------------- action sequence */
+
+/* The strip belongs to the viewport, not the inspector: a clip is a property
+   of the document, and playing it is something you watch. */
+.motion-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  /* Opaque on purpose: `backdrop-filter` over a WebGPU canvas resolves to a
+     flat white plate on some drivers, which turned the strip into a bright bar
+     across the viewport. */
+  background: #0f151c;
+  border-top: 1px solid var(--line);
+  box-shadow: 0 -10px 26px rgba(0, 0, 0, 0.4);
+}
+
+/* The strip owns the bottom edge, so the orientation cube moves up while an
+   action exists rather than sitting underneath it. */
+.stage.has-motion .view-cube {
+  bottom: 58px;
+}
+
+.motion-bar[hidden] {
+  display: none;
+}
+
+.motion-bar[data-playing='true'] {
+  border-top-color: rgba(79, 209, 197, 0.55);
+}
+
+.motion-btn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--panel-raised);
+  color: var(--text);
+  cursor: pointer;
+  flex: none;
+}
+
+.motion-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.motion-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.motion-play[data-playing='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.motion-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.motion-rewind {
+  width: 24px;
+  height: 24px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-dim);
+}
+
+.motion-rewind svg {
+  width: 12px;
+  height: 12px;
+}
+
+.motion-rewind:hover:not(:disabled) {
+  color: var(--accent);
+}
+
+.motion-label {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.motion-time {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text);
+  min-width: 50px;
+  font-variant-numeric: tabular-nums;
+}
+
+.motion-track {
+  position: relative;
+  flex: 1 1 220px;
+  /* Two lanes: keys ride above, the scrubber sits below. Stacking them on one
+     line made key diamonds vanish under the filled part of the slider. */
+  height: 44px;
+  min-width: 140px;
+}
+
+/* `selectInput` carries the form `.input` class, which is width:100%; inside
+   a flex row that would swallow the scrubber's space. */
+.motion-bar .input {
+  width: auto;
+  min-width: 96px;
+  flex: none;
+}
+
+.motion-scrub {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--accent);
+  z-index: 1;
+  background: transparent;
+}
+
+.motion-keys {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: 20px;
+  pointer-events: none;
+  /* Quarter marks: four seconds become four readable intervals instead of one
+     anonymous strip. */
+  background-image: repeating-linear-gradient(
+    to right,
+    rgba(147, 163, 182, 0.16) 0 1px,
+    transparent 1px 25%
+  );
+}
+
+/* Keys are diamonds and the playhead is a round tick, so "a key" and "now"
+   never rely on colour alone. The 6px inset keeps the end keys whole instead
+   of letting the track's rounded caps bite them in half. */
+.motion-key {
+  position: absolute;
+  left: calc(6px + (100% - 12px) * var(--pos, 0));
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  margin-left: -4px;
+  margin-top: -4px;
+  padding: 0;
+  border: 1px solid var(--text-dim);
+  border-radius: 1.5px;
+  background: #0d1219;
+  transform: rotate(45deg);
+  cursor: pointer;
+  pointer-events: auto;
+  transition: transform 90ms ease-out, background 90ms ease-out;
+}
+
+.motion-key:hover {
+  transform: rotate(45deg) scale(1.35);
+  border-color: var(--accent);
+}
+
+.motion-key[data-active='false'] {
+  border-color: var(--muted);
+}
+
+/* The selected part's keys are the ones being edited; the rest stay legible
+   without competing for attention. */
+.motion-key[data-active='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(79, 209, 197, 0.16);
+}
+
+.motion-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  color: var(--text-dim);
+  pointer-events: none;
+}
+
+.motion-duration,
+.motion-summary {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.motion-summary {
+  min-width: 44px;
+  text-align: right;
+}
+
+.motion-key-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.motion-key-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 1px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.motion-key-list li code {
+  color: var(--text-dim);
+  min-width: 58px;
+}
+
+.motion-key-list .motion-key-value {
+  /* Kept next to the time it describes: a row-wide gap put the delete control
+     a hand's width away from the value it deletes. */
+  margin-right: auto;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--accent);
+}
+
+.motion-key-list .btn {
+  padding: 1px 7px;
+  min-width: 0;
+  line-height: 1.2;
+}
+
+@media (max-width: 1180px) {
+  .motion-summary {
+    display: none;
+  }
+}
+
+/* The timeline's own key button: compact, and wide enough that the instant in
+   its label changing does not shuffle the controls beside it. */
+.motion-add {
+  flex: none;
+  min-width: 104px;
+  padding: 3px 9px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* Length and the add-key action share one row: the section has to fit above
+   the inspector's fold, and a labelled field on its own line cost 30px. */
+.motion-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.motion-length {
+  width: 62px;
+  flex: none;
+}
+
+.motion-row .btn {
+  flex: 1;
+  white-space: nowrap;
+}
+
+/* The playhead crosses the key lane and reaches the scrubber, so "this key is
+   under the playhead" is a matter of alignment rather than of eyeballing. */
+.motion-cursor {
+  position: absolute;
+  left: calc(6px + (100% - 12px) * var(--pos, 0));
+  top: 1px;
+  bottom: -18px;
+  width: 1px;
+  margin-left: -0.5px;
+  background: var(--text);
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+/* One thin lane per track. The selected lane gets a wash so two joints at the
+   same instant stay two keys, not one ambiguous diamond. */
+.motion-keys {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+}
+
+.motion-lane {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 10px;
+  border-radius: 3px;
+  background: rgba(148, 163, 184, 0.05);
+  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.08);
+}
+
+.motion-lane[data-active='true'] {
+  background: rgba(79, 209, 197, 0.13);
+  box-shadow: inset 0 0 0 1px rgba(79, 209, 197, 0.32);
+}
+
+.motion-ease {
+  width: 86px;
+  flex: none;
+  padding: 1px 4px;
+  font-size: 11px;
+  color: var(--accent);
+  background: var(--panel-raised);
+  border-color: var(--line);
 }

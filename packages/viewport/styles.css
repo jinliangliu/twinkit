@@ -195,9 +195,19 @@
   color: var(--vp-accent);
 }
 
+.explode-bar {
+  display: grid;
+  grid-template-columns: auto auto auto auto auto auto;
+}
+
+.explode-bar .stage-bar-note {
+  grid-column: 1 / -1;
+  max-width: 480px;
+  white-space: normal;
+  padding: 3px 0;
+}
+
 .stage-bar-note {
-  /* One line: the bars are anchored to their icons, so a wrapped note would
-     make the panel grow up into the other tool's row. */
   color: var(--vp-warn);
   font-size: 10px;
   line-height: 1.25;

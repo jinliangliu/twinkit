@@ -174,9 +174,10 @@ older one. The rules that make that safe are small:
 - **Rollback is a pointer.** `assemblies.active_version` moves; nothing is rebuilt.
 
 The twin loads the live version, applies telemetry frames (`POST /telemetry`), answers derived poses
-(`GET /state`) and pushes them over SSE (`GET /events`). `POST /reload` follows a new activation and is
-atomic — a document that fails validation leaves the running twin untouched. It renders nothing and
-has no control path: telemetry in, pose out. It also serves the manifests and GLBs (`--library`), so
+(`GET /state`) and pushes them over SSE (`GET /events`). Both Twin POST routes are disabled by default
+and require separate credentials when enabled. `POST /reload` follows a new activation atomically —
+a document that fails validation leaves the running twin untouched. Twin renders nothing and cannot
+send commands to equipment: telemetry in, pose out. It also serves the manifests and GLBs (`--library`), so
 `pnpm viewer` can open it as one origin and show what the plant is running. See the
 [deployment guide](./docs/guide/deployment.md).
 

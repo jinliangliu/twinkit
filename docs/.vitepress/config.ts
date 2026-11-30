@@ -18,6 +18,7 @@ export default defineConfig({
         items: [
           { text: 'Getting started', link: '/guide/getting-started' },
           { text: 'Studio', link: '/guide/studio' },
+          { text: 'Motion & control (中文)', link: '/guide/studio-twin-motion' },
           { text: 'Asset pipeline', link: '/guide/asset-pipeline' },
           { text: 'Live telemetry', link: '/guide/telemetry' },
           { text: 'Deployment', link: '/guide/deployment' },

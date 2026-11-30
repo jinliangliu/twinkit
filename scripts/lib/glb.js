@@ -128,8 +128,8 @@ export function roundBounds(bounds, digits = 4) {
 }
 
 /**
- * Bounds of every glTF node's **own** mesh, in that node's local frame, keyed by
- * node name (or `node_<index>` when unnamed).
+ * Bounds of every glTF node's **own** mesh, in its local frame. STEP exports
+ * carry occurrence IDs; older assets fall back to names or `node_<index>`.
  *
  * Local, not world: a draft node re-roots the part at its own origin (the
  * viewport zeroes the source matrix), so an anchor has to be expressed in the
@@ -160,7 +160,8 @@ export function computeNodeBounds(json) {
     }
 
     if (!found) continue;
-    const key = node.name ?? `node_${index}`;
+    const id = node.extras?.step2glb_occurrence_id;
+    const key = typeof id === 'string' && id !== '' ? id : (node.name ?? `node_${index}`);
     if (!result.has(key)) result.set(key, { min, max });
   }
 

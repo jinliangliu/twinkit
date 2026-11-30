@@ -27,6 +27,7 @@ export interface RailTarget {
   readonly explodeMode: ExplodeMode;
   /** True when some node has a parent. Without one, module mode cannot differ. */
   readonly hasModules: boolean;
+  readonly explodeHint?: string;
   setSection(patch: Partial<SectionState>): void;
   setExplode(amount: number): void;
   setExplodeMode(mode: ExplodeMode): void;
@@ -299,7 +300,10 @@ export class ToolRail {
     if (Number(this.explodeRange.value) !== target.explode) this.explodeRange.value = String(target.explode);
     // Without a parent there is no boundary to separate at; say why, instead
     // of letting Modules look identical to Parts.
-    this.moduleHint.hidden = !(target.explodeMode === 'modules' && !target.hasModules);
+    const hint = target.explodeHint ?? (target.explodeMode === 'modules' && !target.hasModules
+      ? 'Parent parts to form modules' : undefined);
+    this.moduleHint.textContent = hint ?? '';
+    this.moduleHint.hidden = !hint;
 
     this.syncFlyouts(section.enabled, target.explode > 0);
   }

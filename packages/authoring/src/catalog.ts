@@ -12,7 +12,7 @@ import type { AssetBounds, AssetManifest, AssetManifestNode, Vec3 } from '@twink
 export interface CatalogPart {
   /** Stable node id inside the asset document. */
   id: string;
-  /** glTF / STEP display name, which is what the renderer keys on. */
+  /** Human-readable glTF / STEP label; it need not be unique. */
   name?: string;
   kind: AssetManifestNode['kind'];
   meshIndex: number | null;

@@ -2,12 +2,14 @@
  * TwinKit viewer.
  *
  * Opens a twin service and shows what it is running: the definition, the assets
- * and the pose after each telemetry frame. It computes no joint maths — the twin
- * sends a local matrix per node and this renders it.
+ * and the pose after each telemetry frame. Live frames carry a local matrix per
+ * node and are rendered verbatim; the local control panel can take over with a
+ * slider or a preview of the published action, using the same joint maths the
+ * twin uses. A local preview never travels back to the twin or to equipment.
  *
  * What it does own is *looking*: an assembly tree, click-to-select, hide /
  * isolate / focus. All of that is presentation state; nothing here edits the
- * document or travels back to the twin.
+ * document.
  *
  * The stage chrome — the tool rail with its hover panels, the orientation cube —
  * is the same one Studio wears, from `@twinkit/viewport`: an operator moving
@@ -15,9 +17,10 @@
  *
  *   http://127.0.0.1:5182/?twin=http://127.0.0.1:8791
  */
-import { parseAssemblyDefinition, type AssetManifest } from '@twinkit/protocol';
 import { ToolRail, ViewCube, type StandardView } from '@twinkit/viewport';
+import { parseSceneSnapshot, parseTwinState, SceneSync, type TwinState } from './scene-sync';
 
+import { TwinControls } from './controls';
 import { ViewerScene } from './scene';
 import { ViewerTree } from './tree';
 
@@ -44,19 +47,10 @@ const root = document.getElementById('app');
 if (!root) throw new Error('Viewer is missing its #app root.');
 const mount: HTMLElement = root;
 
-interface TwinState {
-  assemblyId: string;
-  version: string;
-  label: string;
-  frames: number;
-  lastFrameAt: string | null;
-  joints: { nodeId: string; localMatrix?: number[] }[];
-}
-
-async function fetchJson<T>(url: string): Promise<T> {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`${response.status} ${response.statusText} for ${url}`);
-  return (await response.json()) as T;
+async function fetchScene() {
+  const response = await fetch(`${twinUrl}/scene`, { signal: AbortSignal.timeout(15_000) });
+  if (!response.ok) throw new Error(`Scene request returned HTTP ${response.status}.`);
+  return parseSceneSnapshot(await response.json());
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -89,7 +83,7 @@ async function main(): Promise<void> {
   title.append(
     el('span', 'hud-mark', 'TK'),
     el('span', 'hud-name', 'TwinKit viewer'),
-    el('span', 'hud-readonly', 'Read only'),
+    el('span', 'hud-readonly', 'No editing'),
     label,
   );
 
@@ -118,6 +112,17 @@ async function main(): Promise<void> {
   backendLabel.textContent = scene.backend === 'webgpu' ? 'WebGPU' : 'WebGL2';
   backendLabel.dataset.backend = scene.backend;
   backendLabel.title = 'Rendering backend';
+
+  // Local sliders and action preview live in the viewport, next to the model
+  // they move. They never post to the twin: taking control is a preview, and
+  // "Follow live" is the explicit way back to what the twin reports.
+  const controls = new TwinControls({
+    mount: stage,
+    onPose: (joints) => scene.applyPose(joints),
+    onHighlight: (nodeId) => select(nodeId),
+    controlUrl: `${twinUrl}/control`,
+    motionUrl: `${twinUrl}/motion`,
+  });
 
   // Section and explode on a left rail, views on the cube: the same two tools
   // and one diagram Studio has, instead of a row of nine text buttons.
@@ -235,94 +240,137 @@ async function main(): Promise<void> {
     }
   });
 
-  try {
-    const [definitionPayload, catalog] = await Promise.all([
-      fetchJson<{ definition: unknown; label: string }>(`${twinUrl}/definition`),
-      fetchJson<AssetManifest[]>(`${twinUrl}/catalog.json`),
-    ]);
+  const notice = el('div', 'scene-notice');
+  notice.setAttribute('role', 'status');
+  notice.hidden = true;
+  tree.element.insertBefore(notice, actions);
+  const noticeText = el('p');
+  const retry = el('button', 'stage-error-action', 'Retry');
+  retry.type = 'button';
+  notice.append(noticeText, retry);
 
-    const definition = parseAssemblyDefinition(definitionPayload.definition);
-    const assets = catalog.map((manifest) => ({
-      assetId: manifest.assetId,
-      glbUrl: new URL(manifest.glb.uri, `${twinUrl}/`).href,
-      manifest,
-    }));
-
-    const failures = await scene.loadAssets(assets);
-    if (failures.length > 0) {
-      status.textContent = `${failures.length} asset(s) failed`;
+  let displayed: TwinState | undefined;
+  let connected = false;
+  let phase: 'loading' | 'current' | 'failed' = 'loading';
+  function showStatus(): void {
+    if (phase === 'failed') {
+      status.textContent = displayed ? 'update failed' : 'unavailable';
+      status.dataset.tone = 'error';
+    } else if (phase === 'loading') {
+      status.textContent = displayed ? 'updating' : 'loading';
       status.dataset.tone = 'warn';
-    }
-
-    scene.setDefinition(definition);
-    tree.render(definition);
-    label.textContent = `${definition.assemblyId} v${definition.version}`;
-    refresh();
-    // A new document can give Modules a meaning it did not have.
-    rail.render();
-
-    const state = await fetchJson<TwinState>(`${twinUrl}/state`);
-    scene.applyPose(state.joints);
-    counter.textContent = state.frames > 0 ? `${state.joints.length} nodes · ${state.frames} frames` : `${state.joints.length} nodes · no telemetry yet`;
-    status.textContent = state.frames > 0 ? 'live' : 'idle';
-    status.dataset.tone = state.frames > 0 ? 'ok' : 'warn';
-
-    const source = new EventSource(`${twinUrl}/events`);
-    source.addEventListener('state', (event) => {
-      const payload = JSON.parse((event as MessageEvent).data) as TwinState;
-      scene.applyPose(payload.joints);
-      counter.textContent = payload.frames > 0 ? `${payload.joints.length} nodes · ${payload.frames} frames` : `${payload.joints.length} nodes · no telemetry yet`;
-      status.textContent = payload.frames > 0 ? 'live' : 'idle';
-      status.dataset.tone = payload.frames > 0 ? 'ok' : 'warn';
-    });
-    source.addEventListener('error', () => {
+    } else if (!connected) {
       status.textContent = 'reconnecting';
       status.dataset.tone = 'warn';
-    });
-
-    (window as unknown as { __viewer?: unknown }).__viewer = {
-      scene,
-      state: () => state,
-      nodeMatrix: (nodeId: string) => scene.nodeMatrix(nodeId),
-      skipped: () => scene.skippedNodes,
-      rows: () => tree.order,
-      selected: () => selectedId,
-      hidden: () => scene.hiddenCount,
-      isolated: () => scene.isolated,
-      section: () => scene.sectionState,
-      explode: () => scene.explode,
-    };
-  } catch (error) {
-    label.textContent = 'twin unavailable';
-    status.textContent = 'offline';
-    status.dataset.tone = 'error';
-
-    // A bare "Failed to fetch" in a 12px HUD leaves the operator with an empty
-    // screen and no way out. Say what failed, and offer both retry and editor.
-    const retry = el('button', 'stage-error-action', 'Retry');
-    retry.type = 'button';
-    retry.addEventListener('click', () => window.location.reload());
-    const editor = el('a', 'stage-error-action', 'Open editor');
-    editor.href = new URL('../', window.location.href).href;
-    const actions = el('div', 'stage-error-actions');
-    actions.append(retry, editor);
-    stageError.append(
-      el('strong', undefined, 'Cannot reach the twin service'),
-      el('p', undefined, 'The viewer loaded, but the service did not answer. Check that it is running and reachable from this page.'),
-      el('code', undefined, twinUrl),
-      el('p', 'stage-error-detail', (error as Error).message),
-      actions,
-    );
-    stageError.hidden = false;
-    hint.hidden = true;
-    tree.element.append(
-      el('p', 'tree-note', 'No parts loaded. The twin service did not answer.'),
-    );
-    // No document means no tools; a rail and cube over an empty stage imply
-    // there is something to cut or orbit.
-    rail.element.hidden = true;
-    cube.element.hidden = true;
+    } else {
+      const freshness = displayed?.telemetryStatus;
+      // Prefix with "twin": this badge reports the stream, not what the local
+      // preview is currently showing on screen.
+      status.textContent = freshness === 'fresh' ? 'twin live' : freshness === 'idle' ? 'twin idle' :
+        freshness === 'stale' ? 'twin stale' : 'freshness unavailable';
+      status.dataset.tone = freshness === 'fresh' ? 'ok' : 'warn';
+    }
   }
+
+  function apply(pose: TwinState): void {
+    controls.receive(pose);
+    displayed = pose;
+    const detail = pose.telemetryStatus === 'idle'
+      ? 'no bound telemetry yet'
+      : `${pose.frames} frame${pose.frames === 1 ? '' : 's'}`;
+    counter.textContent = `${pose.joints.length} nodes · ${detail}`;
+  }
+
+  const sync = new SceneSync({
+    load: fetchScene,
+    async prepare(snapshot) {
+      const assets = snapshot.catalog.map((manifest) => {
+        const hash = manifest.glb.sha256;
+        if (!hash || !/^[a-f0-9]{64}$/.test(hash) || manifest.glb.uri !== `assets/${hash}.glb`) {
+          throw new Error(`Invalid GLB reference for ${manifest.assetId}.`);
+        }
+        return { assetId: manifest.assetId, glbUrl: new URL(manifest.glb.uri, `${twinUrl}/`).href, manifest };
+      });
+      const replacement = await scene.prepareScene(snapshot.definition, assets);
+      return { definition: snapshot.definition, ...replacement };
+    },
+      commit(candidate, pose) {
+        candidate.commit();
+        selectedId = undefined;
+        controls.setDefinition(candidate.definition, pose.control);
+        tree.render(candidate.definition);
+      label.textContent = `${pose.assemblyId} v${pose.version}`;
+      label.title = label.textContent;
+      apply(pose);
+      refresh();
+      const empty = candidate.definition.nodes.length === 0;
+      hint.hidden = rail.element.hidden = cube.element.hidden = empty;
+      rail.render();
+    },
+    discard: (candidate) => candidate.discard(),
+    apply,
+    onStatus(next) {
+      phase = next.kind;
+      showStatus();
+      notice.hidden = next.kind === 'current' || !displayed;
+      stageError.hidden = next.kind !== 'failed' || !!displayed;
+      retry.hidden = next.kind !== 'failed';
+      if (next.kind === 'current') return;
+      const version = next.target ? `v${next.target.version}` : 'the latest scene';
+      if (next.kind === 'loading') {
+        noticeText.textContent = `Loading ${version}. Showing the previous scene.`;
+        notice.title = '';
+        return;
+      }
+      noticeText.textContent = `Could not load ${version}. Showing the previous scene.`;
+      notice.title = next.message;
+      if (!displayed) errorDetail.textContent = next.message;
+    },
+  });
+
+  const initialRetry = el('button', 'stage-error-action', 'Retry');
+  initialRetry.type = 'button';
+  const editor = el('a', 'stage-error-action', 'Open editor');
+  editor.href = new URL('../', window.location.href).href;
+  const errorActions = el('div', 'stage-error-actions');
+  errorActions.append(initialRetry, editor);
+  const errorDetail = el('p', 'stage-error-detail');
+  stageError.append(el('strong', undefined, 'Cannot load the twin scene'),
+    el('p', undefined, 'Check the service and its assets, then retry.'), el('code', undefined, twinUrl), errorDetail, errorActions);
+  for (const button of [retry, initialRetry]) button.addEventListener('click', () => void sync.retry());
+  hint.hidden = rail.element.hidden = cube.element.hidden = true;
+  refresh();
+
+  const source = new EventSource(`${twinUrl}/events`);
+  const receive = (event: MessageEvent<string>): void => {
+    try {
+      const pose = parseTwinState(JSON.parse(event.data));
+      connected = true;
+      void sync.receive(pose);
+    } catch {
+      connected = false;
+      showStatus();
+    }
+  };
+  source.addEventListener('ready', receive);
+  source.addEventListener('state', receive);
+  source.addEventListener('error', () => { connected = false; showStatus(); });
+  window.addEventListener('pagehide', (event) => { if (!event.persisted) source.close(); });
+
+  (window as unknown as { __viewer?: unknown }).__viewer = {
+    scene,
+    state: () => displayed,
+    nodeMatrix: (nodeId: string) => scene.nodeMatrix(nodeId),
+    skipped: () => scene.skippedNodes,
+    rows: () => tree.order,
+    selected: () => selectedId,
+    hidden: () => scene.hiddenCount,
+    isolated: () => scene.isolated,
+    section: () => scene.sectionState,
+    explode: () => scene.explode,
+    controls: () => controls.snapshot(),
+  };
+  await sync.retry();
 }
 
 void main();

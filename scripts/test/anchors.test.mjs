@@ -59,6 +59,25 @@ test('only parts with known geometry get anchors', () => {
   assert.ok(anchors.every((anchor) => anchor.nodeId === 'occ_wheel'));
 });
 
+test('same-name CAD parts derive anchors from their own occurrence bounds', () => {
+  const nodes = [
+    { name: 'bearing', mesh: 0, extras: { step2glb_occurrence_id: 'occ_inner' } },
+    { name: 'bearing', mesh: 1, extras: { step2glb_occurrence_id: 'occ_outer' } },
+  ];
+  const boxes = computeNodeBounds({
+    nodes,
+    meshes: nodes.map(({ mesh }) => ({ primitives: [{ attributes: { POSITION: mesh } }] })),
+    accessors: [bounds, { min: [1, 0, 0], max: [2, 1, 0.5] }],
+  });
+  const anchors = deriveAnchorsForNodes(boxes, [
+    { id: 'occ_inner', name: 'bearing', kind: 'part' },
+    { id: 'occ_outer', name: 'bearing', kind: 'part' },
+  ]);
+  assert.deepEqual(anchors.filter(({ kind }) => kind === 'center').map(({ position }) => position), [
+    [0, 0.7, 0], [1.5, 0.5, 0.25],
+  ]);
+});
+
 test('authored anchors override derived ones with the same id and lose the flag', () => {
   const derived = deriveAnchors(bounds);
   const authored = normalizeAnchors([

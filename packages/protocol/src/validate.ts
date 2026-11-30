@@ -146,7 +146,111 @@ export function validateAssemblyDefinition(value: unknown): ValidationReport {
     }
   }
 
+  validateMotion(value['motion'], ids, out);
+
   return out.report();
+}
+
+const EASINGS = new Set(['linear', 'ease-in', 'ease-out', 'ease-in-out', 'step']);
+
+/**
+ * A motion clip is only useful if every track points at a real node and every
+ * key can be sampled. Out-of-range or unordered keys are rejected here rather
+ * than in the player: a timeline that silently reorders itself is a timeline
+ * that plays something the designer did not author.
+ */
+function validateMotion(value: unknown, nodeIds: ReadonlySet<string>, out: IssueCollector): void {
+  if (value === undefined) return;
+  if (!isObject(value)) {
+    out.add('motion', 'expected-object', 'motion must be a JSON object when present.');
+    return;
+  }
+
+  if (!isNonEmptyString(value['id'])) {
+    out.add('motion.id', 'missing-string', 'motion.id must be a non-empty string.');
+  }
+  if (value['name'] !== undefined && typeof value['name'] !== 'string') {
+    out.add('motion.name', 'invalid-string', 'motion.name must be a string when present.');
+  }
+
+  const duration = value['duration'];
+  if (!isNumber(duration) || duration <= 0) {
+    out.add('motion.duration', 'invalid-duration', 'motion.duration must be a positive number of seconds.');
+    return;
+  }
+
+  const loop = value['loop'];
+  if (loop !== undefined && loop !== 'once' && loop !== 'loop' && loop !== 'pingpong') {
+    out.add('motion.loop', 'invalid-loop', 'motion.loop must be "once", "loop" or "pingpong".');
+  }
+
+  const tracks = value['tracks'];
+  if (!Array.isArray(tracks)) {
+    out.add('motion.tracks', 'expected-array', 'motion.tracks must be an array.');
+    return;
+  }
+
+  const seenNodes = new Set<string>();
+  for (const [index, track] of tracks.entries()) {
+    const path = `motion.tracks[${index}]`;
+    if (!isObject(track)) {
+      out.add(path, 'expected-object', 'Each track must be a JSON object.');
+      continue;
+    }
+
+    const nodeId = track['nodeId'];
+    if (!isNonEmptyString(nodeId)) {
+      out.add(`${path}.nodeId`, 'missing-string', 'nodeId must name the node the track drives.');
+      continue;
+    }
+    if (!nodeIds.has(nodeId)) {
+      out.add(`${path}.nodeId`, 'unknown-node', `nodeId "${nodeId}" does not match any node id.`);
+    } else if (seenNodes.has(nodeId)) {
+      out.add(`${path}.nodeId`, 'duplicate-motion-node', `"${nodeId}" has more than one track; merge their keys.`);
+    }
+    seenNodes.add(nodeId);
+
+    const keys = track['keys'];
+    if (!Array.isArray(keys) || keys.length === 0) {
+      out.add(`${path}.keys`, 'empty-keys', 'Each track needs at least one keyframe.');
+      continue;
+    }
+
+    let previous = -Infinity;
+    for (const [keyIndex, key] of keys.entries()) {
+      const keyPath = `${path}.keys[${keyIndex}]`;
+      if (!isObject(key)) {
+        out.add(keyPath, 'expected-object', 'Each keyframe must be a JSON object.');
+        continue;
+      }
+      const time = key['time'];
+      if (!isNumber(time) || time < 0) {
+        out.add(`${keyPath}.time`, 'invalid-time', 'time must be a finite number of seconds >= 0.');
+      } else if (time > duration) {
+        out.add(`${keyPath}.time`, 'time-outside-clip', `time ${time}s is past the clip's ${duration}s duration.`);
+      } else if (time <= previous) {
+        out.add(
+          `${keyPath}.time`,
+          'unordered-key',
+          'Keyframe times must strictly increase within a track; a repeated instant is ambiguous.',
+        );
+      } else {
+        previous = time;
+      }
+
+      if (!isNumber(key['value'])) {
+        out.add(`${keyPath}.value`, 'invalid-value', 'value must be a finite joint value (degrees or metres).');
+      }
+      const ease = key['ease'];
+      if (ease !== undefined && (typeof ease !== 'string' || !EASINGS.has(ease))) {
+        out.add(
+          `${keyPath}.ease`,
+          'invalid-easing',
+          'ease must be one of "linear", "ease-in", "ease-out", "ease-in-out" or "step".',
+        );
+      }
+    }
+  }
 }
 
 /** Returns false when at least one node failed a structural rule. */

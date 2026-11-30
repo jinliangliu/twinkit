@@ -79,7 +79,7 @@ async function main(): Promise<void> {
     text: '+',
     title: 'New document',
   });
-  newDocument.addEventListener('click', () => store.createDocument());
+  newDocument.addEventListener('click', () => app.beginDocument());
   let pickerSignature = '';
 
   const undoButton = el('button', { class: 'btn btn-ghost', type: 'button', text: 'Undo' });
@@ -125,6 +125,11 @@ async function main(): Promise<void> {
 
   const app: StudioApp = {
     store,
+    creatingDocument: false,
+    beginDocument() {
+      app.creatingDocument = true;
+      app.navigate('#/assets');
+    },
     exampleUrl: library.exampleUrl,
     toast,
     navigate(hash) {

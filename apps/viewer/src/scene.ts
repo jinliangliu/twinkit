@@ -31,6 +31,8 @@ const BRACKET_PADDING = 6;
 export class ViewerScene extends Stage {
   private readonly overlay: HTMLDivElement;
   private isolation: string | undefined;
+  private authored = new Map<string, number[]>();
+  private moved = new Set<string>();
 
   private constructor(host: HTMLDivElement, device: Device, backend: Backend) {
     super(host, device, backend, { label: 'Assembly viewport. Drag to orbit, scroll to zoom.' });
@@ -44,36 +46,43 @@ export class ViewerScene extends Stage {
     return this.mount(container, {}, (host, device, backend) => new ViewerScene(host, device, backend));
   }
 
-  override async loadAssets(assets: readonly ViewportAsset[]): Promise<string[]> {
-    // Same decoder path as Studio: served from this origin, no CDN.
-    return super.loadAssets(assets, { dracoBase: import.meta.env.BASE_URL });
+  async prepareScene(definition: AssemblyDefinition, assets: readonly ViewportAsset[]): Promise<{ commit(): void; discard(): void }> {
+    const nodes = definition.nodes.map((node): StageNode => ({
+      id: node.id,
+      assetId: node.assetId,
+      assetNodeId: node.assetNodeId,
+      parentId: node.parentId,
+      position: node.transform.position,
+      rotation: node.transform.rotation,
+      localMatrix: composeLocalMatrix(node.transform.position, node.transform.rotation),
+    }));
+    const replacement = await this.prepareReplacement(nodes, assets, import.meta.env.BASE_URL);
+    return {
+      discard: replacement.discard,
+      commit: () => {
+        replacement.commit();
+        this.authored = new Map(nodes.map((node) => [node.id, node.localMatrix]));
+        this.moved.clear();
+        this.isolation = undefined;
+        this.renderSelectionBox();
+        this.frameAll();
+      },
+    };
   }
 
-  setDefinition(definition: AssemblyDefinition): void {
-    this.isolation = undefined;
-    this.setNodes(
-      definition.nodes.map(
-        (node): StageNode => ({
-          id: node.id,
-          assetId: node.assetId,
-          assetNodeId: node.assetNodeId,
-          parentId: node.parentId,
-          position: node.transform.position,
-          rotation: node.transform.rotation,
-          localMatrix: composeLocalMatrix(node.transform.position, node.transform.rotation),
-        }),
-      ),
-    );
-    this.setSelection(undefined);
-    // Not animated: this is the first frame of a document, not a camera move.
-    this.frameAll();
-  }
-
-  /** Apply the twin's poses. Nodes without a matrix keep their authored one. */
+  /** Apply a full pose snapshot, including a reset to authored transforms after restart. */
   applyPose(joints: readonly { nodeId: string; localMatrix?: number[] }[]): void {
+    const next = new Set<string>();
     for (const joint of joints) {
-      if (joint.localMatrix) this.setNodeMatrix(joint.nodeId, joint.localMatrix);
+      if (!joint.localMatrix) continue;
+      this.setNodeMatrix(joint.nodeId, joint.localMatrix);
+      next.add(joint.nodeId);
     }
+    for (const id of this.moved) {
+      const matrix = this.authored.get(id);
+      if (!next.has(id) && matrix) this.setNodeMatrix(id, matrix);
+    }
+    this.moved = next;
   }
 
   // ------------------------------------------------------------- visibility

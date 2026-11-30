@@ -185,9 +185,10 @@ older one. The rules that make that safe are small:
 - **Rollback is a pointer.** `assemblies.active_version` moves; nothing is rebuilt.
 
 The twin loads the live version, applies telemetry frames (`POST /telemetry`), answers derived poses
-(`GET /state`) and pushes them over SSE (`GET /events`). `POST /reload` follows a new activation and is
-atomic — a document that fails validation leaves the running twin untouched. It renders nothing and
-has no control path: telemetry in, pose out. It also serves the manifests and GLBs (`--library`), so
+(`GET /state`) and pushes them over SSE (`GET /events`). Both Twin POST routes are disabled by default
+and require separate credentials when enabled. `POST /reload` follows a new activation atomically —
+a document that fails validation leaves the running twin untouched. Twin renders nothing and cannot
+send commands to equipment: telemetry in, pose out. It also serves the manifests and GLBs (`--library`), so
 `pnpm viewer` can open it as one origin and show what the plant is running. See the
 [deployment guide](./docs/guide/deployment.md).
 
@@ -339,6 +340,8 @@ Read the [architecture guide](./architecture) to understand the contract before 
 <!-- Source: docs/guide/studio.md -->
 
 # Studio
+
+> 中文读者：动作编排、数字孪生互动与设备联动边界见 [Motion & control](./studio-twin-motion.md)。
 
 Studio is the design-time half of TwinKit: it produces `Assembly_Definition.json` and nothing else.
 It has no telemetry client, no gateway client and no way to command equipment.
@@ -809,10 +812,11 @@ pnpm twin -- --definition examples/valve-assembly/Assembly_Definition.json   # o
 | Route | Purpose |
 | --- | --- |
 | `GET /health` | assembly, version, node count, frames applied, unresolved assets |
-| `GET /definition` | the document it is running (`ETag`, `304` supported) |
-| `GET /state` | joint values and matrices after the last frame |
+| `GET /scene` | a single `{ sceneId, definition, catalog, state }` snapshot for version-aware clients |
+| `GET /definition` | the document it is running and `sceneId` (`ETag`, `304` supported) |
+| `GET /state` | `sceneId`, joint values and matrices after the last frame |
 | `GET /events` | SSE: `ready` on connect, `state` after every change |
-| `POST /telemetry` | `{ type: "telemetry", signal, value, ts }` → `202` with the moved node ids |
+| `POST /telemetry` | `{ type: "telemetry", signal, value, ts }` → `202` with moved node ids; `409` for non-increasing `ts` |
 | `POST /reload` | re-read the active version; `422` leaves the running twin untouched |
 
 A twin is headless. It renders nothing and never writes to equipment: telemetry goes in, derived poses
@@ -829,21 +833,43 @@ The twin can serve the whole set itself when it is started with `--library`:
 
 | Route | Purpose |
 | --- | --- |
-| `GET /catalog.json` | the asset manifests, with each `glb.uri` rewritten to `assets/<file>` (relative to the catalog) |
-| `GET /assets/<file>` | the GLB bytes, resolved against the library folder |
+| `GET /catalog.json` | the referenced asset manifests, with each `glb.uri` set to relative `assets/{sha256}.glb` |
+| `GET /assets/{sha256}.glb` | verified GLB bytes pinned in the active scene |
 
-That gives a viewer one origin to talk to. `apps/viewer` uses it: it fetches the definition, the
-catalog and the GLBs, then subscribes to `/events` and applies the `localMatrix` the twin sends for
-each node. It does no joint maths of its own, so the picture is exactly what the twin decided.
+With a library configured, Twin validates the candidate's asset references, GLB header, byte length
+and manifest SHA-256 before switching. The GLB budget is 128 MiB per scene. A failed reload continues
+serving the prior scene and its pose. The Registry still versions only the definition: keep old
+catalogs and GLBs if assets change and a byte-identical rollback is required.
+
+`apps/viewer` loads `/scene` and listens to `/events`. It applies matrices only to the matching
+`sceneId`. When Twin reloads, Viewer prepares the new assets before switching geometry, tree,
+version and pose together. A failed candidate leaves the displayed scene in place and offers Retry.
+Deploy Twin with `/scene` before or alongside the updated Viewer.
+
+Twin reports `telemetryStatus` in `/health`, `/state`, the `/scene` pose and SSE. The Viewer shows
+`idle` before a sample applies to any bound point, `live` for fresh telemetry, and `telemetry stale`
+when samples stop, even while SSE stays connected. `reconnecting` refers to SSE transport, not the
+device. The last pose stays visible. Set `TWIN_TELEMETRY_STALE_AFTER_MS` on Twin (default `5000`) above
+the expected reporting interval and jitter. The timeout uses Twin receipt time, not the producer's
+`ts`. This is scene-level liveness: an updating point does not prove every point is healthy.
+
+For HTTP ingestion, use one authoritative producer per point and send the original `ts` as a
+non-negative safe integer in epoch milliseconds. An older or equal timestamp for that point returns
+`409 telemetry_not_newer` and does not change the pose, frame count, or freshness. Do not retry it
+with a rewritten timestamp. The check is per point and survives scene reloads, but not Twin process
+restarts. It enforces ordering, not sample age; Twin does not compare `ts` to wall time, so keep
+producer clocks stable.
 
 ```text
-viewer ──GET /definition, /catalog.json, /assets/*──► twin ──GET /assemblies/:id──► registry
+viewer ───────── GET /scene, /assets/* ──────────► twin ──GET /assemblies/:id──► registry
    ▲                                                     │
    └────────────── SSE /events (pose per frame) ─────────┘
 ```
 
-Rollout therefore looks like this: publish, activate, then `POST /reload` on each twin — or restart
-them. Nothing else changes, because the document is the only thing that versioned.
+Rollout looks like this: publish, activate, then send an authenticated `POST /reload` to each twin
+through the internal channel, or restart the twin if reload is disabled. Updated Viewer tabs switch
+automatically when the stream announces the new scene (including on reconnect). If preparing the
+new scene fails, choose Retry to load the current scene without reopening the tab.
 
 ## WebGPU needs a secure context
 
@@ -868,8 +894,13 @@ rebuilding.
 - Set `REGISTRY_TOKEN` to require `Authorization: Bearer …` on every route except `/health`. A
   definition is the plant's IP.
 - `REGISTRY_ALLOW_ORIGIN` narrows CORS; it defaults to `*` for local development.
-- The twin has no authentication and no write path. Put it behind the same ingress as the rest of your
-  read-only telemetry surface, and keep `/telemetry` on the internal network.
+- Twin reads remain unauthenticated; protect this read surface at the ingress if it contains plant data.
+- Twin write routes are disabled unless configured. Set `TWIN_TELEMETRY_TOKEN` together with
+  `TWIN_TELEMETRY_SIGNALS` (comma-separated exact point names) to allow telemetry. Set
+  `TWIN_RELOAD_TOKEN` separately to allow reload. Use different generated secrets for both, and do not
+  reuse `REGISTRY_TOKEN`. Send the relevant bearer token over a trusted loopback link or a secure
+  transport, never over the network via plain HTTP. The reference nginx Twin path denies writes;
+  a gateway or operator uses a separate internal channel. The Twin never sends commands to equipment.
 - Bodies are capped (2 MiB for definitions, 256 KiB for frames) and parsed as JSON only.
 
 ## A worked example: one box, four pieces
@@ -1741,16 +1772,33 @@ It opens `http://127.0.0.1:8791` by default; point it elsewhere with `?twin=`:
 http://127.0.0.1:5182/?twin=http://plant-twin:8791
 ```
 
-The viewer fetches three things from that one origin — `/definition`, `/catalog.json` and the GLBs
-behind `/assets/*` — then subscribes to `/events`. Each frame carries a local matrix per node, which
-the viewer applies verbatim: it computes no joints, so what you see is what the twin decided.
+Viewer requires a Twin that serves `/scene`. It gets the definition, asset catalog and initial pose
+from that snapshot and listens to `ready` and `state` on `/events`. Each pose is applied only to its
+matching `sceneId`. When the scene changes, Viewer loads changed GLBs before switching the model,
+tree, version and pose together. It reuses unchanged assets and keeps the previous scene visible
+while loading. If a candidate fails, the tree panel offers **Retry** without reloading the page.
 
 ## Looking at it
 
-The header carries a `Read only` badge: a viewer that could change the assembly would be a second
-editor. If the twin service does not answer, the stage shows what failed, the URL and a **Retry** /
-**Open editor** pair instead of an empty viewport with a one-line status error. With no telemetry
-yet, the counter says so rather than `0 frames`.
+The header carries a `No editing` badge: the viewer cannot change the *document* — that would make it
+a second editor. It can, however, take local control of a joint. **Twin controls** in the viewport lists
+every movable joint with its own unit and travel; dragging a slider previews that pose in this browser
+only. If the published definition carries an action sequence, the same panel plays, pauses, rewinds
+and scrubs it. **Return to live telemetry** hands the scene back to the twin's stream; until then live
+frames update the HUD counters but not the model.
+
+When the twin is configured with a business backend, each authorized joint also gets **Send**. It posts
+a `control.request` through the twin; the browser never sees the backend credential and the viewer
+never talks to a PLC. The backend's accept/refuse receipt (with reason) appears beside the slider, and
+an accepted intent comes back as telemetry so the pose is confirmed by data rather than assumed by the
+UI. `scripts/mock-control-backend.js` implements that loop for demos.
+
+If the twin service does not answer, the stage shows what failed, the URL and a **Retry** /
+**Open editor** pair instead of an empty viewport with a one-line status error. `idle` means no
+sample has been applied to a bound point, `live` means Twin reports fresh telemetry, and `telemetry stale`
+means samples have stopped while the stream is still open. The last pose remains visible. If SSE is
+disconnected, the header reports `reconnecting`. A Twin without `telemetryStatus` can still show
+its scene but Viewer reports `freshness unavailable`, not `live`.
 
 Rendering is the floor, not the ceiling. An operator needs to *find* a part in a valve body, so the
 viewer also owns presentation state:
@@ -1814,6 +1862,7 @@ and otherwise leaves the matrix at zero, which draws nothing and reports no erro
 | `src/scene.ts` | luma.gl device, wrapper group per definition node, orbit camera, picking, visibility |
 | `src/tree.ts` | the assembly tree: hierarchy from `parentId`, badges, row state |
 | `src/main.ts` | fetch, HUD, keyboard, `EventSource` subscription |
+| `src/controls.ts` | local joint sliders, action preview, live/local handoff |
 
 Like Studio it builds the scene from the document rather than the GLB hierarchy, so parts that the
 definition places appear where the document says. Unlike Studio it has no editing, no preflight and no

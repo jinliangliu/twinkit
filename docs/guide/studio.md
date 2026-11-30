@@ -1,5 +1,7 @@
 # Studio
 
+> 中文读者：动作编排、数字孪生互动与设备联动边界见 [Motion & control](./studio-twin-motion.md)。
+
 Studio is the design-time half of TwinKit: it produces `Assembly_Definition.json` and nothing else.
 It has no telemetry client, no gateway client and no way to command equipment.
 

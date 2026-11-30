@@ -69,12 +69,28 @@ test('adding a part seeds its position from the asset, and ids stay unique', () 
   assert.deepEqual(body.position, [0, 0, 0]);
   assert.deepEqual(wheel.position, [0, 0.4, 0]);
   assert.equal(wheel.parentId, body.id);
-  assert.equal(wheel.assetNodeId, 'valve_handwheel_01');
+  assert.equal(wheel.assetNodeId, 'occ_valve_handwheel_01');
   assert.equal(wheel.constraint, 'fixed');
 
   const again = addAssetInstance(draft, valve, { partId: 'valve_body_01' });
   assert.equal(again.id, 'valve_body_01-2');
   assert.equal(draft.nodes.length, 3);
+});
+
+test('distinct occurrences of same-name parts keep their own bindings and offsets', () => {
+  const [left, right] = valveManifest.nodes.slice(0, 2);
+  const entry = buildCatalog([{
+    ...valveManifest,
+    anchors: [],
+    nodes: [left, { ...right, name: left.name }],
+  }]).entries[0];
+  const draft = createDraft();
+  const root = addAssetInstance(draft, entry, { partId: left.name });
+  const child = addAssetInstance(draft, entry, { partId: right.id, parentId: root.id });
+  assert.notEqual(root.id, child.id);
+  assert.equal(child.parentId, root.id);
+  assert.deepEqual(toDefinition(draft).nodes.map((node) => node.assetNodeId), [left.id, right.id]);
+  assert.deepEqual(child.position, [0, 0.5, 0]);
 });
 
 test('reparenting keeps the node where it is in the world', () => {

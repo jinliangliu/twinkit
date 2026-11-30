@@ -10,8 +10,8 @@ The live instance built from this folder:
 | --- | --- |
 | `http://101.91.202.217/twinkit/` | Studio — author, snap, publish |
 | `http://101.91.202.217/twinkit/viewer/` | Viewer — follows the twin over SSE |
-| `http://101.91.202.217/twinkit/api/registry/` | Registry API (writes need a bearer token) |
-| `http://101.91.202.217/twinkit/api/twin/` | Twin API: `/definition`, `/state`, `/events`, `/telemetry` |
+| `http://101.91.202.217/twinkit/api/registry/` | Registry API; when configured, its token protects reads and writes. Do not send credentials over public HTTP. |
+| `http://101.91.202.217/twinkit/api/twin/` | Reference nginx ingress for Twin reads: `/definition`, `/state`, `/events` and assets |
 
 ## Isolation first
 
@@ -87,13 +87,26 @@ DATABASE_URL=postgres://twinkit:<32 hex>@127.0.0.1:5434/twinkit
 REGISTRY_TOKEN=<32 hex>
 ```
 
-`REGISTRY_TOKEN` is the only write credential. Publishing from Studio means
-pasting it into the Registry panel once; it is stored in that browser's
-`localStorage`, never in a document. Reading versions does not need it, but the
-registry's list endpoint does — the panel holds the token for both.
+`REGISTRY_TOKEN` protects registry reads and writes. Studio stores it in the
+browser's `localStorage`, not in the assembly document. Use the SSH tunnel or a
+TLS ingress for Studio operations that send this token. To rotate the token,
+edit the file and restart both units (Twin also reads it to fetch definitions).
 
-Rotate it by editing the file and restarting both units (`twin` reads the same
-variable to fetch definitions).
+Twin starts with both write routes disabled. To enable internal writes, add
+`TWIN_TELEMETRY_TOKEN` and `TWIN_TELEMETRY_SIGNALS` (comma-separated exact point
+names), and/or `TWIN_RELOAD_TOKEN`, then restart Twin. Generate each token
+independently (e.g. `openssl rand -hex 32`); do not reuse the registry token.
+The installer leaves these variables unset. The reference nginx path, including
+its SSH-tunneled site, is read-only for Twin. Authorized gateways and operators
+send the matching bearer token directly to Twin's loopback port `8791`, via a
+separate SSH forward, or via an explicitly configured internal TLS ingress.
+Never put either Twin write token in Studio or Viewer. Set `TWIN_TELEMETRY_STALE_AFTER_MS`
+(default `5000`) in the same environment file if the point's reporting interval
+and jitter need a different window. The Viewer keeps the last pose when data
+becomes stale; a connected stream is not proof of recent data. Send strictly increasing producer
+`ts` values (integer epoch milliseconds) per point. Discard `409 telemetry_not_newer` rather than
+retrying it with a rewritten timestamp. Twin remembers the last accepted timestamp in memory across
+scene reloads, not across process restarts.
 
 ## Testing from a workstation without a GPU
 
@@ -162,8 +175,9 @@ set -a; . /opt/twinkit/twinkit.env; set +a
 /opt/twinkit/node/bin/node /opt/twinkit/bin/smoke.mjs
 ```
 
-Rolling back a twin means activating an older version in the registry and
-`POST /reload` — the process re-reads the pointer, so nothing needs restarting.
+To roll back, activate an older version in the registry, then use authenticated
+`POST /reload` on the internal Twin listener. If reload is disabled, restart Twin.
+Viewer follows the resulting `sceneId` and switches automatically after the assets load.
 
 ## What this deployment does not do
 

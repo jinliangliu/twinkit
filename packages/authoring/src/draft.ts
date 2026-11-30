@@ -19,12 +19,13 @@ import {
   axisAngleToQuaternion,
   composeLocalMatrix,
   conjugateQuaternion,
+  findAssetNode,
   multiplyQuaternion,
   normalizeAxis,
   quaternionToAxisAngle,
   rotateVectorByQuaternion,
 } from '@twinkit/core';
-import type { AssemblyDefinition, Constraint, ConstraintType, Quat, Vec3 } from '@twinkit/protocol';
+import type { AssemblyDefinition, Constraint, ConstraintType, MotionClip, Quat, Vec3 } from '@twinkit/protocol';
 
 import type { CatalogEntry, CatalogPart } from './catalog.js';
 
@@ -49,6 +50,11 @@ export interface AssemblyDraft {
   assemblyId: string;
   version: string;
   nodes: DraftNode[];
+  /**
+   * Preset action sequence. Absent for a static assembly; the editor creates it
+   * on the first keyframe so an empty document never claims to be animated.
+   */
+  motion?: MotionClip;
 }
 
 export interface Pose {
@@ -228,7 +234,8 @@ export function addAssetInstance(
 
   let part: CatalogPart | undefined;
   if (options.partId) {
-    part = parts.find((item) => item.id === options.partId || item.name === options.partId);
+    const match = findAssetNode(entry.manifest, options.partId);
+    part = match && parts.find((item) => item.id === match.id);
     if (!part) throw new Error(`Asset "${entry.assetId}" has no part "${options.partId}".`);
   } else {
     part = parts.find((item) => item.meshIndex !== null) ?? parts[0];
@@ -237,14 +244,11 @@ export function addAssetInstance(
 
   if (options.parentId) requireNode(draft, options.parentId);
 
-  // Prefer the part name as the node id: it is what the STEP tree, the
-  // manifest and the published document all call this thing. A name clash with
-  // a *different* part pulls in the asset id; a second reference to the same
-  // part is a duplicate and only earns a numeric suffix.
-  const assetNodeId = part.name ?? part.id;
+  // Keep readable draft node labels, but bind to a unique CAD occurrence.
+  const assetNodeId = part.id;
   const label = partLabel(part);
-  const samePart = draft.nodes.some(
-    (node) => node.assetId === entry.assetId && node.assetNodeId === assetNodeId,
+  const samePart = draft.nodes.some((node) => node.assetId === entry.assetId &&
+    findAssetNode(entry.manifest, node.assetNodeId ?? entry.manifest.rootId)?.id === assetNodeId,
   );
   const labelTaken = draft.nodes.some((node) => node.id === label);
   const base = !labelTaken || samePart ? label : `${label}_${entry.assetId.replace(/^lib_/, '')}`;
@@ -279,6 +283,11 @@ export function removeNode(draft: AssemblyDraft, nodeId: string): { removed: Dra
   const worldPoses = new Map(children.map((child) => [child.id, worldPose(draft, child.id)]));
 
   draft.nodes = draft.nodes.filter((item) => item.id !== nodeId);
+  // A clip that still drives a removed node would fail protocol validation on
+  // publish. The node is gone; its track goes with it.
+  if (draft.motion) {
+    draft.motion.tracks = draft.motion.tracks.filter((track) => track.nodeId !== nodeId);
+  }
 
   for (const child of children) {
     if (node.parentId) child.parentId = node.parentId;
@@ -386,6 +395,28 @@ export function setConstraint(
   return node;
 }
 
+/**
+ * Copy a clip key by key. Published documents must not share arrays with a
+ * draft that keeps mutating: an undo after export would otherwise rewrite the
+ * document the caller already received.
+ */
+function cloneClip(clip: MotionClip): MotionClip {
+  return {
+    id: clip.id,
+    ...(clip.name ? { name: clip.name } : {}),
+    duration: clip.duration,
+    ...(clip.loop ? { loop: clip.loop } : {}),
+    tracks: clip.tracks.map((track) => ({
+      nodeId: track.nodeId,
+      keys: track.keys.map((key) => ({
+        time: key.time,
+        value: key.value,
+        ...(key.ease ? { ease: key.ease } : {}),
+      })),
+    })),
+  };
+}
+
 export function toDefinition(draft: AssemblyDraft): AssemblyDefinition {
   return {
     assemblyId: draft.assemblyId,
@@ -411,6 +442,11 @@ export function toDefinition(draft: AssemblyDraft): AssemblyDefinition {
         constraints: [constraint],
       };
     }),
+    // A clip without keys is a draft intention, not a published action. Emitting
+    // it would give every viewer a timeline that can only move nothing.
+    ...(draft.motion?.tracks.some((track) => track.keys.length > 0)
+      ? { motion: cloneClip(draft.motion) }
+      : {}),
   };
 }
 
@@ -419,6 +455,7 @@ export function fromDefinition(definition: AssemblyDefinition): AssemblyDraft {
   return {
     assemblyId: definition.assemblyId,
     version: definition.version,
+    ...(definition.motion ? { motion: cloneClip(definition.motion) } : {}),
     nodes: definition.nodes.map((node) => {
       const constraint = node.constraints?.find((item) => item.type !== 'fixed') ?? node.constraints?.[0];
       return {

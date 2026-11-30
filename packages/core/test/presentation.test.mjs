@@ -112,6 +112,43 @@ test('explode is a no-op without bounds', () => {
   assert.ok(magnitude(offsets.get('part')) > 0);
 });
 
+test('shared CAD origins separate by assembled geometry centres', () => {
+  const nodes = [
+    node('root', [0, 0, 0], { worldCenter: [0, 0, 0] }),
+    node('left', [0, 0, 0], { parentId: 'root', worldCenter: [-1, 0, 0] }),
+    node('right', [0, 0, 0], { parentId: 'root', worldCenter: [1, 0, 0] }),
+  ];
+  const parts = explodeOffsets(nodes, bounds);
+  const root = parts.get('root');
+  assertPoint(parts.get('left').map((v, i) => v + root[i]), [-reach, 0, 0], 'left world motion');
+  assertPoint(parts.get('right').map((v, i) => v + root[i]), [reach, 0, 0], 'right world motion');
+  const modules = explodeOffsets(nodes, bounds, 0.35, 'modules');
+  assertPoint(modules.get('left'), [0, 0, 0], 'module leaf stays attached');
+  assertPoint(modules.get('right'), [0, 0, 0], 'module leaf stays attached');
+  assert.deepEqual(explodeOffsets(nodes, bounds), parts, 'no mutation or repeat drift');
+});
+
+test('geometry centres respect rotated parent frames and invalid centres fall back', () => {
+  const rotation = [0, Math.SQRT1_2, 0, Math.SQRT1_2];
+  const offsets = explodeOffsets([
+    node('root', [0, 0, 0], { rotation, worldCenter: [-1, 0, 0] }),
+    node('part', [0, 0, 0], { parentId: 'root', worldCenter: [1, 0, 0] }),
+  ], bounds);
+  assertPoint(offsets.get('part'), [0, 0, 2 * reach], 'world +X delta in rotated parent');
+  const invalid = explodeOffsets([node('part', [-1, 0, 0], { worldCenter: [NaN, 0, 0] })], bounds);
+  assertPoint(invalid.get('part'), [-reach, 0, 0], 'invalid geometry fallback');
+});
+
+test('live parent inverse overrides the authored rotation frame', () => {
+  const inverse = [0, -0.5, 0, 0, 0.5, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 1];
+  const nodes = [
+    node('parent', [0, 0, 0], { worldCenter: [0, -1, 0] }),
+    node('child', [0, 0, 0], { parentId: 'parent', worldCenter: [0, 1, 0], parentWorldInverse: inverse }),
+  ];
+  const offsets = explodeOffsets(nodes, bounds);
+  assertPoint(offsets.get('child'), [reach, 0, 0], 'live rotated and scaled parent inverse');
+});
+
 test('the section plane slides across the model and overshoots both ends', () => {
   const box = { min: [0, 0, 0], max: [0, 2, 0] };
   assert.equal(sectionPlanePosition(box, 'y', 0), 1);

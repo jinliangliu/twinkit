@@ -13,16 +13,33 @@ It opens `http://127.0.0.1:8791` by default; point it elsewhere with `?twin=`:
 http://127.0.0.1:5182/?twin=http://plant-twin:8791
 ```
 
-The viewer fetches three things from that one origin — `/definition`, `/catalog.json` and the GLBs
-behind `/assets/*` — then subscribes to `/events`. Each frame carries a local matrix per node, which
-the viewer applies verbatim: it computes no joints, so what you see is what the twin decided.
+Viewer requires a Twin that serves `/scene`. It gets the definition, asset catalog and initial pose
+from that snapshot and listens to `ready` and `state` on `/events`. Each pose is applied only to its
+matching `sceneId`. When the scene changes, Viewer loads changed GLBs before switching the model,
+tree, version and pose together. It reuses unchanged assets and keeps the previous scene visible
+while loading. If a candidate fails, the tree panel offers **Retry** without reloading the page.
 
 ## Looking at it
 
-The header carries a `Read only` badge: a viewer that could change the assembly would be a second
-editor. If the twin service does not answer, the stage shows what failed, the URL and a **Retry** /
-**Open editor** pair instead of an empty viewport with a one-line status error. With no telemetry
-yet, the counter says so rather than `0 frames`.
+The header carries a `No editing` badge: the viewer cannot change the *document* — that would make it
+a second editor. It can, however, take local control of a joint. **Twin controls** in the viewport lists
+every movable joint with its own unit and travel; dragging a slider previews that pose in this browser
+only. If the published definition carries an action sequence, the same panel plays, pauses, rewinds
+and scrubs it. **Return to live telemetry** hands the scene back to the twin's stream; until then live
+frames update the HUD counters but not the model.
+
+When the twin is configured with a business backend, each authorized joint also gets **Send**. It posts
+a `control.request` through the twin; the browser never sees the backend credential and the viewer
+never talks to a PLC. The backend's accept/refuse receipt (with reason) appears beside the slider, and
+an accepted intent comes back as telemetry so the pose is confirmed by data rather than assumed by the
+UI. `scripts/mock-control-backend.js` implements that loop for demos.
+
+If the twin service does not answer, the stage shows what failed, the URL and a **Retry** /
+**Open editor** pair instead of an empty viewport with a one-line status error. `idle` means no
+sample has been applied to a bound point, `live` means Twin reports fresh telemetry, and `telemetry stale`
+means samples have stopped while the stream is still open. The last pose remains visible. If SSE is
+disconnected, the header reports `reconnecting`. A Twin without `telemetryStatus` can still show
+its scene but Viewer reports `freshness unavailable`, not `live`.
 
 Rendering is the floor, not the ceiling. An operator needs to *find* a part in a valve body, so the
 viewer also owns presentation state:
@@ -86,6 +103,7 @@ and otherwise leaves the matrix at zero, which draws nothing and reports no erro
 | `src/scene.ts` | luma.gl device, wrapper group per definition node, orbit camera, picking, visibility |
 | `src/tree.ts` | the assembly tree: hierarchy from `parentId`, badges, row state |
 | `src/main.ts` | fetch, HUD, keyboard, `EventSource` subscription |
+| `src/controls.ts` | local joint sliders, action preview, live/local handoff |
 
 Like Studio it builds the scene from the document rather than the GLB hierarchy, so parts that the
 definition places appear where the document says. Unlike Studio it has no editing, no preflight and no

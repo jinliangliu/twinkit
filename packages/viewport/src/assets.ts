@@ -28,7 +28,7 @@ export interface ViewportAsset {
 export interface LoadedAsset {
   readonly assetId: string;
   readonly manifest: AssetManifest;
-  /** Scenegraph nodes by the id the manifest uses (glTF node name, or manifest id). */
+  /** Scenegraph nodes by occurrence id, with glTF names as legacy aliases. */
   readonly byNodeId: ReadonlyMap<string, ScenegraphNode>;
   /** The group each node sat in inside the file, so a part can be put back. */
   readonly parentOf: ReadonlyMap<ScenegraphNode, GroupNode>;
@@ -135,15 +135,25 @@ export async function loadViewportAsset(
   const scenegraphs: GLTFScenegraphs = createScenegraphsFromGLTF(device, gltf, { useByteColors: false });
 
   const byNodeId = new Map<string, ScenegraphNode>();
+  const occurrences = new Map<string, ScenegraphNode>();
   const parentOf = new Map<ScenegraphNode, GroupNode>();
-  const index = (node: ScenegraphNode, parent: GroupNode): void => {
-    if (node.id) byNodeId.set(node.id, node);
+  const indexParents = (node: ScenegraphNode, parent: GroupNode): void => {
     parentOf.set(node, parent);
-    if (node instanceof GroupNode) for (const child of node.children) index(child, node);
+    if (node instanceof GroupNode) for (const child of node.children) indexParents(child, node);
   };
   for (const scene of scenegraphs.scenes) {
-    for (const child of scene.children) index(child, scene);
+    for (const child of scene.children) indexParents(child, scene);
   }
+  for (const [index, node] of (gltf.nodes ?? []).entries()) {
+    const source = scenegraphs.gltfNodeIndexToNodeMap.get(index);
+    if (!source || !parentOf.has(source)) continue;
+    const extras = node.extras as { step2glb_occurrence_id?: unknown } | undefined;
+    const id = extras?.step2glb_occurrence_id;
+    if (typeof id === 'string' && id !== '') occurrences.set(id, source);
+    else if (source.id) byNodeId.set(source.id, source);
+  }
+  // Stable IDs override any colliding legacy glTF names.
+  for (const [id, source] of occurrences) byNodeId.set(id, source);
 
   const prepared = prepareMaterials(scenegraphs.scenes);
 

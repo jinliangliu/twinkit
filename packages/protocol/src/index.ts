@@ -47,6 +47,51 @@ export interface AssemblyDefinition {
   assemblyId: string;
   version: string;
   nodes: AssemblyNode[];
+  /**
+   * Optional motion clip: a timeline that drives joint values. A definition
+   * without one is a static assembly, which is why this is optional.
+   */
+  motion?: MotionClip;
+}
+
+/** Interpolation from a key to the next one. */
+export type MotionEasing = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out' | 'step';
+
+/**
+ * One authored joint value at one instant.
+ *
+ * `time` is seconds from the start of the clip, `value` is in the joint's own
+ * unit — degrees for a revolute joint, metres for a prismatic one — so the
+ * timeline reads the same way the inspector does.
+ */
+export interface MotionKeyframe {
+  time: number;
+  value: number;
+  ease?: MotionEasing;
+}
+
+/** Every keyframe of one node. Keys must be strictly increasing in time. */
+export interface MotionTrack {
+  nodeId: string;
+  keys: MotionKeyframe[];
+}
+
+export type MotionLoop = 'once' | 'loop' | 'pingpong';
+
+/**
+ * A preset action sequence.
+ *
+ * Tracks are independent: each node follows its own keys, so one clip can open
+ * a valve while a stem slides. Nothing here says when to play — the clip is
+ * data, and the caller owns the clock.
+ */
+export interface MotionClip {
+  id: string;
+  name?: string;
+  /** Clip length in seconds; keys may not fall outside it. */
+  duration: number;
+  loop?: MotionLoop;
+  tracks: MotionTrack[];
 }
 
 /** Read-only sensor update emitted by the business backend. */

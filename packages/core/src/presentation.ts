@@ -39,6 +39,10 @@ export interface ExplodeNode {
   parentId?: string;
   position: Vec3;
   rotation: Quat;
+  /** Assembled geometry centre in world space, not the shared CAD origin. */
+  worldCenter?: Vec3;
+  /** Current inverse parent world matrix (column-major), including live poses. */
+  parentWorldInverse?: readonly number[];
 }
 
 /** Union of axis-aligned boxes. `undefined` when there is nothing to union. */
@@ -129,10 +133,12 @@ export function explodeOffsets(
 
   const worldOffset = new Map<string, Vec3>();
   for (const [nodeId, pose] of world) {
+    const geometryCenter = byId.get(nodeId)?.worldCenter;
+    const point = geometryCenter?.every(Number.isFinite) ? geometryCenter : pose.position;
     const direction: Vec3 = [
-      pose.position[0] - center[0],
-      pose.position[1] - center[1],
-      pose.position[2] - center[2],
+      point[0] - center[0],
+      point[1] - center[1],
+      point[2] - center[2],
     ];
     const length = Math.hypot(direction[0], direction[1], direction[2]);
     // A part sitting exactly at the centre still needs somewhere to go.
@@ -161,7 +167,9 @@ export function explodeOffsets(
     const inherited = reference ? (worldOffset.get(reference.id) ?? ([0, 0, 0] as Vec3)) : ([0, 0, 0] as Vec3);
     const delta: Vec3 = [own[0] - inherited[0], own[1] - inherited[1], own[2] - inherited[2]];
     const rotation = reference ? (world.get(reference.id)?.rotation ?? node.rotation) : ([0, 0, 0, 1] as Quat);
-    offsets.set(node.id, rotateVectorByQuaternion(conjugateQuaternion(rotation), delta));
+    offsets.set(node.id, node.parentWorldInverse
+      ? transformDirection(node.parentWorldInverse, delta)
+      : rotateVectorByQuaternion(conjugateQuaternion(rotation), delta));
   }
   return offsets;
 }

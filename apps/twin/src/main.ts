@@ -15,6 +15,13 @@
  *   REGISTRY_TOKEN          bearer token for the registry
  *   TWIN_ASSEMBLY           assembly id to load (default: the only one in the registry)
  *   TWIN_LIBRARY            catalog.json whose manifests describe the assets
+ *   TWIN_TELEMETRY_TOKEN    bearer token for POST /telemetry (disabled when unset)
+ *   TWIN_TELEMETRY_SIGNALS  comma-separated exact signal names (required with the token)
+ *   TWIN_TELEMETRY_STALE_AFTER_MS  age limit for applied telemetry (default 5000)
+ *   TWIN_RELOAD_TOKEN       separate bearer token for POST /reload (disabled when unset)
+ *   TWIN_CONTROL_BACKEND_URL  business backend /control endpoint (enables POST /control)
+ *   TWIN_CONTROL_TOKEN      server-side bearer token for that backend
+ *   TWIN_CONTROL_NODES      optional comma-separated allow-list of node ids
  */
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -23,7 +30,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { TwinService, type TwinInput } from './server.js';
+import { TwinService, type ControlAck, type TwinInput, type TwinWriteAccess } from './server.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '../../..');
@@ -61,6 +68,74 @@ async function loadAssets(libraryPath: string | undefined): Promise<unknown[] | 
   return payload;
 }
 
+function readWriteAccess(env: NodeJS.ProcessEnv, registryToken: string | undefined): TwinWriteAccess {
+  const token = env.TWIN_TELEMETRY_TOKEN;
+  const signals = env.TWIN_TELEMETRY_SIGNALS;
+  const reloadToken = env.TWIN_RELOAD_TOKEN;
+  if ((token === undefined) !== (signals === undefined)) {
+    throw new Error('Set TWIN_TELEMETRY_TOKEN and TWIN_TELEMETRY_SIGNALS together, or unset both.');
+  }
+  if (registryToken && (registryToken === token || registryToken === reloadToken)) {
+    throw new Error('Twin write tokens must be distinct from the registry token.');
+  }
+  return {
+    ...(token !== undefined && signals !== undefined
+      ? { telemetry: { token, signals: signals.split(',').map((signal) => signal.trim()) } }
+      : {}),
+    ...(reloadToken !== undefined ? { reloadToken } : {}),
+  };
+}
+
+function readControl(
+  env: NodeJS.ProcessEnv,
+  registryToken: string | undefined,
+  telemetryToken: string | undefined,
+  reloadToken: string | undefined,
+): { backendUrl: string; token: string; nodes?: string[] } | undefined {
+  const url = env.TWIN_CONTROL_BACKEND_URL;
+  const token = env.TWIN_CONTROL_TOKEN;
+  if ((url === undefined) !== (token === undefined)) {
+    throw new Error('Set TWIN_CONTROL_BACKEND_URL and TWIN_CONTROL_TOKEN together, or unset both.');
+  }
+  if (url === undefined || token === undefined) return undefined;
+  if (registryToken && registryToken === token ||
+      telemetryToken && telemetryToken === token ||
+      reloadToken && reloadToken === token) {
+    throw new Error('Twin control token must be distinct from every other credential.');
+  }
+  const rawNodes = env.TWIN_CONTROL_NODES;
+  const nodes = rawNodes === undefined
+    ? undefined
+    : rawNodes.split(',').map((node) => node.trim()).filter(Boolean);
+  if (nodes !== undefined && nodes.length === 0) {
+    throw new Error('TWIN_CONTROL_NODES must list at least one node when set.');
+  }
+  return { backendUrl: url, token, ...(nodes ? { nodes } : {}) };
+}
+
+/** The only place that knows the business backend's credential. */
+function controlTransport(config: NonNullable<ReturnType<typeof readControl>>) {
+  return async (request: unknown): Promise<ControlAck> => {
+    const response = await fetch(config.backendUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${config.token}`,
+      },
+      body: JSON.stringify(request),
+      signal: AbortSignal.timeout(8_000),
+    });
+    const body = await response.json().catch(() => undefined) as ControlAck | { error?: { message?: string } } | undefined;
+    if (!response.ok) {
+      const message = body && typeof body === 'object'
+        ? (body as { error?: { message?: string } }).error?.message
+        : undefined;
+      throw new Error(message ?? `Control backend answered HTTP ${response.status}.`);
+    }
+    return body as ControlAck;
+  };
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   while (args[0] === '--') args.shift();
@@ -84,25 +159,35 @@ async function main(): Promise<void> {
     return;
   }
 
+  const registryToken = values.token ?? process.env.REGISTRY_TOKEN;
+  const writeAccess = readWriteAccess(process.env, registryToken);
+  const control = readControl(
+    process.env,
+    registryToken,
+    process.env.TWIN_TELEMETRY_TOKEN,
+    process.env.TWIN_RELOAD_TOKEN,
+  );
   const registry = values.registry ?? process.env.REGISTRY_URL;
   const libraryPath = values.library ?? process.env.TWIN_LIBRARY ?? defaultLibrary();
-  const assets = await loadAssets(libraryPath ? path.resolve(libraryPath) : undefined);
+  const libraryFile = libraryPath ? path.resolve(libraryPath) : undefined;
+  const loadCatalog = async (): Promise<Pick<TwinInput, 'assets'>> => {
+    const assets = await loadAssets(libraryFile);
+    return assets ? { assets } : {};
+  };
 
   let load: () => Promise<TwinInput>;
   if (values.definition) {
     const file = path.resolve(values.definition);
-    const definition = JSON.parse(await readFile(file, 'utf8'));
     load = async () => ({
-      definition,
-      ...(assets ? { assets } : {}),
+      definition: JSON.parse(await readFile(file, 'utf8')),
+      ...await loadCatalog(),
       label: `${path.basename(file)}`,
     });
     process.stdout.write(`serving ${file}\n`);
   } else {
     if (!registry) throw new Error('Pass --registry <url> or --definition <file>.');
 
-    const token = values.token ?? process.env.REGISTRY_TOKEN;
-    const headers: Record<string, string> = token ? { authorization: `Bearer ${token}` } : {};
+    const headers: Record<string, string> = registryToken ? { authorization: `Bearer ${registryToken}` } : {};
 
     const resolveAssembly = async (): Promise<string> => {
       if (values.assembly ?? process.env.TWIN_ASSEMBLY) {
@@ -129,16 +214,24 @@ async function main(): Promise<void> {
       const payload = (await response.json()) as RegistryAssembly;
       return {
         definition: payload.assembly.definition,
-        ...(assets ? { assets } : {}),
+        ...await loadCatalog(),
         label: `${payload.assembly.assemblyId}@${payload.assembly.version} (registry)`,
       };
     };
     process.stdout.write(`serving ${assemblyId} from ${registry}\n`);
   }
 
-  // The library folder is what makes the twin a one-stop origin for a viewer:/n  // it serves the manifests and the GLBs next to the definition.
+  // Serve asset manifests and GLBs on the same origin as the definition.
   const libraryDir = libraryPath ? path.dirname(path.resolve(libraryPath)) : undefined;
-  const twin = await TwinService.create({ load, ...(libraryDir ? { libraryDir } : {}) });
+  const timeout = process.env.TWIN_TELEMETRY_STALE_AFTER_MS;
+  const twin = await TwinService.create({
+    load, writeAccess,
+    ...(libraryDir ? { libraryDir } : {}),
+    ...(control
+      ? { control: { transport: controlTransport(control), ...(control.nodes ? { nodes: control.nodes } : {}) } }
+      : {}),
+    ...(timeout === undefined ? {} : { telemetryStaleAfterMs: /^\d+$/.test(timeout) ? Number(timeout) : NaN }),
+  });
   const port = Number(values.port ?? process.env.PORT ?? 8791);
   const host = values.host ?? process.env.HOST ?? '127.0.0.1';
 
@@ -153,7 +246,8 @@ async function main(): Promise<void> {
   server.listen(port, host, () => {
     process.stdout.write(
       `TwinKit twin ${twin.definition.assemblyId} v${twin.definition.version} on http://${host}:${port}\n` +
-        `  GET /health  GET /definition  GET /state  GET /events  POST /telemetry  POST /reload\n`,
+        `  GET /health  GET /scene  GET /definition  GET /state  GET /events  POST /telemetry  POST /reload` +
+        `${control ? '  POST /control' : ''}\n`,
     );
   });
 

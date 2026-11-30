@@ -28,7 +28,7 @@ test('the reference assembly passes preflight', () => {
   assert.equal(result.ok, true);
   assert.deepEqual(result.validation.issues, []);
   assert.deepEqual(result.unresolved, []);
-  assert.deepEqual(result.stats, { nodes: 4, joints: 2, bindings: 2, assets: 1, triangles: 48 });
+  assert.deepEqual(result.stats, { nodes: 4, joints: 2, bindings: 2, assets: 1, triangles: 48, motionKeys: 0 });
   assert.equal(describePreflight(result), 'ready: 4 nodes, 2 joints, 2 bindings, 48 triangles');
 });
 

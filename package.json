@@ -29,7 +29,9 @@
     "registry:migrate": "node apps/registry/dist/main.js --migrate",
     "registry:smoke": "node packages/registry/scripts/smoke.mjs",
     "viewer": "pnpm --filter @twinkit/viewer dev",
-    "viewer:build": "pnpm --filter @twinkit/viewer build"
+    "viewer:build": "pnpm --filter @twinkit/viewer build",
+    "dev:stack": "node scripts/dev-stack.mjs",
+    "dev:stack:registry": "node scripts/dev-stack.mjs --with-registry"
   },
   "devDependencies": {
     "@gltf-transform/core": "^4.5.1",

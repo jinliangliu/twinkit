@@ -34,7 +34,7 @@ export interface RuntimeOptions {
    * business backend over an authenticated channel. It must never talk to a
    * PLC or gateway directly.
    */
-  onControlRequest?: (request: ControlRequestPayload) => void;
+  onControlRequest?: (request: ControlRequestPayload) => unknown | Promise<unknown>;
 }
 
 /** Pose of one joint after a frame was applied. */
@@ -59,7 +59,7 @@ export class TwinRuntime {
   readonly assets: Map<string, AssetManifest>;
   readonly bounds?: AssetBounds;
 
-  private readonly onControlRequest?: (request: ControlRequestPayload) => void;
+  private readonly onControlRequest?: (request: ControlRequestPayload) => unknown | Promise<unknown>;
   /**
    * Rotation and position as authored in the definition, captured before any
    * frame is applied. Every pose is derived from these, never from the
@@ -189,7 +189,7 @@ export class TwinRuntime {
    * Emit a control request through the configured transport. Validation of
    * permissions and business state belongs to the backend, not here.
    */
-  requestControl(payload: ControlRequestPayload | unknown): void {
+  requestControl(payload: ControlRequestPayload | unknown): unknown | Promise<unknown> {
     if (!isControlRequestPayload(payload)) {
       throw new TypeError('Invalid control request payload.');
     }
@@ -199,10 +199,16 @@ export class TwinRuntime {
     if (!this.onControlRequest) {
       throw new Error('No control transport configured.');
     }
-    this.onControlRequest(payload);
+    // The transport's answer belongs to the caller: without a receipt the UI
+    // can only say "sent", which is not the same as "accepted".
+    return this.onControlRequest(payload);
   }
 }
 
 // Telemetry transport lives in its own module; re-exported so `@twinkit/runtime`
 // is the single import a host application needs.
 export * from './telemetry.js';
+// Hosts may need the same deterministic sampling the Studio preview uses
+// (for example a twin service broadcasting a published clip). Keep one math
+// implementation instead of re-deriving motion in every process.
+export { sampleMotionClip, type MotionFrame } from '@twinkit/core';

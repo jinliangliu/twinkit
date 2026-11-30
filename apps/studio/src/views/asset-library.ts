@@ -14,6 +14,39 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
   const { store } = app;
   let selectedId = store.state.catalog[0]?.assetId;
   let filter = '';
+  const checkedIds = new Set<string>();
+  const selectionCount = el('span', { class: 'asset-selection-count', role: 'status', 'aria-live': 'polite' });
+  const selectionError = el('p', { class: 'issue', role: 'alert' });
+  selectionError.hidden = true;
+  const createSelected = button('Create document', () => {
+    try {
+      store.createDocumentFromAssets([...checkedIds]);
+      app.creatingDocument = false;
+      app.navigate('#/assembly');
+    } catch (error) {
+      selectionError.textContent = error instanceof Error ? error.message : String(error);
+      selectionError.hidden = false;
+    }
+  }, 'primary');
+  createSelected.disabled = true;
+  const selectVisible = button('Select visible', () => {
+    for (const entry of visibleEntries()) checkedIds.add(entry.assetId);
+    syncChecks();
+  }, 'ghost');
+  const clearSelection = button('Clear selection', () => {
+    checkedIds.clear();
+    syncChecks();
+  }, 'ghost');
+  const blankDocument = button('Start blank', () => {
+    store.createDocument();
+    app.creatingDocument = false;
+    app.navigate('#/assembly');
+  }, 'ghost');
+  const cancel = button('Cancel', () => {
+    app.creatingDocument = false;
+    app.navigate(store.state.draft.nodes.length ? '#/assembly' : '#/assets');
+  }, 'ghost');
+  cancel.hidden = !app.creatingDocument;
 
   const list = el('div', { class: 'asset-list' });
   const details = el('div', { class: 'asset-details' });
@@ -31,18 +64,40 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
         'aside',
         { class: 'panel panel-side' },
         el('header', { class: 'panel-head' }, el('h2', { text: 'Asset library' }), badge(String(store.state.catalog.length), 'accent')),
-        el('div', { class: 'panel-body' }, search, list),
+        el('div', { class: 'panel-body' }, search,
+          el('div', { class: 'asset-bulk-actions' }, selectVisible, clearSelection, selectionCount), list),
       ),
-      el('section', { class: 'panel panel-main' }, details),
+      el('section', { class: 'panel panel-main' },
+        el('div', { class: 'asset-create-bar' },
+          el('div', { class: 'asset-create-intro' },
+            el('h2', { text: app.creatingDocument ? 'New document' : 'Create from assets' }),
+            el('p', { class: 'muted note', text: 'Check multiple assets to import all their parts into a new document. Existing documents stay unchanged.' })),
+          el('div', { class: 'details-actions' }, createSelected, blankDocument, cancel), selectionError), details),
     ),
   );
 
+  function visibleEntries(): LibraryAsset[] {
+    return store.state.catalog.filter((entry) => !filter ||
+      `${entry.assetId} ${entry.displayName}`.toLowerCase().includes(filter));
+  }
+
+  function syncChecks(): void {
+    for (const input of list.querySelectorAll<HTMLInputElement>('.asset-check')) {
+      input.checked = checkedIds.has(input.value);
+      input.closest('.asset-item')?.classList.toggle('is-checked', input.checked);
+    }
+    const hiddenCount = [...checkedIds].filter((id) => !visibleEntries().some((entry) => entry.assetId === id)).length;
+    selectionCount.textContent = `${checkedIds.size} selected${hiddenCount ? ` · ${hiddenCount} hidden by filter` : ''}`;
+    createSelected.textContent = checkedIds.size ? `Create document (${checkedIds.size})` : 'Create document';
+    createSelected.disabled = checkedIds.size === 0;
+    clearSelection.disabled = checkedIds.size === 0;
+    selectVisible.disabled = visibleEntries().length === 0;
+  }
+
   function renderList(): void {
     clear(list);
-    const entries = store.state.catalog.filter((entry) => {
-      if (!filter) return true;
-      return `${entry.assetId} ${entry.displayName}`.toLowerCase().includes(filter);
-    });
+    const entries = visibleEntries();
+    syncChecks();
 
     if (entries.length === 0) {
       list.append(el('p', { class: 'muted', text: 'No assets match.' }));
@@ -68,12 +123,25 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
           el('span', { text: `${entry.parts.length} parts` }),
         ),
       );
+      // Rebuilding the list here would remove the clicked button from the DOM
+      // and drop keyboard focus. Toggle the active class in place instead.
       card.addEventListener('click', () => {
         selectedId = entry.assetId;
-        renderList();
+        for (const other of list.querySelectorAll('.asset-card')) {
+          other.classList.toggle('is-active', other === card);
+        }
         renderDetails();
       });
-      list.append(card);
+      const check = el('input', { class: 'asset-check', type: 'checkbox', value: entry.assetId,
+        'aria-label': `Select ${entry.displayName}` });
+      check.checked = checkedIds.has(entry.assetId);
+      check.addEventListener('change', () => {
+        if (check.checked) checkedIds.add(entry.assetId);
+        else checkedIds.delete(entry.assetId);
+        syncChecks();
+      });
+      list.append(el('div', { class: `asset-item${check.checked ? ' is-checked' : ''}` },
+        el('label', { class: 'asset-check-hit', title: `Select ${entry.displayName}` }, check), card));
     }
   }
 
@@ -82,7 +150,12 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
   }
 
   function partRow(entry: LibraryAsset, part: CatalogPart): HTMLElement {
-    const add = button('Add', () => addPart(entry, part), 'ghost');
+    const hasChildren = entry.manifest.nodes.some((node) => node.parentId === part.id);
+    const add = button(hasChildren ? 'Add whole' : 'Add', () => addPart(entry, part), 'ghost');
+    add.disabled = app.creatingDocument;
+    add.title = hasChildren
+      ? 'Add this subtree as one scene node. Use Add all parts for an exploded view of individual parts.'
+      : 'Add this part to the assembly';
     add.classList.add('btn-compact');
     return el(
       'tr',
@@ -132,17 +205,17 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
           {},
           el('h2', { text: entry.displayName }),
           el('code', { class: 'muted', text: entry.assetId }),
-          store.state.selectedId
+          store.state.selectedId && !app.creatingDocument
             ? el('p', { class: 'muted note', text: `New parts are added under "${store.state.selectedId}".` })
             : null,
         ),
         el(
           'div',
           { class: 'details-actions' },
-          button('Add all parts', () => {
+          ...(!app.creatingDocument ? [button('Add all parts', () => {
             store.addAllParts(entry);
             app.navigate('#/assembly');
-          }, 'primary'),
+          }, 'primary')] : []),
         ),
       ),
       el(
@@ -187,11 +260,24 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
     }
   }
 
+  let lastCatalog = store.state.catalog;
   renderList();
   renderDetails();
 
   return store.subscribe(() => {
-    renderList();
+    // Draft edits and selection changes should not replace the card buttons:
+    // doing so steals focus mid-interaction. Only a catalog swap needs a
+    // fresh list.
+    if (store.state.catalog !== lastCatalog) {
+      lastCatalog = store.state.catalog;
+      for (const id of checkedIds) {
+        if (!store.state.catalog.some((entry) => entry.assetId === id)) checkedIds.delete(id);
+      }
+      if (!store.state.catalog.some((entry) => entry.assetId === selectedId)) {
+        selectedId = store.state.catalog[0]?.assetId;
+      }
+      renderList();
+    }
     renderDetails();
   });
 }

@@ -101,6 +101,7 @@ interface Mounted {
   group: GroupNode;
   source: ScenegraphNode;
   asset: LoadedAsset;
+  sourceMatrix: Matrix4;
   /** The part's bounds in its own space; its geometry does not change. */
   localBounds: WorldBox | undefined;
   /** The palette colour, when the asset is offered one. */
@@ -137,7 +138,8 @@ export class Stage {
   private readonly sectionPlane: SectionPlane;
   private readonly ground: StageGround;
   private readonly camera = new OrbitCamera();
-  private readonly assets = new Map<string, LoadedAsset>();
+  private assets = new Map<string, LoadedAsset>();
+  private assetKeys = new Map<string, string>();
   private readonly groups = new Map<string, GroupNode>();
   private readonly mounted = new Map<string, Mounted>();
   private readonly ownerOf = new Map<ScenegraphNode, string>();
@@ -151,6 +153,10 @@ export class Stage {
   /** Bounds of the assembled scene, for mapping the section offset. */
   private modelBounds: WorldBox | undefined;
   private selection: string | undefined;
+  private readonly selectionLayer: SVGSVGElement;
+  private readonly selectionBox: SVGPathElement;
+  private readonly selectionLeader: SVGPathElement;
+  private readonly selectionLabel: HTMLDivElement;
   private hoverId: string | undefined;
   private reportedView: StandardView | undefined;
   private section: SectionState = { enabled: false, axis: 'y', offset: 0 };
@@ -192,6 +198,27 @@ export class Stage {
     this.outline = new SelectionOutline(device);
     this.sectionPlane = new SectionPlane(device);
     this.ground = new StageGround(device);
+
+    // Screen-space, deliberately depth-independent: an occluded small part
+    // must still be identifiable. This is a locator, not a geometry outline.
+    const svg = 'http://www.w3.org/2000/svg';
+    this.selectionLayer = document.createElementNS(svg, 'svg');
+    this.selectionLayer.setAttribute('class', 'selection-locator');
+    this.selectionLayer.style.cssText = 'position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:2;display:none';
+    this.selectionBox = document.createElementNS(svg, 'path');
+    this.selectionBox.setAttribute('fill', 'none');
+    this.selectionBox.setAttribute('stroke', '#007f87');
+    this.selectionBox.setAttribute('stroke-width', '2');
+    this.selectionBox.style.filter = 'drop-shadow(0 0 1px white)';
+    this.selectionLeader = document.createElementNS(svg, 'path');
+    this.selectionLeader.setAttribute('fill', 'none');
+    this.selectionLeader.setAttribute('stroke', '#007f87');
+    this.selectionLeader.setAttribute('stroke-width', '1.5');
+    this.selectionLayer.append(this.selectionBox, this.selectionLeader);
+    this.selectionLabel = document.createElement('div');
+    this.selectionLabel.className = 'selection-locator-label';
+    this.selectionLabel.style.cssText = 'position:absolute;pointer-events:none;z-index:3;box-sizing:border-box;width:210px;padding:8px 10px;border:1px solid #007f87;border-radius:6px;background:#f0ffff;color:#123c40;font:12px/1.5 system-ui,sans-serif;box-shadow:0 2px 8px #123c4020;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:none';
+    this.element.append(this.selectionLayer, this.selectionLabel);
     this.attachInput();
 
     this.loop = new AnimationLoop({
@@ -250,6 +277,62 @@ export class Stage {
     return failures;
   }
 
+  /** Prepare without mutating the displayed graph. A candidate owns only newly loaded assets. */
+  protected async prepareReplacement(
+    nodes: readonly StageNode[], assets: readonly ViewportAsset[], dracoBase: string,
+  ): Promise<{ commit(): void; discard(): void }> {
+    const next = new Map<string, LoadedAsset>();
+    const keys = new Map<string, string>();
+    const owned = new Set<LoadedAsset>();
+    const discard = (): void => {
+      for (const asset of owned) asset.destroy();
+      owned.clear();
+    };
+    try {
+      for (const descriptor of assets) {
+        const id = descriptor.assetId;
+        if (next.has(id)) throw new Error(`Duplicate asset: ${id}`);
+        const key = JSON.stringify([descriptor.glbUrl, descriptor.manifest]);
+        let asset = this.assetKeys.get(id) === key ? this.assets.get(id) : undefined;
+        if (!asset) {
+          asset = await loadViewportAsset(this.device, descriptor, { dracoBase });
+          owned.add(asset);
+        }
+        next.set(id, asset);
+        keys.set(id, key);
+      }
+      const claimed = new Set<ScenegraphNode>();
+      for (const node of nodes) {
+        const resolved = this.sourceFor(node, next);
+        if (!resolved || claimed.has(resolved.source)) {
+          throw new Error(`Cannot mount part ${node.id} (${node.assetId}).`);
+        }
+        claimed.add(resolved.source);
+      }
+      return {
+        discard,
+        commit: () => {
+          const old = this.assets;
+          this.release();
+          this.assets = next;
+          this.assetKeys = keys;
+          this.suppressed.clear();
+          this.selection = undefined;
+          this.hoverId = undefined;
+          this.explodeAmount = 0;
+          this.explodeModeValue = 'parts';
+          this.section = { enabled: false, axis: 'y', offset: 0 };
+          this.setNodes(nodes);
+          owned.clear();
+          for (const [id, asset] of old) if (next.get(id) !== asset) asset.destroy();
+        },
+      };
+    } catch (error) {
+      discard();
+      throw error;
+    }
+  }
+
   /** Frame whatever has been loaded, for a document that is still empty. */
   protected frameAssets(): void {
     const bounds = assetsBounds([...this.assets.values()].map((asset) => asset.manifest));
@@ -299,6 +382,19 @@ export class Stage {
     const base = new Matrix4(localMatrix);
     this.baseLocal.set(nodeId, base);
     this.place(nodeId, base);
+  }
+
+  /** Explain when the authored scene cannot produce an internal explosion. */
+  get explodeHint(): string | undefined {
+    if (this.mounted.size < 2) {
+      return 'This asset is one scene node. Use Add all parts in Assets to separate its internal parts.';
+    }
+    if (this.explodeModeValue === 'modules') {
+      return this.hasModules
+        ? 'Module interiors stay connected. Choose Parts to separate individual parts.'
+        : 'No module hierarchy. Parent parts to form modules, or choose Parts.';
+    }
+    return undefined;
   }
 
   /** Current local matrix of a node, for debugging and tests. */
@@ -571,6 +667,8 @@ export class Stage {
     this.release();
     this.ground.destroy();
     this.sectionPlane.destroy();
+    this.selectionLayer.remove();
+    this.selectionLabel.remove();
     for (const asset of this.assets.values()) asset.destroy();
     this.assets.clear();
   }
@@ -591,15 +689,15 @@ export class Stage {
 
   private sourceFor(
     node: StageNode,
+    assets = this.assets,
   ): { asset: LoadedAsset; source: ScenegraphNode; part: AssetManifestNode | undefined } | undefined {
-    const asset = this.assets.get(node.assetId);
+    const asset = assets.get(node.assetId);
     if (!asset) return undefined;
 
-    const part = node.assetNodeId ? findAssetNode(asset.manifest, node.assetNodeId) : undefined;
-    const key = part?.name ?? part?.id ?? node.assetNodeId;
-    if (!key) return undefined;
-
-    const source = asset.byNodeId.get(key) ?? asset.byNodeId.get(part?.id ?? key);
+    const id = node.assetNodeId ?? asset.manifest.rootId;
+    const part = findAssetNode(asset.manifest, id);
+    const source = asset.byNodeId.get(part?.id ?? id)
+      ?? (part?.name ? asset.byNodeId.get(part.name) : undefined);
     return source ? { asset, source, part } : undefined;
   }
 
@@ -622,6 +720,7 @@ export class Stage {
       group.setMatrix(base);
 
       // Detach from the asset's own tree first: the document owns placement now.
+      const sourceMatrix = new Matrix4(resolved.source.matrix);
       resolved.asset.parentOf.get(resolved.source)?.remove(resolved.source);
       resolved.source.setMatrix(new Matrix4());
 
@@ -635,6 +734,7 @@ export class Stage {
         group,
         source: resolved.source,
         asset: resolved.asset,
+        sourceMatrix,
         localBounds: subtreeBounds(resolved.source),
         tint,
       });
@@ -646,6 +746,10 @@ export class Stage {
       };
       claim(resolved.source);
     }
+
+    // Every independently mounted descendant is now detached. Measure only
+    // the geometry that remains owned by each source, not its former subtree.
+    for (const entry of this.mounted.values()) entry.localBounds = subtreeBounds(entry.source);
 
     // Pass 2: graft the wrappers onto each other, exactly like the document.
     for (const node of this.nodes) {
@@ -663,10 +767,11 @@ export class Stage {
   /** Put every moved source node back where the file put it, and its colour back. */
   private release(): void {
     this.outline.clear();
-    for (const { group, source, asset, tint } of this.mounted.values()) {
+    for (const { group, source, asset, tint, sourceMatrix } of this.mounted.values()) {
       group.remove(source);
       if (tint) asset.tint(source, undefined);
-      source.setMatrix(new Matrix4());
+      source.setMatrix(sourceMatrix);
+      asset.parentOf.get(source)?.add(source);
     }
     this.mounted.clear();
     this.ownerOf.clear();
@@ -714,11 +819,29 @@ export class Stage {
     for (const [nodeId, base] of this.baseLocal) this.groups.get(nodeId)?.setMatrix(base);
 
     const boxes: WorldBox[] = [];
+    const geometry = new Map<string, WorldBox>();
     for (const nodeId of this.groups.keys()) {
       const box = this.worldBox(nodeId);
-      if (box) boxes.push(box);
+      if (box) {
+        boxes.push(box);
+        geometry.set(nodeId, box);
+      }
     }
     this.modelBounds = unionBoxes(boxes);
+    // Module centres include descendants. Use assembled boxes only: deriving
+    // directions from an already exploded scene causes drift on mode switches.
+    const subtree = new Map(geometry);
+    for (const node of this.nodes) {
+      const box = geometry.get(node.id);
+      if (!box) continue;
+      let parent = node.parentId;
+      const seen = new Set<string>([node.id]);
+      while (parent && !seen.has(parent)) {
+        seen.add(parent);
+        subtree.set(parent, unionBoxes([...(subtree.has(parent) ? [subtree.get(parent)!] : []), box])!);
+        parent = this.parentIdOf.get(parent);
+      }
+    }
 
     this.explodeOffset.clear();
     const offsets = explodeOffsets(
@@ -727,6 +850,12 @@ export class Stage {
         parentId: node.parentId,
         position: node.position,
         rotation: node.rotation,
+        parentWorldInverse: node.parentId
+          ? Array.from(this.worldMatrixOf(node.parentId).invert().toArray()) : undefined,
+        worldCenter: (() => {
+          const box = this.explodeModeValue === 'modules' ? subtree.get(node.id) : geometry.get(node.id) ?? subtree.get(node.id);
+          return box ? boundsCenter(box) : undefined;
+        })(),
       })),
       this.modelBounds,
       undefined,
@@ -753,13 +882,11 @@ export class Stage {
       return;
     }
     const matrix = base.clone();
-    matrix.multiplyRight(
-      new Matrix4().translate([
-        offset[0] * this.explodeAmount,
-        offset[1] * this.explodeAmount,
-        offset[2] * this.explodeAmount,
-      ]),
-    );
+    // Offsets are in the parent's frame. Postmultiplying a translation would
+    // rotate/scale it by this node's own transform a second time.
+    matrix[12] = matrix[12]! + offset[0] * this.explodeAmount;
+    matrix[13] = matrix[13]! + offset[1] * this.explodeAmount;
+    matrix[14] = matrix[14]! + offset[2] * this.explodeAmount;
     group.setMatrix(matrix);
   }
 
@@ -931,7 +1058,78 @@ export class Stage {
     this.sectionPlane.draw(renderPass);
     renderPass.end();
 
+    this.updateSelectionLocator();
     this.afterRender({ width, height });
+  }
+
+  /** Project the twelve world-AABB edges using the same camera as the canvas. */
+  private updateSelectionLocator(): void {
+    const id = this.selection;
+    const box = id && !this.suppressed.has(id) ? this.worldBox(id) : undefined;
+    const view = box ? this.overlayView() : undefined;
+    const hide = (): void => {
+      this.selectionLayer.style.display = 'none';
+      this.selectionLabel.style.display = 'none';
+    };
+    if (!id || !box || !view || view.width < 80 || view.height < 80 ||
+        !this.survivesSection(box) || ![...box.min, ...box.max].every(Number.isFinite)) {
+      hide();
+      return;
+    }
+    const points = Array.from({ length: 8 }, (_, index) => this.project(view, [
+      index & 1 ? box.max[0] : box.min[0],
+      index & 2 ? box.max[1] : box.min[1],
+      index & 4 ? box.max[2] : box.min[2],
+    ]));
+    // Never connect an edge across the eye plane, which would create huge,
+    // mirrored lines. Fully offscreen parts do not pin a misleading label.
+    if (points.some((point) => !point || !Number.isFinite(point.x) || !Number.isFinite(point.y))) {
+      hide();
+      return;
+    }
+    const projected = points as { x: number; y: number }[];
+    const xs = projected.map((point) => point.x);
+    const ys = projected.map((point) => point.y);
+    if (Math.max(...xs) < 0 || Math.min(...xs) > view.width ||
+        Math.max(...ys) < 0 || Math.min(...ys) > view.height) {
+      hide();
+      return;
+    }
+    this.selectionLayer.style.display = '';
+    this.selectionLayer.setAttribute('viewBox', `0 0 ${view.width} ${view.height}`);
+    this.selectionLayer.setAttribute('width', String(view.width));
+    this.selectionLayer.setAttribute('height', String(view.height));
+    const edges: string[] = [];
+    for (let index = 0; index < 8; index++) {
+      for (const bit of [1, 2, 4]) {
+        if (index & bit) continue;
+        const a = projected[index]!;
+        const b = projected[index | bit]!;
+        edges.push(`M${a.x},${a.y}L${b.x},${b.y}`);
+      }
+    }
+    this.selectionBox.setAttribute('d', edges.join(''));
+    const anchor = projected.reduce((best, point) => point.y < best.y ? point : best);
+    const labelWidth = Math.min(210, view.width - 24);
+    const x = Math.max(12, Math.min(view.width - labelWidth - 12, anchor.x + 24));
+    const y = Math.max(12, Math.min(view.height - 72, anchor.y - 64));
+    this.selectionLeader.setAttribute('d', `M${anchor.x},${anchor.y}L${x},${y + 26}`);
+    this.selectionLabel.style.display = '';
+    this.selectionLabel.style.width = `${labelWidth}px`;
+    this.selectionLabel.style.left = `${x}px`;
+    this.selectionLabel.style.top = `${y}px`;
+    if (this.selectionLabel.dataset.nodeId !== id) {
+      this.selectionLabel.dataset.nodeId = id;
+      this.selectionLabel.replaceChildren();
+      const name = document.createElement('div');
+      name.style.cssText = 'font-weight:650;overflow:hidden;text-overflow:ellipsis';
+      name.textContent = id;
+      const hint = document.createElement('div');
+      hint.style.cssText = 'font-size:10px;color:#48676a';
+      hint.textContent = 'Selected · X-ray bounds';
+      this.selectionLabel.append(name, hint);
+      this.selectionLabel.title = `${id} — world-axis bounds, visible through geometry`;
+    }
   }
 
   private updateOutline(viewProjection: Matrix4, width: number, height: number): void {

@@ -64,15 +64,13 @@ export function deriveNodeAnchors(nodeId, name, bounds) {
 
 /**
  * Anchors for every part in a manifest. Assembly nodes hold no geometry of
- * their own, and a part whose GLB node name does not match the manifest gets
- * none — a missing anchor is visible, a wrong one is not.
+ * their own. Use the occurrence ID first, and a GLB name only for legacy assets.
  */
-export function deriveAnchorsForNodes(nodeBoundsByName, manifestNodes) {
+export function deriveAnchorsForNodes(nodeBounds, manifestNodes) {
   const anchors = [];
   for (const node of manifestNodes) {
     if (node.kind !== 'part') continue;
-    const key = node.name ?? node.id;
-    const bounds = nodeBoundsByName.get(key);
+    const bounds = nodeBounds.get(node.id) ?? nodeBounds.get(node.name);
     if (!bounds) continue;
     anchors.push(...deriveNodeAnchors(node.id, node.name, bounds));
   }

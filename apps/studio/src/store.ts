@@ -11,13 +11,20 @@
  */
 import {
   addAssetInstance,
+  addMotionKey as addKeyToDraft,
+  clampKeyValue,
   createDraft,
   draftStats,
+  ensureMotion,
   fromDefinition,
   moveNode,
   preflight,
+  removeMotion,
+  removeMotionKey as removeKeyFromDraft,
+  removeMotionTrack as removeTrackFromDraft,
   removeNode,
   setConstraint,
+  setMotionSettings as setMotionSettingsOnDraft,
   setPosition,
   setRotation,
   snapAnchor,
@@ -30,7 +37,8 @@ import {
   type Preflight,
   type SnapResult,
 } from '@twinkit/authoring';
-import { parseAssemblyDefinition } from '@twinkit/protocol';
+import { findAssetNode } from '@twinkit/core';
+import { parseAssemblyDefinition, type MotionEasing, type MotionLoop } from '@twinkit/protocol';
 
 import type { LibraryAsset } from './library.js';
 
@@ -177,30 +185,56 @@ export class StudioStore {
   /** Import the asset's own node tree, grafting children onto their parents. */
   addAllParts(entry: CatalogEntry): void {
     this.workspace.edit(`Add ${entry.displayName}`, (draft) => {
-      const draftIdByAssetNode = new Map<string, string>();
-      let first: string | undefined;
-
-      for (const assetNode of entry.manifest.nodes) {
-        const key = assetNode.name ?? assetNode.id;
-        const existing = draft.nodes.find(
-          (node) => node.assetId === entry.assetId && node.assetNodeId === key,
-        );
-        if (existing) {
-          draftIdByAssetNode.set(assetNode.id, existing.id);
-          continue;
-        }
-
-        const parentId = assetNode.parentId ? draftIdByAssetNode.get(assetNode.parentId) : undefined;
-        const node = addAssetInstance(draft, entry, {
-          partId: assetNode.id,
-          ...(parentId ? { parentId } : {}),
-        });
-        draftIdByAssetNode.set(assetNode.id, node.id);
-        first ??= node.id;
-      }
-
+      const first = this.importAssetTree(draft, entry);
       if (first) this.workspace.select(first);
     });
+    this.sync();
+  }
+
+  private importAssetTree(draft: AssemblyDraft, entry: CatalogEntry): string | undefined {
+    const draftIdByAssetNode = new Map<string, string>();
+    let first: string | undefined;
+    const pending = new Map(entry.manifest.nodes.map((node) => [node.id, node]));
+    while (pending.size) {
+      let progressed = false;
+      for (const assetNode of pending.values()) {
+        if (assetNode.parentId && !draftIdByAssetNode.has(assetNode.parentId)) continue;
+        const existing = draft.nodes.find((node) => node.assetId === entry.assetId &&
+          findAssetNode(entry.manifest, node.assetNodeId ?? entry.manifest.rootId)?.id === assetNode.id);
+        if (existing) draftIdByAssetNode.set(assetNode.id, existing.id);
+        else {
+          const parentId = assetNode.parentId ? draftIdByAssetNode.get(assetNode.parentId) : undefined;
+          const node = addAssetInstance(draft, entry, { partId: assetNode.id, ...(parentId ? { parentId } : {}) });
+          draftIdByAssetNode.set(assetNode.id, node.id);
+          first ??= node.id;
+        }
+        pending.delete(assetNode.id);
+        progressed = true;
+      }
+      if (!progressed) throw new Error(`Invalid asset hierarchy: ${entry.displayName}`);
+    }
+    return first;
+  }
+
+  /** Build the complete candidate before creating a document: no partial import. */
+  createDocumentFromAssets(assetIds: readonly string[]): void {
+    const entries = [...new Set(assetIds)].map((id) => {
+      const entry = this.state.catalog.find((item) => item.assetId === id);
+      if (!entry) throw new Error(`Asset is no longer available: ${id}`);
+      return entry;
+    });
+    if (!entries.length) throw new Error('Select at least one asset.');
+    const draft = createDraft({ assemblyId: 'untitled', version: '0.1.0' });
+    let first: string | undefined;
+    for (const entry of entries) {
+      const imported = this.importAssetTree(draft, entry);
+      first ??= imported;
+    }
+    // Let Workspace choose a unique document name, then install the candidate.
+    const document = this.workspace.create({});
+    draft.assemblyId = document.draft.assemblyId;
+    Object.assign(document.draft, draft);
+    this.workspace.select(first);
     this.sync();
   }
 
@@ -244,6 +278,72 @@ export class StudioStore {
 
   setMeta(patch: { assemblyId?: string; version?: string }): void {
     this.workspace.setMeta(patch);
+    this.sync();
+  }
+
+  // ----------------------------------------------------------------- motion
+
+  /**
+   * Create a clip and remember the joint's current pose at t=0.
+   *
+   * An empty clip is a trap: it looks ready, publishes as a no-op, and the
+   * operator has to discover why nothing moves after deployment. The first key
+   * is the pose the Preview slider already shows, so the sequence starts as a
+   * real action that can only grow from here.
+   */
+  startMotion(nodeId?: string, value?: number): void {
+    this.workspace.edit('Start action sequence', (draft) => {
+      const node = nodeId ? draft.nodes.find((item) => item.id === nodeId) : undefined;
+      if (!node || node.constraint === 'fixed') {
+        ensureMotion(draft);
+        return;
+      }
+      const [min, max] = node.limits ?? (node.constraint === 'prismatic' ? [0, 0.1] : [0, 90]);
+      const initial = clampKeyValue(node, Math.min(max, Math.max(min, value ?? min)));
+      addKeyToDraft(draft, node.id, { time: 0, value: initial });
+    });
+    this.sync();
+  }
+
+  /**
+   * Add or move a key for one node. `time` and `value` are in seconds and the
+   * joint's own unit, exactly what the timeline and the preview slider show.
+   */
+  addMotionKey(nodeId: string, time: number, value: number, ease?: MotionEasing): void {
+    this.workspace.edit(`Key ${nodeId} at ${time.toFixed(2)}s`, (draft) => {
+      addKeyToDraft(draft, nodeId, { time, value, ...(ease ? { ease } : {}) });
+    });
+    this.sync();
+  }
+
+  removeMotionKey(nodeId: string, time: number): void {
+    this.workspace.edit(`Remove key on ${nodeId}`, (draft) => {
+      removeKeyFromDraft(draft, nodeId, time);
+    });
+    this.sync();
+  }
+
+  removeMotionTrack(nodeId: string): void {
+    this.workspace.edit(`Stop animating ${nodeId}`, (draft) => {
+      removeTrackFromDraft(draft, nodeId);
+    });
+    this.sync();
+  }
+
+  setMotionSettings(patch: { duration?: number; loop?: MotionLoop }): void {
+    const label = patch.duration !== undefined
+      ? `Set action length to ${patch.duration.toFixed(2)}s`
+      : `Set action loop to ${patch.loop}`;
+    this.workspace.edit(label, (draft) => {
+      setMotionSettingsOnDraft(draft, patch);
+    });
+    this.sync();
+  }
+
+  clearMotion(): void {
+    this.workspace.edit('Remove action sequence', (draft) => {
+      removeMotion(draft);
+    });
     this.sync();
   }
 

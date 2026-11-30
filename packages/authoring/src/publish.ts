@@ -13,7 +13,16 @@ import { validateAssemblyDefinition } from '@twinkit/protocol';
 import { toDefinition, type AssemblyDraft } from './draft.js';
 
 export interface PreflightWarning {
-  code: 'duplicate-asset-part' | 'ambiguous-asset' | 'unbound-joint' | 'joint-without-limits' | 'empty-assembly';
+  code:
+    | 'duplicate-asset-part'
+    | 'ambiguous-asset'
+    | 'unbound-joint'
+    | 'joint-without-limits'
+    | 'empty-assembly'
+    | 'empty-motion'
+    | 'motion-unknown-node'
+    | 'motion-fixed-joint'
+    | 'motion-out-of-limits';
   message: string;
   nodeId?: string;
 }
@@ -24,6 +33,8 @@ export interface PreflightStats {
   bindings: number;
   assets: number;
   triangles: number;
+  /** Keyframes across every motion track; 0 when the document is static. */
+  motionKeys: number;
 }
 
 export interface Preflight {
@@ -93,6 +104,49 @@ function warningsFor(draft: AssemblyDraft, assets: Map<string, AssetManifest>): 
     }
   }
 
+  // Motion warnings are about the clip, not about a node being wired: a track
+  // that drives a fixed part looks animated in the editor and does nothing in
+  // the twin, which is exactly the kind of quiet no-op a preflight exists for.
+  const motion = draft.motion;
+  if (motion) {
+    if (motion.tracks.length === 0) {
+      warnings.push({
+        code: 'empty-motion',
+        message: 'The action sequence has no keyframes yet; add one to publish an action.',
+      });
+    }
+    const byId = new Map(draft.nodes.map((node) => [node.id, node]));
+    for (const track of motion.tracks) {
+      const node = byId.get(track.nodeId);
+      if (!node) {
+        warnings.push({
+          code: 'motion-unknown-node',
+          nodeId: track.nodeId,
+          message: `Action sequence drives "${track.nodeId}", which is not in the assembly.`,
+        });
+        continue;
+      }
+      if (node.constraint === 'fixed') {
+        warnings.push({
+          code: 'motion-fixed-joint',
+          nodeId: node.id,
+          message: `"${node.id}" has keyframes but no joint; the action sequence will not move it. Set a joint type first.`,
+        });
+        continue;
+      }
+      if (!node.limits) continue;
+      const [min, max] = node.limits;
+      const outside = track.keys.filter((key) => key.value < min || key.value > max);
+      if (outside.length > 0) {
+        warnings.push({
+          code: 'motion-out-of-limits',
+          nodeId: node.id,
+          message: `"${node.id}" has ${outside.length} keyframe${outside.length === 1 ? '' : 's'} outside its ${min}…${max} travel; the pose will clamp and the motion will stall.`,
+        });
+      }
+    }
+  }
+
   return warnings;
 }
 
@@ -113,6 +167,7 @@ export function preflight(draft: AssemblyDraft, manifests: readonly AssetManifes
       bindings: draft.nodes.filter((node) => Boolean(node.dataBinding)).length,
       assets: new Set(definition.nodes.map((node) => node.assetId)).size,
       triangles: resolution.triangleCount,
+      motionKeys: draft.motion?.tracks.reduce((sum, track) => sum + track.keys.length, 0) ?? 0,
     },
     ok: validation.ok && resolution.unresolved.length === 0,
   };

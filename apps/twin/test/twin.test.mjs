@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -33,9 +35,9 @@ async function startTwin(t, load, options = {}) {
     const text = await response.text();
     return { status: response.status, headers: response.headers, body: text ? JSON.parse(text) : undefined };
   };
-  const post = (body) => ({
+  const post = (body, token) => ({
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify(body),
   });
 
@@ -64,10 +66,68 @@ test('a twin serves its definition and reports what it holds', async (t) => {
   assert.equal(state.body.lastFrameAt, null);
 });
 
-test('telemetry moves only the bound joint and is counted', async (t) => {
-  const { call, post } = await startTwin(t, async () => ({ definition: definition(), assets: [manifest] }));
+const telemetryToken = 'test-telemetry-credential-32-chars';
+const reloadToken = 'test-reload-credential-32-chars-ok';
+const sampleSignal = 'PLC.valve_01_status';
+const writeAccess = { telemetry: { token: telemetryToken, signals: [sampleSignal, 'PLC.nothing_here'] }, reloadToken };
 
-  const applied = await call('/telemetry', post(frame(45)));
+test('twin writes are disabled unless explicitly configured; reads remain open', async (t) => {
+  let loads = 0;
+  const { call, post } = await startTwin(t, async () => {
+    loads += 1;
+    return { definition: definition() };
+  });
+  assert.equal((await call('/telemetry', post(frame(45), telemetryToken))).status, 403);
+  assert.equal((await call('/reload', post({}, reloadToken))).status, 403);
+  assert.equal((await call('/definition')).status, 200);
+  assert.equal((await call('/state')).body.frames, 0);
+  assert.equal(loads, 1);
+});
+
+test('twin credentials are scoped to the operation and exact telemetry points', async (t) => {
+  let loads = 0;
+  const { call, post } = await startTwin(t, async () => ({ definition: definition(`1.0.${loads++}`) }), { writeAccess });
+  const before = (await call('/state')).body;
+  const denied = await call('/telemetry', { method: 'POST', body: '{not-json' });
+  assert.equal(denied.status, 401, 'request authorization precedes JSON parsing');
+  assert.match(denied.headers.get('www-authenticate'), /^Bearer\b/);
+  assert.equal((await call('/telemetry', post(frame(45), reloadToken))).status, 401);
+  assert.equal((await call('/reload', post({}, telemetryToken))).status, 401);
+  assert.equal((await call('/reload', post({}))).status, 401);
+  assert.equal((await call('/telemetry', post(frame(45, `${sampleSignal}.other`), telemetryToken))).status, 403);
+  assert.deepEqual((await call('/state')).body, before);
+  assert.equal(loads, 1);
+
+  assert.equal((await call('/telemetry', post(frame(45), telemetryToken))).status, 202);
+  assert.equal((await call('/state')).body.frames, 1);
+  assert.equal((await call('/reload', post({}, reloadToken))).status, 200);
+  assert.equal((await call('/state')).body.version, '1.0.1');
+});
+
+test('partial and ambiguous write policies are rejected before loading the twin', async () => {
+  const load = async () => { throw new Error('load must not be reached'); };
+  await assert.rejects(TwinService.create({ load, writeAccess: { reloadToken: 'short' } }), /reload token/i);
+  await assert.rejects(TwinService.create({ load, writeAccess: { telemetry: { token: telemetryToken, signals: [] } } }), /telemetry signals/i);
+  await assert.rejects(TwinService.create({ load, writeAccess: { ...writeAccess, reloadToken: telemetryToken } }), /distinct/i);
+});
+
+test('the CLI rejects incomplete credentials and reuse of the registry token', () => {
+  const cli = fileURLToPath(new URL('../dist/main.js', import.meta.url));
+  const { TWIN_TELEMETRY_TOKEN, TWIN_TELEMETRY_SIGNALS, TWIN_RELOAD_TOKEN, REGISTRY_TOKEN, ...env } = process.env;
+  const run = (vars) => spawnSync(process.execPath, [cli], { env: { ...env, ...vars }, encoding: 'utf8', timeout: 5_000 });
+  const incomplete = run({ TWIN_TELEMETRY_TOKEN: telemetryToken });
+  assert.equal(incomplete.status, 1);
+  assert.match(incomplete.stderr, /set TWIN_TELEMETRY_TOKEN and TWIN_TELEMETRY_SIGNALS together/i);
+  const reused = run({ TWIN_RELOAD_TOKEN: reloadToken, REGISTRY_TOKEN: reloadToken });
+  assert.equal(reused.status, 1);
+  assert.match(reused.stderr, /distinct from the registry token/i);
+  assert.ok(!reused.stderr.includes(reloadToken));
+});
+
+test('telemetry moves only the bound joint and is counted', async (t) => {
+  const { call, post } = await startTwin(t, async () => ({ definition: definition(), assets: [manifest] }), { writeAccess });
+
+  const applied = await call('/telemetry', post(frame(45), telemetryToken));
   assert.equal(applied.status, 202);
   // The example binds the same signal to the stem and the handwheel, which is
   // the normal case: one sensor, two parts that turn together.
@@ -79,7 +139,7 @@ test('telemetry moves only the bound joint and is counted', async (t) => {
   assert.ok(applied.body.state.lastFrameAt);
 
   // A frame with no bound node is accepted and moves nothing.
-  const unbound = await call('/telemetry', post(frame(45, 'PLC.nothing_here')));
+  const unbound = await call('/telemetry', post(frame(45, 'PLC.nothing_here'), telemetryToken));
   assert.equal(unbound.status, 202);
   assert.deepEqual(unbound.body.moved, []);
 
@@ -87,14 +147,134 @@ test('telemetry moves only the bound joint and is counted', async (t) => {
   assert.equal(state.body.frames, 2);
 });
 
+test('freshness expires with SSE open, ignores unbound frames, and leaves the pose intact', { timeout: 5_000 }, async (t) => {
+  const abort = new AbortController();
+  t.after(() => abort.abort());
+  let next = definition();
+  const { base, call, post } = await startTwin(t, async () => ({ definition: next }), {
+    writeAccess, telemetryStaleAfterMs: 350,
+  });
+  const stream = await fetch(`${base}/events`, { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(4_000)]) });
+  const decoder = stream.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '';
+  const readEvent = async () => {
+    while (!buffer.includes('\n\n')) {
+      const { value, done } = await decoder.read();
+      assert.ok(!done, 'expected another SSE event');
+      buffer += value;
+    }
+    const end = buffer.indexOf('\n\n');
+    const event = buffer.slice(0, end);
+    buffer = buffer.slice(end + 2);
+    return JSON.parse(event.split('\ndata: ')[1]);
+  };
+  assert.equal((await readEvent()).telemetryStatus, 'idle');
+  const ts = Date.now();
+  const submit = (value, signal, timestamp) => call('/telemetry', post({ ...frame(value, signal), ts: timestamp }, telemetryToken));
+  assert.equal((await submit(12, 'PLC.nothing_here', ts + 100)).body.state.telemetryStatus, 'idle');
+  assert.equal((await readEvent()).telemetryStatus, 'idle');
+  const received = await submit(45, sampleSignal, ts);
+  assert.equal(received.body.state.telemetryStatus, 'fresh', 'another point has an independent timestamp');
+  const fresh = await readEvent();
+  assert.equal(fresh.telemetryStatus, 'fresh');
+  const stopped = await readEvent();
+  assert.equal(stopped.telemetryStatus, 'stale');
+  assert.deepEqual(stopped, { ...fresh, telemetryStatus: 'stale' });
+  assert.equal((await call('/health')).body.telemetryStatus, 'stale');
+  for (const [value, timestamp] of [[0, ts - 1], [45, ts], [0, ts]]) {
+    const refused = await submit(value, sampleSignal, timestamp);
+    assert.equal(refused.status, 409);
+    assert.equal(refused.body.error.code, 'telemetry_not_newer');
+    assert.deepEqual((await call('/state')).body, stopped, 'rejection must not change pose, count or freshness');
+  }
+  assert.deepEqual((await call('/scene')).body.state, stopped);
+  const unbound = await submit(12, 'PLC.nothing_here', ts + 101);
+  assert.equal(unbound.body.state.telemetryStatus, 'stale');
+  assert.deepEqual(await readEvent(), unbound.body.state, 'rejected frames must not be broadcast');
+  assert.deepEqual((await submit(45, sampleSignal, ts + 1)).body.state.joints, stopped.joints, 'a newer sample with the same value still refreshes');
+  assert.equal((await readEvent()).telemetryStatus, 'fresh');
+  await call('/reload', post({}, reloadToken));
+  assert.equal((await call('/state')).body.telemetryStatus, 'fresh', 'same scene keeps freshness and pose');
+  next = definition('1.1.0');
+  await call('/reload', post({}, reloadToken));
+  const switched = await readEvent();
+  assert.equal(switched.telemetryStatus, 'idle');
+  assert.equal(switched.frames, 0);
+  await decoder.cancel();
+});
+
+test('the per-point ordering watermark survives reloads and resets with a new service', async (t) => {
+  let next = definition();
+  const active = await startTwin(t, async () => ({ definition: next }), { writeAccess });
+  const ts = Date.now();
+  const original = { ...frame(45), ts };
+  const submit = (twin, payload) => twin.call('/telemetry', twin.post(payload, telemetryToken));
+  assert.equal((await submit(active, original)).status, 202);
+
+  assert.equal((await active.call('/reload', active.post({}, reloadToken))).body.reloaded, false);
+  assert.equal((await submit(active, original)).status, 409);
+  next = { ...definition(), nodes: null };
+  assert.equal((await active.call('/reload', active.post({}, reloadToken))).status, 422);
+  assert.equal((await submit(active, { ...original, ts: ts - 1 })).status, 409);
+
+  next = definition('1.1.0');
+  assert.equal((await active.call('/reload', active.post({}, reloadToken))).body.reloaded, true);
+  assert.equal((await submit(active, original)).status, 409);
+  const switched = (await active.call('/state')).body;
+  assert.equal(switched.frames, 0);
+  assert.equal(switched.telemetryStatus, 'idle');
+  assert.equal((await submit(active, { ...original, ts: ts + 1 })).status, 202);
+
+  const restarted = await startTwin(t, async () => ({ definition: next }), { writeAccess });
+  assert.equal((await submit(restarted, original)).status, 202, 'a new process has no stored watermark');
+});
+
+test('concurrent deliveries of the same sample increment the frame count only once', async (t) => {
+  const { call, post } = await startTwin(t, async () => ({ definition: definition() }), { writeAccess });
+  const payload = frame(45);
+  const responses = await Promise.all([
+    call('/telemetry', post(payload, telemetryToken)),
+    call('/telemetry', post(payload, telemetryToken)),
+  ]);
+  assert.deepEqual(responses.map(({ status }) => status).sort(), [202, 409]);
+  assert.equal((await call('/state')).body.frames, 1);
+});
+
+test('HTTP ingest requires a non-negative safe integer timestamp', async (t) => {
+  const { call, post } = await startTwin(t, async () => ({ definition: definition() }), { writeAccess });
+  for (const ts of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    const refused = await call('/telemetry', post({ ...frame(45), ts }, telemetryToken));
+    assert.equal(refused.status, 400);
+    assert.equal(refused.body.error.code, 'invalid_timestamp');
+  }
+  assert.equal((await call('/state')).body.frames, 0);
+  assert.equal((await call('/telemetry', post({ ...frame(45), ts: 0 }, telemetryToken))).status, 202);
+});
+
+test('rejects invalid telemetry timeouts before loading a scene', async () => {
+  const load = async () => { throw new Error('load must not be reached'); };
+  for (const telemetryStaleAfterMs of [0, 1.5, -1, 2 ** 31, Infinity, NaN]) {
+    await assert.rejects(TwinService.create({ load, telemetryStaleAfterMs }), /TWIN_TELEMETRY_STALE_AFTER_MS/);
+  }
+});
+
+test('the CLI rejects an invalid telemetry freshness setting', () => {
+  const cli = fileURLToPath(new URL('../dist/main.js', import.meta.url));
+  const result = spawnSync(process.execPath, [cli, '--definition', 'unused.json'], {
+    env: { ...process.env, TWIN_TELEMETRY_STALE_AFTER_MS: '1e3' }, encoding: 'utf8', timeout: 5_000,
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /TWIN_TELEMETRY_STALE_AFTER_MS/);
+});
+
 test('malformed telemetry is rejected', async (t) => {
-  const { call, post } = await startTwin(t, async () => ({ definition: definition() }));
-  assert.equal((await call('/telemetry', post({ type: 'telemetry', signal: 'x' }))).status, 400);
-  assert.equal((await call('/telemetry', post({ hello: 'world' }))).status, 400);
+  const { call, post } = await startTwin(t, async () => ({ definition: definition() }), { writeAccess });
+  assert.equal((await call('/telemetry', post({ type: 'telemetry', signal: 'x' }, telemetryToken))).status, 400);
+  assert.equal((await call('/telemetry', post({ hello: 'world' }, telemetryToken))).status, 400);
 
   const badJson = await call('/telemetry', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${telemetryToken}` },
     body: '{nope',
   });
   assert.equal(badJson.status, 400);
@@ -102,7 +282,7 @@ test('malformed telemetry is rejected', async (t) => {
 
 test('reload swaps the definition atomically and survives a bad one', async (t) => {
   let next = definition('1.0.0');
-  const { call, post } = await startTwin(t, async () => ({ definition: next }));
+  const { call, post } = await startTwin(t, async () => ({ definition: next }), { writeAccess });
 
   const extra = {
     id: 'valve_spare_01',
@@ -112,16 +292,39 @@ test('reload swaps the definition atomically and survives a bad one', async (t) 
   };
   next = { ...definition('1.1.0'), nodes: [...definition().nodes, extra] };
 
-  const reloaded = await call('/reload', post({}));
+  const reloaded = await call('/reload', post({}, reloadToken));
   assert.equal(reloaded.status, 200);
   assert.equal(reloaded.body.version, '1.1.0');
   assert.equal((await call('/health')).body.nodes, 5);
 
   next = { assemblyId: 'broken', version: '2.0.0', nodes: 'nope' };
-  const refused = await call('/reload', post({}));
+  const refused = await call('/reload', post({}, reloadToken));
   assert.equal(refused.status, 422);
   assert.equal(refused.body.serving, 'tyz_station_001@1.1.0', 'the running twin is untouched');
   assert.equal((await call('/health')).body.nodes, 5);
+});
+
+test('a slow reload does not expose a candidate or let another reload overtake it', async (t) => {
+  const entered = Promise.withResolvers();
+  const candidate = Promise.withResolvers();
+  let loads = 0;
+  const { call, post } = await startTwin(t, async () => {
+    if (loads++ === 0) return { definition: definition() };
+    entered.resolve();
+    return candidate.promise;
+  }, { writeAccess });
+  const oldScene = (await call('/scene')).body;
+  const pending = call('/reload', post({}, reloadToken));
+  await entered.promise;
+  try {
+    assert.equal((await call('/reload', post({}, reloadToken))).status, 409);
+    assert.deepEqual((await call('/scene')).body, oldScene);
+  } finally {
+    candidate.resolve({ definition: definition('1.1.0') });
+  }
+  assert.equal((await pending).status, 200);
+  assert.notEqual((await call('/scene')).body.sceneId, oldScene.sceneId);
+  assert.equal(loads, 2);
 });
 
 test('an unchanged definition answers 304', async (t) => {
@@ -136,7 +339,8 @@ test('an unchanged definition answers 304', async (t) => {
 });
 
 test('state is pushed to subscribers as it changes', async (t) => {
-  const { base, post } = await startTwin(t, async () => ({ definition: definition(), assets: [manifest] }));
+  const { base, call, post } = await startTwin(t, async () => ({ definition: definition(), assets: [manifest] }), { writeAccess });
+  const { sceneId } = (await call('/scene')).body;
 
   const controller = new AbortController();
   t.after(() => controller.abort());
@@ -150,44 +354,83 @@ test('state is pushed to subscribers as it changes', async (t) => {
   const first = decoder.decode((await reader.read()).value);
   assert.match(first, /event: ready/);
   assert.match(first, /tyz_station_001/);
+  assert.equal(JSON.parse(first.split('data: ')[1].trim()).sceneId, sceneId);
 
-  await fetch(`${base}/telemetry`, post(frame(30)));
+  const applied = await fetch(`${base}/telemetry`, post(frame(30), telemetryToken));
+  assert.equal(applied.status, 202);
+  await applied.json();
   const second = decoder.decode((await reader.read()).value);
   assert.match(second, /event: state/);
   assert.match(second, /valve_handwheel_01/);
+  assert.equal(JSON.parse(second.split('data: ')[1].trim()).sceneId, sceneId);
 
   await reader.cancel();
 });
 
-test('the twin serves the library a viewer needs', async (t) => {
+test('scene, catalog, bytes and pose switch together; rejected reloads preserve the active scene', async (t) => {
   const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
   const os = await import('node:os');
   const dir = await mkdtemp(path.join(os.tmpdir(), 'twinkit-twin-lib-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(path.join(dir, 'glb'), { recursive: true });
-  await writeFile(path.join(dir, 'glb', 'demo.glb'), 'glTF-fake');
-
-  const manifest = {
-    ...JSON.parse(readFileSync(path.join(repo, 'examples/joint-animation/valve.asset.json'), 'utf8')),
-    glb: { uri: 'glb/demo.glb', bytes: 10 },
+  const file = path.join(dir, 'glb', 'demo.glb');
+  const glb = readFileSync(path.join(repo, 'examples/joint-animation/valve.glb'));
+  const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
+  await writeFile(file, glb);
+  const assetManifest = { ...manifest, glb: { uri: 'glb/demo.glb', bytes: glb.length, sha256: digest(glb) } };
+  const original = { definition: definition(), assets: [assetManifest] };
+  let next = original;
+  const { call, base, post } = await startTwin(t, async () => next, { libraryDir: dir, writeAccess });
+  const originalScene = (await call('/scene')).body;
+  assert.match(originalScene.sceneId, /^[a-f0-9]{64}$/);
+  const uri = originalScene.catalog[0].glb.uri;
+  assert.equal(uri, `assets/${digest(glb)}.glb`);
+  assert.deepEqual((await call('/catalog.json')).body, originalScene.catalog);
+  assert.equal((await call('/definition')).body.sceneId, originalScene.sceneId);
+  assert.equal(originalScene.state.sceneId, originalScene.sceneId);
+  const assertServed = async (resource, expected) => {
+    const response = await fetch(`${base}/${resource}`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'model/gltf-binary');
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), expected);
   };
+  await assertServed(uri, glb);
+  await call('/telemetry', post(frame(35), telemetryToken));
+  const before = (await call('/scene')).body;
+  assert.equal(before.state.frames, 1);
+  assert.equal((await call('/reload', post({}, reloadToken))).body.reloaded, false);
+  assert.deepEqual((await call('/scene')).body, before, 'reloading identical content does not reset live positions');
 
-  const { call, base } = await startTwin(t, async () => ({ definition: definition(), assets: [manifest] }), {
-    libraryDir: dir,
-  });
+  next = { definition: definition('2.0.0'), assets: [] };
+  assert.equal((await call('/reload', post({}, reloadToken))).status, 422, 'missing manifest');
+  next = { definition: definition('2.0.0'), assets: [{ ...assetManifest, glb: { ...assetManifest.glb, uri: 'glb/missing.glb' } }] };
+  assert.equal((await call('/reload', post({}, reloadToken))).status, 422, 'missing GLB');
 
-  const catalog = await call('/catalog.json');
-  assert.equal(catalog.status, 200);
-  assert.equal(catalog.body[0].assetId, manifest.assetId);
-  assert.equal(catalog.body[0].glb.uri, 'assets/demo.glb', 'the GLB URL resolves next to the catalog');
+  const changed = Buffer.from(glb);
+  changed[changed.length - 1] ^= 1;
+  await writeFile(file, changed);
+  next = { definition: definition('2.0.0'), assets: [assetManifest] };
+  assert.equal((await call('/reload', post({}, reloadToken))).status, 422, 'hash mismatch');
+  assert.deepEqual((await call('/scene')).body, before);
+  await assertServed(uri, glb);
 
-  const asset = await fetch(`${base}/assets/demo.glb`);
-  assert.equal(asset.status, 200);
-  assert.equal(asset.headers.get('content-type'), 'model/gltf-binary');
-  assert.equal(await asset.text(), 'glTF-fake');
+  const nextDef = definition('2.0.0');
+  nextDef.nodes.pop();
+  next = { definition: nextDef, assets: [{ ...assetManifest, glb: { ...assetManifest.glb, sha256: digest(changed) } }] };
+  assert.equal((await call('/reload', post({}, reloadToken))).status, 200);
+  const active = (await call('/scene')).body;
+  assert.notEqual(active.sceneId, originalScene.sceneId);
+  assert.equal(active.definition.nodes.length, 3);
+  assert.equal(active.state.version, '2.0.0');
+  assert.equal(active.state.sceneId, active.sceneId);
+  assert.equal(active.state.frames, 0);
+  assert.equal((await call(`/${uri}`)).status, 404, 'the old URI never aliases the new bytes');
+  await assertServed(active.catalog[0].glb.uri, changed);
 
-  assert.equal((await call('/assets/../package.json')).status, 404, 'no walking out of the folder');
-
-  const health = await call('/health');
-  assert.equal(health.body.servedAssets, 1);
+  await writeFile(file, glb);
+  next = original;
+  assert.equal((await call('/reload', post({}, reloadToken))).status, 200);
+  assert.equal((await call('/scene')).body.sceneId, originalScene.sceneId);
+  await assertServed(uri, glb);
+  assert.equal((await call('/health')).body.servedAssets, 1);
 });

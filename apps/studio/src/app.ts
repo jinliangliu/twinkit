@@ -4,6 +4,8 @@ import type { StudioStore } from './store';
 /** Shared services handed to every view. */
 export interface StudioApp {
   store: StudioStore;
+  creatingDocument: boolean;
+  beginDocument(): void;
   navigate(hash: `#/${string}`): void;
   /**
    * The viewport is created once and re-parented between views: a WebGL device

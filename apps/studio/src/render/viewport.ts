@@ -42,6 +42,8 @@ export class StudioViewport extends Stage {
   private readonly measureDots: [SVGCircleElement, SVGCircleElement];
   private readonly measureLabel: HTMLDivElement;
   private measure: MeasureOverlay | undefined;
+  /** The draft the scene was built from, for posing animated nodes. */
+  private draftById = new Map<string, DraftNode>();
 
   private constructor(host: HTMLDivElement, device: Device, backend: Backend) {
     super(host, device, backend, { label: 'Assembly viewport. Drag to orbit, scroll to zoom.' });
@@ -83,6 +85,7 @@ export class StudioViewport extends Stage {
    * part is posed at that value, from exactly where the designer placed it.
    */
   setScene(nodes: readonly DraftNode[], previews: Record<string, number> = {}): void {
+    this.draftById = new Map(nodes.map((node) => [node.id, node]));
     this.setNodes(
       nodes.map(
         (node): StageNode => ({
@@ -96,6 +99,21 @@ export class StudioViewport extends Stage {
         }),
       ),
     );
+  }
+
+  /**
+   * Pose the nodes a motion clip drives, without rebuilding the scene.
+   *
+   * Playback runs at frame rate, so it must not pay for `setScene`: the graph
+   * is rebuilt on edits, and a rebuild per animation frame would also drop the
+   * GPU silhouette the selection borrows. Only the named nodes move, which is
+   * exactly the set the clip animates.
+   */
+  setPoses(values: Record<string, number>): void {
+    for (const [nodeId, value] of Object.entries(values)) {
+      const node = this.draftById.get(nodeId);
+      if (node) this.setNodeMatrix(nodeId, posedMatrix(node, value));
+    }
   }
 
   /** Draw (or clear) the anchor measurement line. */

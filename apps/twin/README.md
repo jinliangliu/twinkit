@@ -12,21 +12,61 @@ pnpm twin -- --definition examples/valve-assembly/Assembly_Definition.json   # o
 | Route | Purpose |
 | --- | --- |
 | `GET /health` | assembly, version, nodes, assets, unresolved assets, frames, last frame |
-| `GET /definition` | the running document, with `ETag` / `304` |
-| `GET /catalog.json` | asset manifests for the running document, with `glb.uri` rewritten to `assets/*` (relative, so a path-prefixed twin still works) |
-| `GET /assets/<file>` | the GLB bytes, resolved from `--library` when it is set |
-| `GET /state` | joint value, position, rotation and matrix per node |
+| `GET /scene` | one snapshot: `{ sceneId, definition, catalog, state }` |
+| `GET /definition` | the running document and `sceneId`, with `ETag` / `304` |
+| `GET /catalog.json` | referenced manifests, with `glb.uri` rewritten to relative `assets/<sha256>.glb` |
+| `GET /assets/{sha256}.glb` | verified, pinned GLB bytes for the active scene; `404` if no longer active |
+| `GET /state` | `sceneId` and joint value, position, rotation and matrix per node |
 | `GET /events` | SSE: `ready` on connect, `state` after every change |
-| `POST /telemetry` | `{ type: "telemetry", signal, value, ts }` → `202 { moved }` |
+| `POST /telemetry` | `{ type: "telemetry", signal, value, ts }` → `202 { moved }`; `409` if `ts` is not newer for that point |
 | `POST /reload` | re-read the active version; `422` keeps the running twin |
+| `POST /control` | forward `{ type: "control.request", nodeId, command, value, nonce }` to the configured business backend; returns its receipt |
 
-Environment: `PORT`, `HOST`, `REGISTRY_URL`, `REGISTRY_TOKEN`, `TWIN_ASSEMBLY`, `TWIN_LIBRARY`.
+Environment: `PORT`, `HOST`, `REGISTRY_URL`, `REGISTRY_TOKEN`, `TWIN_ASSEMBLY`, `TWIN_LIBRARY`, `TWIN_CONTROL_BACKEND_URL`, `TWIN_CONTROL_TOKEN`, `TWIN_CONTROL_NODES`.
 
-Two behaviours worth knowing:
+Write routes are disabled by default. To enable telemetry, set `TWIN_TELEMETRY_TOKEN`
+and `TWIN_TELEMETRY_SIGNALS` (comma-separated exact point names) together. To enable
+reload, set `TWIN_RELOAD_TOKEN`. Generate distinct secrets (e.g. `openssl rand -hex 32`);
+neither may reuse `REGISTRY_TOKEN`. Send the matching `Authorization: Bearer …` header
+from the gateway or operator client. `401` means the credential is missing or invalid;
+`403` means the route is disabled or the point is not allowed. Read routes are unchanged.
+Do not send secrets over plain HTTP on the network; the reference nginx Twin ingress is read-only.
 
-- **Reload is atomic.** The new definition is built into a fresh `TwinRuntime` and swapped in only
-  after it validates, so a bad publish leaves the twin serving what already worked.
-- **Frames do not accumulate.** Poses are derived from the authored transforms on every frame, so
-  replaying a frame — or receiving them out of order — cannot drift the model.
+`telemetryStatus` is included in `/health` and in all pose snapshots. It is `idle` until a sample
+is applied to a bound point, `fresh` after that, and `stale` after `TWIN_TELEMETRY_STALE_AFTER_MS`
+(default `5000`, positive integer milliseconds). Twin measures elapsed time on its own monotonic
+clock and publishes the stale transition via SSE without changing the pose. Neither SSE heartbeats
+nor accepted but unbound frames refresh this status. `frames` and `lastFrameAt` still describe all
+accepted frames. An identical reload retains freshness; a new scene starts idle. The status is
+scene-level, not per-point.
 
-`POST /telemetry` is a sink. The twin computes poses; it has no path to a PLC and no control route.
+For HTTP ingest, send the original observation `ts` as a non-negative safe integer in epoch
+milliseconds. Twin accepts only strictly increasing timestamps for each authorized point, including
+points that are currently unbound. A late, duplicate or conflicting same-timestamp sample returns
+`409 telemetry_not_newer`, without changing pose, counters or freshness or sending an SSE update.
+An invalid numeric timestamp returns `400 invalid_timestamp`. Keep one authoritative producer per
+point, and discard a `409 telemetry_not_newer` rather than retrying with a rewritten timestamp.
+Twin does not compare `ts` to wall time; a producer clock that jumps forward or back can block
+later samples until its timestamps exceed the last accepted one. The per-point record lasts across
+scene reloads and rollbacks, but is not persisted across Twin process restarts.
+
+Scene behaviours worth knowing:
+
+- **Reload is atomic.** With `--library`, Twin rereads the catalog and checks the referenced GLBs
+  (resolved within the library, byte length, GLB 2 header and declared SHA-256) before activating
+  the new scene. The active bytes are held in memory, with a 128 MiB GLB budget per snapshot;
+  allow room for both the active and candidate snapshots during reload. Unreferenced GLBs are not loaded.
+  Failure leaves the old scene and pose untouched. An identical scene preserves the current pose, and
+  a concurrent reload returns `409`. Without a library, Twin can still compute poses but serves no GLBs.
+- **Scene identity is not a stored release.** `sceneId` binds the definition and referenced manifests,
+  including the GLB digests. Registry versions do not yet persist those asset digests; retain the old
+  catalog and GLBs for a byte-identical rollback after replacing assets.
+- **Frames do not accumulate.** Each accepted sample derives its pose from the authored transforms,
+  not by adding motion to the previous pose.
+
+`POST /telemetry` is a sink. The twin computes poses and never talks to a PLC. `POST /control` is a
+forwarding route, not an actuator: it validates the intent and the node allow-list, then passes the
+intent to a business backend through a server-side credential. The browser never sees that token.
+Set `TWIN_CONTROL_BACKEND_URL` and `TWIN_CONTROL_TOKEN` together to enable it; `TWIN_CONTROL_NODES`
+optionally narrows the allow-list. `scripts/mock-control-backend.js` is a demo backend that returns an
+explicit receipt and publishes an accepted value back as telemetry.

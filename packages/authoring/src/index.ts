@@ -9,6 +9,7 @@ export * from './catalog.js';
 export * from './draft.js';
 export * from './history.js';
 export * from './measure.js';
+export * from './motion-edit.js';
 export * from './publish.js';
 export * from './snap.js';
 export * from './workspace.js';

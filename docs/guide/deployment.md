@@ -76,10 +76,11 @@ pnpm twin -- --definition examples/valve-assembly/Assembly_Definition.json   # o
 | Route | Purpose |
 | --- | --- |
 | `GET /health` | assembly, version, node count, frames applied, unresolved assets |
-| `GET /definition` | the document it is running (`ETag`, `304` supported) |
-| `GET /state` | joint values and matrices after the last frame |
+| `GET /scene` | a single `{ sceneId, definition, catalog, state }` snapshot for version-aware clients |
+| `GET /definition` | the document it is running and `sceneId` (`ETag`, `304` supported) |
+| `GET /state` | `sceneId`, joint values and matrices after the last frame |
 | `GET /events` | SSE: `ready` on connect, `state` after every change |
-| `POST /telemetry` | `{ type: "telemetry", signal, value, ts }` → `202` with the moved node ids |
+| `POST /telemetry` | `{ type: "telemetry", signal, value, ts }` → `202` with moved node ids; `409` for non-increasing `ts` |
 | `POST /reload` | re-read the active version; `422` leaves the running twin untouched |
 
 A twin is headless. It renders nothing and never writes to equipment: telemetry goes in, derived poses
@@ -96,21 +97,43 @@ The twin can serve the whole set itself when it is started with `--library`:
 
 | Route | Purpose |
 | --- | --- |
-| `GET /catalog.json` | the asset manifests, with each `glb.uri` rewritten to `assets/<file>` (relative to the catalog) |
-| `GET /assets/<file>` | the GLB bytes, resolved against the library folder |
+| `GET /catalog.json` | the referenced asset manifests, with each `glb.uri` set to relative `assets/{sha256}.glb` |
+| `GET /assets/{sha256}.glb` | verified GLB bytes pinned in the active scene |
 
-That gives a viewer one origin to talk to. `apps/viewer` uses it: it fetches the definition, the
-catalog and the GLBs, then subscribes to `/events` and applies the `localMatrix` the twin sends for
-each node. It does no joint maths of its own, so the picture is exactly what the twin decided.
+With a library configured, Twin validates the candidate's asset references, GLB header, byte length
+and manifest SHA-256 before switching. The GLB budget is 128 MiB per scene. A failed reload continues
+serving the prior scene and its pose. The Registry still versions only the definition: keep old
+catalogs and GLBs if assets change and a byte-identical rollback is required.
+
+`apps/viewer` loads `/scene` and listens to `/events`. It applies matrices only to the matching
+`sceneId`. When Twin reloads, Viewer prepares the new assets before switching geometry, tree,
+version and pose together. A failed candidate leaves the displayed scene in place and offers Retry.
+Deploy Twin with `/scene` before or alongside the updated Viewer.
+
+Twin reports `telemetryStatus` in `/health`, `/state`, the `/scene` pose and SSE. The Viewer shows
+`idle` before a sample applies to any bound point, `live` for fresh telemetry, and `telemetry stale`
+when samples stop, even while SSE stays connected. `reconnecting` refers to SSE transport, not the
+device. The last pose stays visible. Set `TWIN_TELEMETRY_STALE_AFTER_MS` on Twin (default `5000`) above
+the expected reporting interval and jitter. The timeout uses Twin receipt time, not the producer's
+`ts`. This is scene-level liveness: an updating point does not prove every point is healthy.
+
+For HTTP ingestion, use one authoritative producer per point and send the original `ts` as a
+non-negative safe integer in epoch milliseconds. An older or equal timestamp for that point returns
+`409 telemetry_not_newer` and does not change the pose, frame count, or freshness. Do not retry it
+with a rewritten timestamp. The check is per point and survives scene reloads, but not Twin process
+restarts. It enforces ordering, not sample age; Twin does not compare `ts` to wall time, so keep
+producer clocks stable.
 
 ```text
-viewer ──GET /definition, /catalog.json, /assets/*──► twin ──GET /assemblies/:id──► registry
+viewer ───────── GET /scene, /assets/* ──────────► twin ──GET /assemblies/:id──► registry
    ▲                                                     │
    └────────────── SSE /events (pose per frame) ─────────┘
 ```
 
-Rollout therefore looks like this: publish, activate, then `POST /reload` on each twin — or restart
-them. Nothing else changes, because the document is the only thing that versioned.
+Rollout looks like this: publish, activate, then send an authenticated `POST /reload` to each twin
+through the internal channel, or restart the twin if reload is disabled. Updated Viewer tabs switch
+automatically when the stream announces the new scene (including on reconnect). If preparing the
+new scene fails, choose Retry to load the current scene without reopening the tab.
 
 ## WebGPU needs a secure context
 
@@ -135,8 +158,13 @@ rebuilding.
 - Set `REGISTRY_TOKEN` to require `Authorization: Bearer …` on every route except `/health`. A
   definition is the plant's IP.
 - `REGISTRY_ALLOW_ORIGIN` narrows CORS; it defaults to `*` for local development.
-- The twin has no authentication and no write path. Put it behind the same ingress as the rest of your
-  read-only telemetry surface, and keep `/telemetry` on the internal network.
+- Twin reads remain unauthenticated; protect this read surface at the ingress if it contains plant data.
+- Twin write routes are disabled unless configured. Set `TWIN_TELEMETRY_TOKEN` together with
+  `TWIN_TELEMETRY_SIGNALS` (comma-separated exact point names) to allow telemetry. Set
+  `TWIN_RELOAD_TOKEN` separately to allow reload. Use different generated secrets for both, and do not
+  reuse `REGISTRY_TOKEN`. Send the relevant bearer token over a trusted loopback link or a secure
+  transport, never over the network via plain HTTP. The reference nginx Twin path denies writes;
+  a gateway or operator uses a separate internal channel. The Twin never sends commands to equipment.
 - Bodies are capped (2 MiB for definitions, 256 KiB for frames) and parsed as JSON only.
 
 ## A worked example: one box, four pieces

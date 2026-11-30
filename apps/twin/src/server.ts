@@ -12,13 +12,21 @@
  * - **Telemetry is idempotent per frame.** `TwinRuntime` derives every pose
  *   from the authored transforms, so replaying a frame cannot accumulate.
  */
-import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { open, realpath } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 
-import { isTelemetryPayload, type AssemblyDefinition, type TelemetryPayload } from '@twinkit/protocol';
-import { TwinRuntime } from '@twinkit/runtime';
+import {
+  isControlRequestPayload,
+  isTelemetryPayload,
+  type AssemblyDefinition,
+  type AssetManifest,
+  type ControlRequestPayload,
+  type TelemetryPayload,
+} from '@twinkit/protocol';
+import { sampleMotionClip, TwinRuntime } from '@twinkit/runtime';
+import type { MotionLoop } from '@twinkit/protocol';
 
 export interface TwinInput {
   /** Untrusted definition, validated by the runtime. */
@@ -29,11 +37,44 @@ export interface TwinInput {
   label?: string;
 }
 
+export interface TwinWriteAccess {
+  readonly telemetry?: { readonly token: string; readonly signals: readonly string[] };
+  readonly reloadToken?: string;
+}
+
+/** Answer from the business backend for one control intent. */
+export interface ControlAck {
+  type?: string;
+  nonce: string;
+  accepted: boolean;
+  reason?: string;
+  [key: string]: unknown;
+}
+
+export interface TwinControlOptions {
+  /**
+   * The only code allowed to talk to the business backend. It receives a
+   * validated intent and returns the backend's receipt; the browser never sees
+   * the backend credential.
+   */
+  transport: (request: ControlRequestPayload) => Promise<ControlAck>;
+  /** Optional allow-list of node ids. Omit to permit every node in the scene. */
+  nodes?: readonly string[];
+  /** Timeout for a transport call. Defaults to 8s. */
+  timeoutMs?: number;
+}
+
 export interface TwinOptions {
   load: () => Promise<TwinInput>;
   allowOrigin?: string;
+  /** Omit an operation to disable it. Read routes never need a write credential. */
+  writeAccess?: TwinWriteAccess;
   /** Heartbeat for open SSE streams. Defaults to 15s. */
   heartbeatMs?: number;
+  /** Max age of the last sample applied to a bound point. Defaults to 5s. */
+  telemetryStaleAfterMs?: number;
+  /** Business backend for control intents. Omit to keep the twin read-only. */
+  control?: TwinControlOptions;
   /**
    * Folder the asset manifests' `glb.uri` values resolve against. When set, the
    * twin also serves `/catalog.json` and `/assets/*`, so a viewer has one origin
@@ -43,16 +84,107 @@ export interface TwinOptions {
   libraryDir?: string;
 }
 
+interface SceneSnapshot {
+  readonly id: string;
+  readonly runtime: TwinRuntime;
+  readonly label: string;
+  readonly catalog: readonly AssetManifest[];
+  readonly assets: ReadonlyMap<string, Buffer>;
+}
+
 export interface TwinState {
+  sceneId: string;
   assemblyId: string;
   version: string;
   label: string;
   frames: number;
   lastFrameAt: string | null;
+  telemetryStatus: 'idle' | 'fresh' | 'stale';
+  control: { enabled: boolean; nodes: string[] };
+  motion?: {
+    enabled: boolean;
+    playing: boolean;
+    time: number;
+    duration: number;
+    loop: MotionLoop;
+    overridden: boolean;
+  };
   joints: ReturnType<TwinRuntime['jointStates']>;
 }
 
 const MAX_BODY = 256 * 1024;
+// Per candidate or active snapshot, excluding HTTP buffers and runtime overhead.
+const MAX_SCENE_BYTES = 128 * 1024 * 1024;
+
+function sha256(value: Buffer | string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+async function pinGlb(root: string, manifest: AssetManifest, remaining: number): Promise<{ body: Buffer; hash: string }> {
+  const { uri, bytes, sha256: expected } = manifest.glb;
+  const asset = manifest.assetId;
+  if (!expected || !/^[0-9a-f]{64}$/i.test(expected)) throw new Error(`GLB for ${asset} needs a SHA-256 digest.`);
+  if (!Number.isSafeInteger(bytes) || bytes < 20 || bytes > remaining) {
+    throw new Error(`GLB for ${asset} exceeds the scene byte budget or has an invalid size.`);
+  }
+  const file = await realpath(path.resolve(root, uri)).catch(() => {
+    throw new Error(`GLB for ${asset} is missing or inaccessible.`);
+  });
+  const relative = path.relative(root, file);
+  if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    throw new Error(`GLB for ${asset} must be inside the library.`);
+  }
+  const handle = await open(file, 'r');
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size !== bytes) throw new Error(`GLB size mismatch for ${asset}.`);
+    const body = Buffer.alloc(bytes);
+    let offset = 0;
+    while (offset < bytes) {
+      const { bytesRead } = await handle.read(body, offset, bytes - offset, offset);
+      if (!bytesRead) throw new Error(`GLB was truncated while reading ${asset}.`);
+      offset += bytesRead;
+    }
+    if (body.toString('ascii', 0, 4) !== 'glTF' || body.readUInt32LE(4) !== 2 || body.readUInt32LE(8) !== bytes) {
+      throw new Error(`Invalid GLB 2 header for ${asset}.`);
+    }
+    const hash = sha256(body);
+    if (hash !== expected.toLowerCase()) throw new Error(`GLB SHA-256 mismatch for ${asset}.`);
+    return { body, hash };
+  } finally {
+    await handle.close();
+  }
+}
+
+async function loadScene(
+  input: TwinInput,
+  libraryDir?: string,
+  onControlRequest?: (request: ControlRequestPayload) => Promise<ControlAck>,
+): Promise<SceneSnapshot> {
+  const runtime = new TwinRuntime({ ...input, ...(onControlRequest ? { onControlRequest } : {}) });
+  const label = input.label ?? `${runtime.definition.assemblyId}@${runtime.definition.version}`;
+  const catalog: AssetManifest[] = [];
+  const assets = new Map<string, Buffer>();
+  if (libraryDir) {
+    runtime.assertAssetsResolved();
+    const root = await realpath(libraryDir);
+    const ids = [...new Set(runtime.definition.nodes.map((node) => node.assetId))].sort();
+    const duplicates = new Set(runtime.assetResolution.duplicateAssetIds);
+    let remaining = MAX_SCENE_BYTES;
+    for (const id of ids) {
+      if (duplicates.has(id)) throw new Error(`Duplicate manifest for ${id}.`);
+      const manifest = runtime.assets.get(id);
+      if (!manifest) throw new Error(`Missing manifest for ${id}.`);
+      const { body, hash } = await pinGlb(root, manifest, remaining);
+      const name = `${hash}.glb`;
+      remaining -= body.length;
+      assets.set(name, body);
+      catalog.push({ ...manifest, glb: { uri: `assets/${name}`, bytes: body.length, sha256: hash } });
+    }
+  }
+  const id = sha256(JSON.stringify([runtime.definition, catalog]));
+  return { id, runtime, label, catalog, assets };
+}
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const payload = Buffer.from(`${JSON.stringify(body)}\n`, 'utf8');
@@ -80,46 +212,136 @@ async function readJson(req: IncomingMessage, limit = MAX_BODY): Promise<unknown
   }
 }
 
+function tokenDigest(value: string): Buffer {
+  return createHash('sha256').update(value).digest();
+}
+
+function configuredDigest(token: string, name: string): Buffer {
+  if (token.length < 32 || token.length > 256 || /[^A-Za-z0-9_-]/.test(token)) {
+    throw new Error(`${name} token must be 32–256 URL-safe characters.`);
+  }
+  return tokenDigest(token);
+}
+
+function compileWriteAccess(access: TwinWriteAccess = {}) {
+  const { telemetry, reloadToken } = access;
+  const reload = reloadToken === undefined ? undefined : configuredDigest(reloadToken, 'Twin reload');
+  const ingest = telemetry === undefined ? undefined : configuredDigest(telemetry.token, 'Twin telemetry');
+  if (reload && ingest && timingSafeEqual(reload, ingest)) {
+    throw new Error('Twin telemetry and reload tokens must be distinct.');
+  }
+  const signals = new Set(telemetry?.signals);
+  if (telemetry && (signals.size === 0 || signals.size !== telemetry.signals.length ||
+      telemetry.signals.some((signal) => !signal || signal.trim() !== signal))) {
+    throw new Error('Twin telemetry signals must be a non-empty list of distinct, non-blank point names.');
+  }
+  return { reload, ingest, signals };
+}
+
+/** Reject before parsing request bodies or calling the runtime. */
+function authorizeWrite(req: IncomingMessage, res: ServerResponse, expected: Buffer | undefined): boolean {
+  if (!expected) {
+    sendJson(res, 403, { error: { code: 'write_disabled', message: 'This operation is disabled.' } });
+    return false;
+  }
+  const token = /^Bearer +([A-Za-z0-9_-]{32,256})$/i.exec(req.headers.authorization ?? '')?.[1];
+  if (!token || !timingSafeEqual(expected, tokenDigest(token))) {
+    res.setHeader('www-authenticate', 'Bearer');
+    sendJson(res, 401, { error: { code: 'unauthorized', message: 'A valid bearer token is required.' } });
+    return false;
+  }
+  return true;
+}
+
 export class TwinService {
-  private runtime: TwinRuntime;
-  private label: string;
   private frames = 0;
   private lastFrameAt: string | null = null;
+  // Bounded by the authorized point list, and retained across scene reloads.
+  private readonly lastTsBySignal = new Map<string, number>();
+  private expiresAt: number | undefined;
+  private expiryTimer: NodeJS.Timeout | undefined;
+  private reloading = false;
   private readonly streams = new Set<ServerResponse>();
-  /** basename -> absolute path, resolved once so a request cannot walk out of the folder. */
-  private readonly assetFiles = new Map<string, string>();
   private readonly timer: NodeJS.Timeout;
   private readonly origin: string;
+  private motionPlaying = false;
+  private motionElapsed = 0;
+  private motionTime = 0;
+  private motionStamp = 0;
+  private motionTimer: NodeJS.Timeout | undefined;
+  private static readonly MOTION_TICK_MS = 1000 / 30;
 
   private constructor(
     private readonly options: TwinOptions,
-    initial: TwinInput,
+    private snapshot: SceneSnapshot,
+    private readonly writeAccess: ReturnType<typeof compileWriteAccess>,
+    private readonly telemetryStaleAfterMs: number,
+    private readonly control?: TwinControlOptions,
   ) {
-    this.runtime = new TwinRuntime(initial);
-    this.label = initial.label ?? `${this.runtime.definition.assemblyId}@${this.runtime.definition.version}`;
     this.origin = options.allowOrigin ?? '*';
-    this.refreshAssetFiles();
     this.timer = setInterval(() => this.heartbeat(), options.heartbeatMs ?? 15_000);
     this.timer.unref();
   }
 
   static async create(options: TwinOptions): Promise<TwinService> {
-    return new TwinService(options, await options.load());
+    const telemetryStaleAfterMs = options.telemetryStaleAfterMs ?? 5_000;
+    if (!Number.isInteger(telemetryStaleAfterMs) || telemetryStaleAfterMs < 1 || telemetryStaleAfterMs > 2 ** 31 - 1) {
+      throw new Error('TWIN_TELEMETRY_STALE_AFTER_MS must be an integer from 1 to 2147483647.');
+    }
+    const writeAccess = compileWriteAccess(options.writeAccess);
+    if (options.control?.nodes && (options.control.nodes.length === 0 ||
+        options.control.nodes.some((node) => !node || node.trim() !== node))) {
+      throw new Error('Twin control nodes must be a non-empty list of node ids.');
+    }
+    if (options.control?.timeoutMs !== undefined &&
+        (!Number.isInteger(options.control.timeoutMs) || options.control.timeoutMs < 1)) {
+      throw new Error('Twin control timeoutMs must be a positive integer.');
+    }
+    const snapshot = await loadScene(
+      await options.load(),
+      options.libraryDir,
+      options.control?.transport,
+    );
+    return new TwinService(options, snapshot, writeAccess, telemetryStaleAfterMs, options.control);
   }
 
   /** Definition the twin is running, including its identity. */
   get definition(): AssemblyDefinition {
-    return this.runtime.definition;
+    return this.snapshot.runtime.definition;
+  }
+
+  private get telemetryStatus(): TwinState['telemetryStatus'] {
+    if (this.expiresAt === undefined) return 'idle';
+    return performance.now() >= this.expiresAt ? 'stale' : 'fresh';
   }
 
   get state(): TwinState {
+    const clip = this.definition.motion?.tracks.some((track) => track.keys.length > 0)
+      ? this.definition.motion
+      : undefined;
     return {
-      assemblyId: this.runtime.definition.assemblyId,
-      version: this.runtime.definition.version,
-      label: this.label,
+      sceneId: this.snapshot.id,
+      assemblyId: this.definition.assemblyId,
+      version: this.definition.version,
+      label: this.snapshot.label,
       frames: this.frames,
       lastFrameAt: this.lastFrameAt,
-      joints: this.runtime.jointStates(),
+      telemetryStatus: this.telemetryStatus,
+      control: {
+        enabled: Boolean(this.control),
+        nodes: this.control?.nodes ? [...this.control.nodes] : [],
+      },
+      ...(clip ? {
+        motion: {
+          enabled: true,
+          playing: this.motionPlaying,
+          time: this.motionTime,
+          duration: clip.duration,
+          loop: clip.loop ?? 'once',
+          overridden: this.motionPlaying && this.telemetryStatus === 'fresh',
+        },
+      } : {}),
+      joints: this.snapshot.runtime.jointStates(),
     };
   }
 
@@ -138,99 +360,108 @@ export class TwinService {
     const method = req.method ?? 'GET';
 
     try {
+      // Opening the service root in a browser should explain the service, not
+      // produce a bare 404 that looks like a broken deployment.
+      if (method === 'GET' && url.pathname === '/') {
+        sendJson(res, 200, {
+          service: 'twinkit-twin',
+          assemblyId: this.definition.assemblyId,
+          version: this.definition.version,
+          health: '/health',
+          routes: ['/scene', '/definition', '/catalog.json', '/state', '/events', '/telemetry', '/reload', '/control'],
+        });
+        return;
+      }
+
       if (method === 'GET' && url.pathname === '/health') {
         sendJson(res, 200, {
           ok: true,
-          assemblyId: this.runtime.definition.assemblyId,
-          version: this.runtime.definition.version,
-          label: this.label,
-          nodes: this.runtime.definition.nodes.length,
-          assets: this.runtime.assets.size,
-          unresolvedAssets: this.runtime.assetResolution.unresolved.length,
-          servedAssets: this.assetFiles.size,
+          sceneId: this.snapshot.id,
+          assemblyId: this.definition.assemblyId,
+          version: this.definition.version,
+          label: this.snapshot.label,
+          nodes: this.definition.nodes.length,
+          assets: this.snapshot.runtime.assets.size,
+          unresolvedAssets: this.snapshot.runtime.assetResolution.unresolved.length,
+          servedAssets: this.snapshot.assets.size,
           frames: this.frames,
           lastFrameAt: this.lastFrameAt,
+          telemetryStatus: this.telemetryStatus,
+          controlEnabled: Boolean(this.control),
+        });
+        return;
+      }
+
+      if (method === 'GET' && url.pathname === '/scene') {
+        res.setHeader('cache-control', 'no-store');
+        sendJson(res, 200, {
+          sceneId: this.snapshot.id,
+          definition: this.definition,
+          catalog: this.snapshot.catalog,
+          state: this.state,
         });
         return;
       }
 
       if (method === 'GET' && url.pathname === '/catalog.json') {
-        const catalog = [...this.runtime.assets.values()].map((manifest) => ({
-          ...manifest,
-          // Relative on purpose: a twin behind a path prefix must not hand out
-          // an origin-root URL, and the viewer resolves this against the catalog.
-          glb: { ...manifest.glb, uri: `assets/${encodeURIComponent(path.basename(manifest.glb.uri))}` },
-        }));
         res.setHeader('cache-control', 'no-cache');
-        sendJson(res, 200, catalog);
+        sendJson(res, 200, this.snapshot.catalog);
         return;
       }
 
       if (method === 'GET' && url.pathname.startsWith('/assets/')) {
-        const name = decodeURIComponent(url.pathname.slice('/assets/'.length));
-        const file = this.assetFiles.get(name);
-        if (!file) {
-          sendJson(res, 404, { error: { code: 'not_found', message: `Unknown asset: ${name}` } });
+        const body = this.snapshot.assets.get(url.pathname.slice('/assets/'.length));
+        if (!body) {
+          res.setHeader('cache-control', 'no-store');
+          sendJson(res, 404, { error: { code: 'not_found', message: 'Asset is not part of the active scene.' } });
           return;
         }
-        try {
-          const body = await readFile(file);
-          res.writeHead(200, {
-            'content-type': 'model/gltf-binary',
-            'content-length': String(body.length),
-            'cache-control': 'public, max-age=300',
-          });
-          res.end(body);
-        } catch {
-          sendJson(res, 404, { error: { code: 'not_found', message: `Asset file missing: ${name}` } });
-        }
+        res.writeHead(200, {
+          'content-type': 'model/gltf-binary',
+          'content-length': String(body.length),
+          'cache-control': 'private, max-age=31536000, immutable',
+        });
+        res.end(body);
         return;
       }
 
       if (method === 'GET' && url.pathname === '/definition') {
-        const etag = `W/"${definitionEtag(this.runtime.definition)}"`;
+        const etag = `W/"${sha256(JSON.stringify([this.snapshot.id, this.snapshot.label]))}"`;
+        res.setHeader('cache-control', 'no-cache');
+        res.setHeader('etag', etag);
         if (req.headers['if-none-match'] === etag) {
-          res.writeHead(304, { etag });
+          res.writeHead(304);
           res.end();
           return;
         }
-        res.setHeader('etag', etag);
-        sendJson(res, 200, { definition: this.runtime.definition, label: this.label });
+        sendJson(res, 200, { definition: this.definition, label: this.snapshot.label, sceneId: this.snapshot.id });
         return;
       }
 
       if (method === 'GET' && url.pathname === '/state') {
+        res.setHeader('cache-control', 'no-store');
         sendJson(res, 200, this.state);
         return;
       }
 
-      if (method === 'POST' && url.pathname === '/telemetry') {
-        const payload = await readJson(req);
-        if (!isTelemetryPayload(payload)) {
-          sendJson(res, 400, {
-            error: { code: 'invalid', message: 'Expected { type: "telemetry", signal, value, ts }.' },
-          });
-          return;
-        }
+      if (method === 'POST' && url.pathname === '/motion') {
+        await this.motionControl(req, res);
+        return;
+      }
 
-        const moved = this.apply(payload);
-        sendJson(res, 202, { accepted: true, moved, state: this.state });
+      if (method === 'POST' && url.pathname === '/control') {
+        await this.controlIntent(req, res);
+        return;
+      }
+
+      if (method === 'POST' && url.pathname === '/telemetry') {
+        await this.ingest(req, res);
         return;
       }
 
       if (method === 'POST' && url.pathname === '/reload') {
-        try {
-          this.replace(await this.options.load());
-        } catch (error) {
-          // Keep serving what is running: a bad publish must not blind the twin.
-          sendJson(res, 422, {
-            error: { code: 'reload_failed', message: (error as Error).message },
-            serving: this.label,
-          });
-          return;
-        }
-        this.broadcast();
-        sendJson(res, 200, { reloaded: true, label: this.label, version: this.runtime.definition.version });
+        if (!authorizeWrite(req, res, this.writeAccess.reload)) return;
+        await this.reload(res);
         return;
       }
 
@@ -250,34 +481,260 @@ export class TwinService {
 
   async close(): Promise<void> {
     clearInterval(this.timer);
+    this.stopMotionTimer();
+    clearTimeout(this.expiryTimer);
     for (const stream of this.streams) stream.end();
     this.streams.clear();
   }
 
+  /** The published clip, or undefined when there is nothing to animate. */
+  private motionClip() {
+    const clip = this.definition.motion;
+    return clip?.tracks.some((track) => track.keys.length > 0) ? clip : undefined;
+  }
+
+  /** Sample the clip at 30 Hz and broadcast poses to every viewer. */
+  private tickMotion(): void {
+    const clip = this.motionClip();
+    if (!clip || !this.motionPlaying) return;
+    const now = performance.now();
+    const delta = Math.min(0.1, Math.max(0, (now - this.motionStamp) / 1000));
+    this.motionStamp = now;
+    this.motionElapsed += delta;
+    const frame = sampleMotionClip(clip, this.motionElapsed);
+    this.motionTime = frame.time;
+
+    // Live telemetry owns the pose while it is fresh, exactly as the BLE
+    // console reference does with its demo animation. Motion resumes when the
+    // stream goes stale, from the time it would have reached by then.
+    if (this.telemetryStatus !== 'fresh') {
+      for (const [nodeId, value] of Object.entries(frame.values)) {
+        this.snapshot.runtime.poseNode(nodeId, value);
+      }
+      this.broadcast();
+    }
+    if (frame.finished && (clip.loop ?? 'once') === 'once') {
+      this.motionPlaying = false;
+      this.stopMotionTimer();
+      this.broadcast();
+    }
+  }
+
+  private startMotionTimer(): void {
+    if (this.motionTimer) return;
+    this.motionStamp = performance.now();
+    this.motionTimer = setInterval(() => this.tickMotion(), TwinService.MOTION_TICK_MS);
+    this.motionTimer.unref();
+  }
+
+  private stopMotionTimer(): void {
+    if (!this.motionTimer) return;
+    clearInterval(this.motionTimer);
+    this.motionTimer = undefined;
+  }
+
+  /** Shared preview transport: never touches a PLC, only local poses. */
+  private async motionControl(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const clip = this.motionClip();
+    if (!clip) {
+      sendJson(res, 404, { error: { code: 'no_motion', message: 'This document has no action clip.' } });
+      return;
+    }
+    const payload = await readJson(req) as { action?: string; time?: number } | undefined;
+    const action = payload?.action;
+    if (action !== 'play' && action !== 'pause' && action !== 'rewind' && action !== 'seek') {
+      sendJson(res, 400, {
+        error: { code: 'invalid', message: 'Expected { action: "play" | "pause" | "rewind" | "seek", time? }.' },
+      });
+      return;
+    }
+    if (action === 'seek') {
+      const seconds = payload?.time;
+      if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) {
+        sendJson(res, 400, { error: { code: 'invalid', message: 'seek needs a non-negative time in seconds.' } });
+        return;
+      }
+      this.motionElapsed = Math.min(clip.duration, seconds);
+      this.motionTime = this.motionElapsed;
+      const frame = sampleMotionClip(clip, this.motionElapsed);
+      if (this.telemetryStatus !== 'fresh') {
+        for (const [nodeId, value] of Object.entries(frame.values)) {
+          this.snapshot.runtime.poseNode(nodeId, value);
+        }
+      }
+    }
+    if (action === 'rewind') {
+      this.motionElapsed = 0;
+      this.motionTime = 0;
+      const frame = sampleMotionClip(clip, 0);
+      if (this.telemetryStatus !== 'fresh') {
+        for (const [nodeId, value] of Object.entries(frame.values)) {
+          this.snapshot.runtime.poseNode(nodeId, value);
+        }
+      }
+    }
+    if (action === 'play') {
+      if (this.motionElapsed >= clip.duration - 1e-4) this.motionElapsed = 0;
+      this.motionPlaying = true;
+      this.startMotionTimer();
+    }
+    if (action === 'pause') {
+      this.motionPlaying = false;
+      this.stopMotionTimer();
+    }
+    this.broadcast();
+    sendJson(res, 200, { motion: this.state.motion, state: this.state });
+  }
+
+  /**
+   * Forward one validated control intent to the business backend.
+   *
+   * The browser never holds a backend credential, and this service never talks
+   * to a PLC. The backend owns authorization and the receipt; the twin only
+   * checks the shape, the node and its own optional allow-list.
+   */
+  private async controlIntent(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!this.control) {
+      sendJson(res, 403, {
+        error: { code: 'control_disabled', message: 'No control backend is configured.' },
+      });
+      return;
+    }
+    const payload = await readJson(req);
+    if (!isControlRequestPayload(payload)) {
+      sendJson(res, 400, {
+        error: {
+          code: 'invalid',
+          message: 'Expected { type: "control.request", nodeId, command, value, nonce }.',
+        },
+      });
+      return;
+    }
+    const request = payload as ControlRequestPayload;
+    if (!this.snapshot.runtime.definition.nodes.some((node) => node.id === request.nodeId)) {
+      sendJson(res, 404, {
+        error: { code: 'unknown_node', message: `Node ${request.nodeId} is not in the active scene.` },
+      });
+      return;
+    }
+    if (this.control.nodes && !this.control.nodes.includes(request.nodeId)) {
+      sendJson(res, 403, {
+        error: { code: 'node_forbidden', message: `Node ${request.nodeId} is not authorized for control.` },
+      });
+      return;
+    }
+
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const timeout = this.control.timeoutMs ?? 8_000;
+      const result = await Promise.race([
+        Promise.resolve(this.snapshot.runtime.requestControl(request)),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Control backend timed out.')), timeout);
+        }),
+      ]);
+      const ack = result as ControlAck;
+      if (!ack || typeof ack !== 'object' || ack.nonce !== request.nonce || typeof ack.accepted !== 'boolean') {
+        throw new Error('Control backend returned an invalid receipt.');
+      }
+      sendJson(res, 200, { accepted: ack.accepted, ack, state: this.state });
+    } catch (error) {
+      sendJson(res, 502, {
+        error: { code: 'control_failed', message: (error as Error).message },
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private async ingest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!authorizeWrite(req, res, this.writeAccess.ingest)) return;
+    const payload = await readJson(req);
+    if (!isTelemetryPayload(payload)) {
+      sendJson(res, 400, {
+        error: { code: 'invalid', message: 'Expected { type: "telemetry", signal, value, ts }.' },
+      });
+      return;
+    }
+    if (!this.writeAccess.signals.has(payload.signal)) {
+      sendJson(res, 403, { error: { code: 'signal_forbidden', message: 'This point is not authorized.' } });
+      return;
+    }
+    if (!Number.isSafeInteger(payload.ts) || payload.ts < 0) {
+      sendJson(res, 400, { error: { code: 'invalid_timestamp', message: 'ts must be a non-negative safe integer in epoch milliseconds.' } });
+      return;
+    }
+    const previous = this.lastTsBySignal.get(payload.signal);
+    if (previous !== undefined && payload.ts <= previous) {
+      sendJson(res, 409, { error: { code: 'telemetry_not_newer', message: 'ts must be newer than the last accepted sample for this point.' } });
+      return;
+    }
+    // The check and apply are synchronous once the body is read.
+    const moved = this.apply(payload);
+    sendJson(res, 202, { accepted: true, moved, state: this.state });
+  }
+
   /** Apply one frame; returns the ids of the nodes whose pose changed. */
   private apply(payload: TelemetryPayload): string[] {
-    const moved = this.runtime.applyTelemetry(payload);
+    const moved = this.snapshot.runtime.applyTelemetry(payload);
+    this.lastTsBySignal.set(payload.signal, payload.ts);
     this.frames += 1;
     this.lastFrameAt = new Date().toISOString();
+    if (moved.length > 0) {
+      this.expiresAt = performance.now() + this.telemetryStaleAfterMs;
+      if (!this.expiryTimer) this.scheduleExpiry();
+    }
     this.broadcast();
     return moved.map((node) => node.id);
   }
 
-  private replace(next: TwinInput): void {
-    const runtime = new TwinRuntime(next);
-    this.runtime = runtime;
-    this.label = next.label ?? `${runtime.definition.assemblyId}@${runtime.definition.version}`;
-    this.frames = 0;
-    this.lastFrameAt = null;
-    this.refreshAssetFiles();
+  /** Publish expiry even if no new telemetry arrives; SSE heartbeats do not change freshness. */
+  private scheduleExpiry(): void {
+    if (this.expiresAt === undefined) return;
+    this.expiryTimer = setTimeout(() => {
+      this.expiryTimer = undefined;
+      if (this.telemetryStatus === 'fresh') this.scheduleExpiry();
+      else this.broadcast();
+    }, Math.max(1, Math.ceil(this.expiresAt - performance.now())));
+    this.expiryTimer.unref();
   }
 
-  private refreshAssetFiles(): void {
-    this.assetFiles.clear();
-    if (!this.options.libraryDir) return;
-    for (const manifest of this.runtime.assets.values()) {
-      this.assetFiles.set(path.basename(manifest.glb.uri), path.resolve(this.options.libraryDir, manifest.glb.uri));
+  private async reload(res: ServerResponse): Promise<void> {
+    if (this.reloading) {
+      sendJson(res, 409, { error: { code: 'reload_in_progress', message: 'A scene reload is already in progress.' } });
+      return;
     }
+    this.reloading = true;
+    try {
+      const next = await loadScene(await this.options.load(), this.options.libraryDir);
+      if (next.id === this.snapshot.id) {
+        // A retry against the same content must not wipe live poses.
+        this.snapshot = { ...this.snapshot, label: next.label };
+        sendJson(res, 200, { reloaded: false, sceneId: next.id, label: next.label, version: this.definition.version });
+        return;
+      }
+      this.snapshot = next;
+      this.stopMotionTimer();
+      this.motionPlaying = false;
+      this.motionElapsed = 0;
+      this.motionTime = 0;
+      this.frames = 0;
+      this.lastFrameAt = null;
+      this.expiresAt = undefined;
+      clearTimeout(this.expiryTimer);
+      this.expiryTimer = undefined;
+    } catch (error) {
+      sendJson(res, 422, {
+        error: { code: 'reload_failed', message: (error as Error).message },
+        serving: this.snapshot.label,
+        sceneId: this.snapshot.id,
+      });
+      return;
+    } finally {
+      this.reloading = false;
+    }
+    this.broadcast();
+    sendJson(res, 200, { reloaded: true, sceneId: this.snapshot.id, label: this.snapshot.label, version: this.definition.version });
   }
 
   private openStream(req: IncomingMessage, res: ServerResponse): void {
@@ -305,9 +762,4 @@ export class TwinService {
     const frame = `event: state\ndata: ${JSON.stringify(this.state)}\n\n`;
     for (const stream of this.streams) stream.write(frame);
   }
-}
-
-/** Short cache key for a definition, so a viewer can skip an unchanged reload. */
-export function definitionEtag(definition: AssemblyDefinition): string {
-  return createHash('sha1').update(JSON.stringify(definition)).digest('hex').slice(0, 16);
 }

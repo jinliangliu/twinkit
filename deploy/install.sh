@@ -17,8 +17,8 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 say() { printf '\n== %s\n' "$1"; }
 
 # --- 1. secrets -------------------------------------------------------------
-# Generated on the box, never in the repo: the database password and the write
-# token are the only two things an operator has to copy out of here.
+# Generated on the host, never in the repo. The Twin write routes stay disabled
+# until the operator explicitly supplies separate credentials.
 if [ ! -f twinkit.env ]; then
   say "generating secrets"
   DB_PASS=$(openssl rand -hex 16)
@@ -123,6 +123,14 @@ if [ "$probe" != "404" ]; then
   exit 1
 fi
 echo "nginx picked up the config (missing asset -> 404)"
+
+# Probe a method that the Twin application does not handle on /health. This
+# distinguishes a proxy-level denial from the Twin's own write protection.
+probe=$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:${LOOPBACK_PORT}/twinkit/api/twin/health" || true)
+if [ "$probe" != "403" ]; then
+  echo "nginx Twin ingress is not read-only (POST /health answered $probe, expected 403)" >&2
+  exit 1
+fi
 
 say "status"
 systemctl is-active twinkit-registry twinkit-twin

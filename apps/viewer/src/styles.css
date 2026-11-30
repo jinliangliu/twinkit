@@ -36,6 +36,7 @@ body {
 #app {
   display: grid;
   grid-template-rows: 44px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
 }
 
 /* Tree on the left, viewport on the right; the header spans both. */
@@ -301,7 +302,26 @@ body {
   background: #1c2833;
 }
 
+.scene-notice {
+  margin: 8px;
+  padding: 9px 10px;
+  border: 1px solid #5d472b;
+  border-radius: 6px;
+  color: var(--warn);
+  background: #211b14;
+  overflow-wrap: anywhere;
+}
+
+.scene-notice p { margin: 0; }
+.scene-notice button { margin-top: 8px; }
+.stage-error-detail { overflow-wrap: anywhere; }
+.hud-title { min-width: 0; }
+.hud-title > :not(.hud-label), .hud-meta { flex-shrink: 0; }
+
 .hud-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--mono);
   font-size: 11.5px;
   color: var(--dim);
@@ -373,4 +393,362 @@ body {
   color: var(--dim);
   font-size: 11.5px;
   line-height: 1.5;
+}
+
+/* ------------------------------------------------------------ twin controls */
+
+/* The strip sits next to the model, not in the tree: dragging a joint is a
+   spatial act, and the part has to stay in view while it moves. */
+.twin-controls {
+  position: absolute;
+  left: 52px;
+  bottom: 16px;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  width: 320px;
+  max-height: calc(100% - 90px);
+  overflow: hidden;
+  background: #0f151c;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+}
+
+.twin-controls[hidden] {
+  display: none;
+}
+
+.twin-controls[data-source='local'] {
+  border-color: rgba(79, 209, 197, 0.6);
+}
+
+.twin-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.twin-title {
+  font-size: 10.5px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
+.twin-fold,
+.twin-btn {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.twin-fold {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  line-height: 1;
+}
+
+.twin-body {
+  min-height: 0;
+  padding: 8px 10px 10px;
+  overflow: auto;
+}
+
+.twin-controls[data-collapsed='true'] .twin-body {
+  display: none;
+}
+
+.twin-status {
+  margin: 0 0 8px;
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.twin-controls[data-source='local'] .twin-status {
+  color: #79d8cc;
+}
+
+.twin-clip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.twin-clip[hidden],
+.twin-joints[hidden] {
+  display: none;
+}
+
+.twin-icon {
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  flex: none;
+  padding: 0;
+  border-radius: 50%;
+}
+
+.twin-icon svg {
+  width: 12px;
+  height: 12px;
+}
+
+.twin-icon[data-playing='true'] {
+  color: #79d8cc;
+  border-color: #79d8cc;
+}
+
+.twin-icon:disabled,
+.twin-live:disabled,
+.twin-scrub:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.twin-time,
+.twin-duration {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.twin-time {
+  min-width: 44px;
+}
+
+.twin-duration {
+  color: var(--dim);
+}
+
+.twin-scrub {
+  flex: 1;
+  min-width: 50px;
+  margin: 0;
+  accent-color: #79d8cc;
+}
+
+.twin-joints {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 9px 0;
+}
+
+.twin-joint {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.twin-joint-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.twin-joint-id {
+  font-family: var(--mono);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.twin-value {
+  font-family: var(--mono);
+  color: #79d8cc;
+  flex: none;
+}
+
+.twin-joint-slider {
+  width: 100%;
+  margin: 0;
+  accent-color: #79d8cc;
+}
+
+.twin-live {
+  width: 100%;
+  padding: 4px 8px;
+  font-size: 11px;
+}
+
+.twin-note {
+  margin: 7px 0 0;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--dim);
+}
+
+/* Sending an intent is a distinct act from previewing it: the Send button sits
+   on the joint row, and its receipt stays next to the value it describes. */
+.twin-joint-head {
+  align-items: baseline;
+}
+
+.twin-send {
+  padding: 1px 6px;
+  font-size: 10px;
+  flex: none;
+  line-height: 1.3;
+}
+
+.twin-send[hidden] {
+  display: none;
+}
+
+.twin-send:hover:not(:disabled) {
+  color: #79d8cc;
+  border-color: #79d8cc;
+}
+
+.twin-ack {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.twin-ack[data-kind='accepted'] {
+  color: var(--ok);
+}
+
+.twin-ack[data-kind='rejected'],
+.twin-ack[data-kind='error'] {
+  color: var(--error);
+}
+
+.twin-ack[data-kind='sending'] {
+  color: var(--warn);
+}
+
+.twin-live[hidden] {
+  display: none;
+}
+
+/* Receipts are short but decisive; give the accepted state the same visual
+   weight as a refusal instead of a barely visible grey line. */
+.twin-ack[data-kind='accepted'] {
+  font-weight: 600;
+}
+
+/* Reserve the receipt line so sending/accepting does not move the note and the
+   return button under the operator's cursor. */
+.twin-ack {
+  display: block;
+  min-height: 15px;
+}
+
+.twin-value[data-ack='accepted'] {
+  color: var(--ok);
+}
+
+.twin-value[data-ack='rejected'],
+.twin-value[data-ack='error'] {
+  color: var(--error);
+}
+
+.twin-send {
+  color: var(--text);
+  border-color: rgba(121, 216, 204, 0.45);
+  padding: 2px 8px;
+}
+
+/* The boundary between a local slider and a real control intent is the most
+   important sentence in this panel; do not hide it in 10px grey text. */
+.twin-note {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.twin-send:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+.twin-send[data-busy='true']::before {
+  content: '• ';
+  color: var(--warn);
+}
+
+.twin-ack,
+.twin-live {
+  font-size: 11px;
+}
+
+.twin-live {
+  margin-top: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 7px;
+}
+
+/* Native range fills are inconsistent between focused and unfocused thumbs in
+   headless Chromium. Paint the track from --pct so a value always looks the
+   same, whether it came from a slider, telemetry or an action clip. */
+.twin-joint-slider {
+  appearance: none;
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, #79d8cc var(--pct, 0%), #2a3540 var(--pct, 0%));
+}
+
+.twin-joint-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #79d8cc;
+  border: none;
+  cursor: pointer;
+}
+
+.twin-joint-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #79d8cc;
+  border: none;
+  cursor: pointer;
+}
+
+/* Old receipts stay visible while an action plays, but recede so the active
+   preview owns the eye. */
+.twin-controls[data-playing='true'] .twin-ack {
+  opacity: 0.45;
+}
+
+.twin-send[data-ack='rejected'] {
+  color: var(--error);
+  border-color: rgba(255, 115, 115, 0.5);
+}
+
+.twin-send[data-ack='accepted'] {
+  color: var(--ok);
+}
+
+.twin-controls[data-playing='true'] .twin-send {
+  opacity: 0.5;
+}
+
+/* A shared action is a different scope from the local transport buttons: the
+   text label makes "this affects every viewer" explicit. */
+.twin-sync {
+  flex: none;
+  padding: 3px 7px;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.twin-sync[hidden] {
+  display: none;
 }

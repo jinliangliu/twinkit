@@ -9,19 +9,48 @@ import {
   anchorsOf,
   authoredAxisAngle,
   bumpVersion,
+  clampKeyValue,
   isDescendant,
+  lastKeyTime,
   measureAnchors,
+  motionOf,
   serializeDefinition,
+  trackOf,
   worldPose,
 } from '@twinkit/authoring';
 import type { ConstraintKind, DraftNode } from '@twinkit/authoring';
+import { sampleMotionClip } from '@twinkit/core';
 import { parseAssemblyDefinition } from '@twinkit/protocol';
-import type { Vec3 } from '@twinkit/protocol';
+import type { MotionEasing, Vec3 } from '@twinkit/protocol';
 
 import type { StudioApp } from '../app';
 import type { StandardView, StudioViewport } from '../render/viewport';
 import { ToolRail, ViewCube } from '@twinkit/viewport';
 import { badge, button, clear, el, field, numberInput, selectInput } from '../ui/dom';
+
+const EASE_OPTIONS: readonly { value: MotionEasing; label: string }[] = [
+  { value: 'linear', label: 'linear' },
+  { value: 'ease-in', label: 'ease in' },
+  { value: 'ease-out', label: 'ease out' },
+  { value: 'ease-in-out', label: 'ease in-out' },
+  { value: 'step', label: 'hold' },
+];
+
+/**
+ * Scene-tree view state lives at module scope, not inside the view factory.
+ * Adding an asset navigates to the library and back, which tears down and
+ * remounts this view; without this the tree would forget every fold and the
+ * user's carefully arranged branches would spring open on every import.
+ */
+const treeView = {
+  folded: new Set<string>(),
+  knownNodeIds: new Set<string>(),
+  activeId: '',
+  /** View-only search term; survives navigation like the fold state. */
+  query: '',
+  /** False until the first assembly render adopts a baseline. */
+  seeded: false,
+};
 
 /** Camera presets, matching the viewer's keys so the two apps feel the same. */
 const VIEWS: { view: StandardView; label: string; key: string }[] = [
@@ -112,15 +141,65 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
    * never reach the published document. */
   const previews = new Map<string, number>();
 
+  /**
+   * Playback state.
+   *
+   * `elapsed` is the clock handed to the sampler; `time` is where that lands
+   * inside the clip after looping, which is what the scrubber and the key
+   * markers show. Keeping them apart is what lets ping-pong read correctly:
+   * folding the clock back into [0, duration] would lose the return leg.
+   */
+  const motionUi = {
+    elapsed: 0,
+    time: 0,
+    playing: false,
+    frame: 0,
+    lastStamp: 0,
+    scrubbing: false,
+    /** False until the first frame of a clip has been shown for this mount. */
+    seeded: false,
+  };
+
+  /**
+   * Live handles on the selected joint's preview slider.
+   *
+   * Playback moves the joint; the slider is the readout of that joint's value,
+   * so it has to move with it. Rebuilding the inspector per frame would fight
+   * a drag, so the loop writes into these two nodes instead.
+   */
+  let previewSlider: HTMLInputElement | undefined;
+  let previewReadout: HTMLElement | undefined;
+
   /** Anchor pair chosen in the inspector, as `nodeId|anchorId`. Not saved. */
   const measureChoice = { a: '', b: '', visible: false };
   let measureReadout: HTMLElement | undefined;
   /** The document the presentation state belongs to; switching resets it. */
   let lastActiveId = store.state.activeId;
+  /** Scene-tree branches folded by the user. View state only: never saved.
+   * Module-scoped so it survives navigation to the asset library and back. */
+  const folded = treeView.folded;
+  /** Node ids seen on the previous render; the delta reveals a fresh import. */
+  let knownNodeIds = new Set(treeView.knownNodeIds);
+  /** Node to focus once the tree is rebuilt after an import. */
+  let pendingFocusId: string | undefined;
 
   let viewport: StudioViewport | undefined;
   let viewportError: string | undefined;
   const treeBody = el('div', { class: 'tree-body' });
+  const treeSearch = el('input', {
+    class: 'input tree-search',
+    type: 'search',
+    placeholder: 'Filter nodes by name…',
+    'aria-label': 'Filter scene tree nodes by name',
+    value: treeView.query,
+  });
+  const treeResultCount = el('span', { class: 'tree-result-count' });
+  const treeSearchBar = el(
+    'div',
+    { class: 'tree-search-bar' },
+    treeSearch,
+    treeResultCount,
+  );
   const stage = el('div', { class: 'stage' });
   const overlay = el('div', { class: 'stage-toolbar' });
   const inspector = el('div', { class: 'inspector' });
@@ -149,9 +228,105 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   );
   stage.append(stageEmpty);
 
+  // ---------------------------------------------------------- motion timeline
+  // The timeline is a document-level control, so it sits with the viewport
+  // rather than in the inspector: playing an action is about watching the
+  // assembly, and the inspector is where one node's keys are edited.
+
+  const motionPlay = el('button', { class: 'motion-btn motion-play', type: 'button' });
+  const motionRewind = el('button', {
+    class: 'motion-btn motion-rewind',
+    type: 'button',
+    title: 'Back to the start',
+    'aria-label': 'Back to the start of the action sequence',
+  });
+  const motionAddKey = el('button', {
+    class: 'btn btn-ghost motion-add',
+    type: 'button',
+    text: '+ Key',
+  });
+  const motionTime = el('span', { class: 'motion-time', text: '0.00 s' });
+  const motionKeys = el('div', { class: 'motion-keys' });
+  const motionScrub = el('input', {
+    class: 'motion-scrub',
+    type: 'range',
+    min: '0',
+    max: '4',
+    step: '0.01',
+    value: '0',
+    'aria-label': 'Action sequence playhead',
+  });
+  const motionDuration = el('span', { class: 'motion-duration', text: '/ 4.00 s' });
+  const motionLoop = selectInput(
+    [
+      { value: 'once', label: 'Once' },
+      { value: 'loop', label: 'Loop' },
+      { value: 'pingpong', label: 'Ping-pong' },
+    ],
+    'loop',
+    (next) => runMotionEdit(() => store.setMotionSettings({ loop: next })),
+  );
+  motionLoop.title = 'What happens when the action reaches its end';
+  const motionSummary = el('span', { class: 'motion-summary' });
+  const motionBar = el(
+    'div',
+    { class: 'motion-bar', role: 'group', 'aria-label': 'Action sequence', hidden: true },
+    motionRewind,
+    motionPlay,
+    motionTime,
+    el('div', { class: 'motion-track' }, motionKeys, motionScrub),
+    motionDuration,
+    el('span', { class: 'motion-label', text: 'Mode' }),
+    motionLoop,
+    motionSummary,
+    motionAddKey,
+  );
+  stage.append(motionBar);
+  motionRewind.append(rewindIcon());
+
+  motionPlay.addEventListener('click', () => {
+    if (motionUi.playing) pauseMotion();
+    else playMotion();
+  });
+  motionRewind.addEventListener('click', () => {
+    pauseMotion();
+    seekMotion(0, true);
+  });
+  motionAddKey.addEventListener('click', () => addKeyAtPlayhead());
+  motionScrub.addEventListener('pointerdown', () => {
+    motionUi.scrubbing = true;
+    pauseMotion();
+  });
+  motionScrub.addEventListener('input', () => {
+    // Dragging the playhead is a seek, not an edit: pose the scene without
+    // rebuilding the inspector on every pixel.
+    motionUi.scrubbing = true;
+    seekMotion(Number(motionScrub.value), false);
+  });
+  motionScrub.addEventListener('change', () => {
+    motionUi.scrubbing = false;
+    seekMotion(Number(motionScrub.value), true);
+  });
+
   // One primary way into the library: the header shortcut steps aside while
   // the empty viewport already offers it.
-  const browseButton = button('Browse assets', () => app.navigate('#/assets'), 'ghost');
+  const browseButton = button('Assets', () => app.navigate('#/assets'), 'ghost');
+  browseButton.title = 'Browse the asset library';
+
+  /** Bulk fold/unfold with a text label so the action is explicit, not a
+   * bare chevron the user must decode against the per-node arrows. */
+  const foldAllLabel = el('span', { class: 'fold-all-label', text: 'Collapse' });
+  const foldAllButton = el(
+    'button',
+    {
+      class: 'icon-btn tree-fold-all',
+      type: 'button',
+      title: 'Collapse all nodes in the scene tree',
+      'aria-label': 'Collapse all nodes in the scene tree',
+    },
+    el('span', { class: 'fold-all-icon-slot' }),
+    foldAllLabel,
+  );
 
   root.append(
     el(
@@ -164,8 +339,9 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
           'header',
           { class: 'panel-head' },
           el('h2', { text: 'Scene tree' }),
-          el('div', { class: 'panel-head-actions' }, browseButton),
+          el('div', { class: 'panel-head-actions' }, foldAllButton, browseButton),
         ),
+        treeSearchBar,
         treeBody,
       ),
       el('section', { class: 'panel panel-stage' }, stage, overlay),
@@ -203,6 +379,278 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     // Anchors live on the draft, so the measurement follows an edit like any
     // other view of it.
     refreshMeasure();
+  }
+
+  // ------------------------------------------------------------- motion clock
+
+  /** An edit that can be refused by the model; say why instead of failing mute. */
+  function runMotionEdit(edit: () => void): void {
+    try {
+      edit();
+    } catch (error) {
+      app.toast((error as Error).message, 'error');
+    }
+  }
+
+  function playbackIcon(playing: boolean): SVGElement {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    // Pause is two bars, play is a triangle: the shape alone says what the
+    // button will do next, which a label at this width cannot.
+    path.setAttribute('d', playing ? 'M4.6 3h2.2v10H4.6zM9.2 3h2.2v10H9.2z' : 'M5.2 3.1 12.6 8 5.2 12.9z');
+    path.setAttribute('fill', 'currentColor');
+    svg.append(path);
+    return svg;
+  }
+
+  /** Bar plus a left-pointing triangle: "back to the start", not "previous frame". */
+  function rewindIcon(): SVGElement {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M4.2 3.2h1.9v9.6H4.2zM12.8 3.4 7.1 8l5.7 4.6z');
+    path.setAttribute('fill', 'currentColor');
+    svg.append(path);
+    return svg;
+  }
+
+  function formatJointValue(nodeId: string, value: number): string {
+    const node = store.state.draft.nodes.find((item) => item.id === nodeId);
+    return formatPreviewValue(node, value);
+  }
+
+  /** One unit rule for every readout: millimetres for travel, degrees for rotation. */
+  function formatPreviewValue(node: DraftNode | undefined, value: number): string {
+    return node?.constraint === 'prismatic' ? `${(value * 1000).toFixed(1)} mm` : `${value.toFixed(1)}°`;
+  }
+
+  /**
+   * Key the selected joint at the playhead, with the pose the Preview slider
+   * shows. This is the primary way in: it lives on the timeline, where the
+   * playhead is, so adding a key never requires scrolling the inspector.
+   */
+  function currentJointValue(node: DraftNode): number {
+    const [min, max] = node.limits ?? (node.constraint === 'prismatic' ? [0, 0.1] : [0, 90]);
+    return clampKeyValue(node, Math.min(max, Math.max(min, previews.get(node.id) ?? min)));
+  }
+
+  function addKeyAtPlayhead(): void {
+    const node = store.selected;
+    const clip = motionOf(store.state.draft);
+    if (!clip || !node || node.constraint === 'fixed') return;
+    runMotionEdit(() => store.addMotionKey(node.id, motionUi.time, currentJointValue(node)));
+  }
+
+  /** Write sampled joint values into the preview map and the scene. */
+  function applyMotionValues(values: Record<string, number>): void {
+    for (const [nodeId, value] of Object.entries(values)) previews.set(nodeId, value);
+    viewport?.setPoses(values);
+  }
+
+  function updateMotionClock(): void {
+    motionTime.textContent = `${motionUi.time.toFixed(2)} s`;
+    motionScrub.value = String(motionUi.time);
+    const cursor = motionKeys.querySelector<HTMLElement>('.motion-cursor');
+    const clipDuration = motionOf(store.state.draft)?.duration ?? 0;
+    if (cursor && clipDuration > 0) cursor.style.setProperty('--pos', String(motionUi.time / clipDuration));
+    // Keep the inspector's readout on the same value the scene is posed at.
+    const selected = store.state.selectedId;
+    const value = selected ? previews.get(selected) : undefined;
+    if (selected && value !== undefined) {
+      const node = store.state.draft.nodes.find((item) => item.id === selected);
+      if (previewSlider) previewSlider.value = String(value);
+      if (previewReadout) previewReadout.textContent = formatPreviewValue(node, value);
+    }
+  }
+
+  /** Rebuild the timeline strip. Cheap, and only runs on an edit, not per frame. */
+  function renderMotionBar(): void {
+    const clip = motionOf(store.state.draft);
+    const empty = store.state.draft.nodes.length === 0;
+    const visible = Boolean(clip) && !empty;
+    motionBar.hidden = !visible;
+    // The strip owns the bottom edge; the orientation cube steps up while it
+    // is there instead of hiding behind it.
+    stage.classList.toggle('has-motion', visible);
+    if (!clip) return;
+
+    const keyCount = clip.tracks.reduce((sum, track) => sum + track.keys.length, 0);
+    const label = motionUi.playing ? 'Pause action sequence' : 'Play action sequence';
+    motionPlay.setAttribute('aria-label', label);
+    motionPlay.title = keyCount === 0 ? 'Add a keyframe to the selected part first' : label;
+    motionPlay.disabled = keyCount === 0;
+    clear(motionPlay);
+    motionPlay.append(playbackIcon(motionUi.playing));
+    motionPlay.dataset.playing = String(motionUi.playing);
+    // A quiet frame around the whole strip reads as "the document is running",
+    // which one icon on one button cannot say on its own.
+    motionBar.dataset.playing = String(motionUi.playing);
+
+    motionScrub.max = String(clip.duration);
+    motionScrub.value = String(motionUi.time);
+    motionDuration.textContent = `/ ${clip.duration.toFixed(2)} s`;
+    motionLoop.value = clip.loop ?? 'once';
+    // Two glyphs per count, with the full wording in the tooltip: the strip is
+    // already carrying six controls and the point is the rhythm, not the tally.
+    motionSummary.textContent = keyCount === 0 ? '' : `${clip.tracks.length}t · ${keyCount}k`;
+    motionSummary.title = `${clip.tracks.length} track${clip.tracks.length === 1 ? '' : 's'}, ${keyCount} keyframe${keyCount === 1 ? '' : 's'}`;
+
+    syncAddKeyButton();
+
+    // One marker per key, so the strip shows the rhythm of the whole clip;
+    // the selected part's own keys are the ones that stand out.
+    clear(motionKeys);
+    const selected = store.state.selectedId;
+    for (const track of clip.tracks) {
+      // One lane per track: ten keys on two joints no longer collapse into a
+      // single unreadable row, and the selected part's lane is visually tied
+      // to the keys in the inspector.
+      const lane = el('div', {
+        class: 'motion-lane',
+        'data-node': track.nodeId,
+        'data-active': track.nodeId === selected ? 'true' : 'false',
+        title: track.nodeId,
+      });
+      for (const key of track.keys) {
+        const dot = el('button', {
+          class: 'motion-key',
+          type: 'button',
+          title: `${track.nodeId} · ${key.time.toFixed(2)} s · ${formatJointValue(track.nodeId, key.value)} — double-click to delete`,
+          'data-active': track.nodeId === selected ? 'true' : 'false',
+          'aria-label': `Key on ${track.nodeId} at ${key.time.toFixed(2)} seconds`,
+        });
+        dot.style.setProperty('--pos', String(key.time / clip.duration));
+        dot.addEventListener('click', () => {
+          pauseMotion();
+          store.select(track.nodeId);
+          seekMotion(key.time, true);
+        });
+        // Jumping to a key is the common gesture; deleting one has to be
+        // possible without scrolling to a list, so it gets the second click.
+        dot.addEventListener('dblclick', (event) => {
+          event.preventDefault();
+          runMotionEdit(() => store.removeMotionKey(track.nodeId, key.time));
+        });
+        lane.append(dot);
+      }
+      motionKeys.append(lane);
+    }
+    const cursor = el('div', { class: 'motion-cursor' });
+    cursor.style.setProperty('--pos', String(clip.duration > 0 ? motionUi.time / clip.duration : 0));
+    motionKeys.append(cursor);
+    if (keyCount === 0) {
+      motionKeys.append(
+        el('span', { class: 'motion-empty', text: 'No keyframes — set the pose in Preview, then add a key' }),
+      );
+    }
+    updateMotionClock();
+  }
+
+  /** The timeline's key button names the instant it will write to. */
+  function syncAddKeyButton(): void {
+    const node = store.selected;
+    // Keying while the clip runs would write to an instant that is already
+    // moving, so the button steps aside until playback pauses.
+    const canKey =
+      !motionUi.playing && Boolean(motionOf(store.state.draft)) && Boolean(node) && node?.constraint !== 'fixed';
+    motionAddKey.disabled = !canKey;
+    if (motionUi.playing) {
+      motionAddKey.textContent = '+ Key';
+      motionAddKey.title = 'Pause playback to add a keyframe';
+      return;
+    }
+    motionAddKey.title = canKey
+      ? `Key ${node?.id} at ${motionUi.time.toFixed(2)} s with the Preview value`
+      : node
+        ? `${node.id} has no joint; set a joint type first`
+        : 'Select a joint in the scene tree first';
+    motionAddKey.textContent = canKey ? `+ Key at ${motionUi.time.toFixed(2)} s` : '+ Key';
+  }
+
+  /** Move the playhead and pose the scene there. */
+  function seekMotion(seconds: number, syncInspector: boolean): void {
+    const clip = motionOf(store.state.draft);
+    if (!clip) return;
+    motionUi.elapsed = Math.max(0, Math.min(seconds, clip.duration));
+    const frame = sampleMotionClip(clip, motionUi.elapsed);
+    motionUi.time = frame.time;
+    applyMotionValues(frame.values);
+    updateMotionClock();
+    syncAddKeyButton();
+    if (syncInspector) renderInspector();
+  }
+
+  function playMotion(): void {
+    const clip = motionOf(store.state.draft);
+    if (!clip || clip.tracks.length === 0) return;
+    // A one-shot clip that already ran out restarts instead of sitting still.
+    if ((clip.loop ?? 'once') === 'once' && motionUi.elapsed >= clip.duration - 1e-3) {
+      motionUi.elapsed = 0;
+    }
+    motionUi.playing = true;
+    motionUi.lastStamp = performance.now();
+    renderMotionBar();
+    syncAddKeyButton();
+    // One rebuild, not one per frame: the inspector's own add-key control has
+    // to switch to its disabled wording for the duration of the playback.
+    renderInspector();
+    motionUi.frame = requestAnimationFrame(tickMotion);
+  }
+
+  function tickMotion(stamp: number): void {
+    const clip = motionOf(store.state.draft);
+    if (!clip || !motionUi.playing) {
+      motionUi.playing = false;
+      motionUi.frame = 0;
+      renderMotionBar();
+      return;
+    }
+    // A background tab can hand back a huge delta; clamping keeps one stall
+    // from teleporting the clip to its end.
+    const delta = Math.min(0.1, Math.max(0, (stamp - motionUi.lastStamp) / 1000));
+    motionUi.lastStamp = stamp;
+    motionUi.elapsed += delta;
+
+    const frame = sampleMotionClip(clip, motionUi.elapsed);
+    motionUi.time = frame.time;
+    applyMotionValues(frame.values);
+    updateMotionClock();
+
+    if (frame.finished) {
+      motionUi.playing = false;
+      motionUi.frame = 0;
+      renderMotionBar();
+      syncAddKeyButton();
+      // The sliders settle on the final pose, so the next edit continues from
+      // what the operator can see.
+      renderInspector();
+      return;
+    }
+    motionUi.frame = requestAnimationFrame(tickMotion);
+  }
+
+  function pauseMotion(): void {
+    if (motionUi.frame !== 0) cancelAnimationFrame(motionUi.frame);
+    motionUi.frame = 0;
+    if (!motionUi.playing) return;
+    motionUi.playing = false;
+    renderMotionBar();
+    syncAddKeyButton();
+    renderInspector();
+  }
+
+  /**
+   * Drop the poses a clip imposed, so the parts return to where the designer
+   * placed them. Called before the clip itself is deleted: once it is gone,
+   * the track list that says which nodes to release is gone with it.
+   */
+  function releaseMotionPose(): void {
+    const clip = motionOf(store.state.draft);
+    if (!clip) return;
+    for (const track of clip.tracks) previews.delete(track.nodeId);
   }
 
   // ------------------------------------------------------------- measurement
@@ -341,10 +789,181 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
   // ------------------------------------------------------------------- tree
 
+  /** 叠层矩形表示批量操作，加号表示展开动作，减号表示折叠动作。 */
+  function foldAllIcon(folded: boolean): SVGElement {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('class', 'fold-all-icon');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.6');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    const layer = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    layer.setAttribute('d', 'M4.5 1.5 H13 A1.5 1.5 0 0 1 14.5 3 V11.5');
+    const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    rect.setAttribute('x', '1.5');
+    rect.setAttribute('y', '4.5');
+    rect.setAttribute('width', '10');
+    rect.setAttribute('height', '10');
+    rect.setAttribute('rx', '1.5');
+    const action = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    action.setAttribute('d', folded ? 'M4.5 9.5 H8.5 M6.5 7.5 V11.5' : 'M4.5 9.5 H8.5');
+    svg.append(layer, rect, action);
+    return svg;
+  }
+
+  /** Every node that can be folded — the set "collapse all" acts on. */
+  function branchIds(): string[] {
+    const withChildren = new Set<string>();
+    for (const node of store.state.draft.nodes) {
+      if (node.parentId) withChildren.add(node.parentId);
+    }
+    return [...withChildren];
+  }
+
+  /** Root branches. Folding every root hides the whole tree, so the bulk
+   * button should already offer "expand" at that point. */
+  function rootBranchIds(): string[] {
+    const ids = new Set(store.state.draft.nodes.map((node) => node.id));
+    return branchIds().filter((id) => {
+      const node = store.state.draft.nodes.find((n) => n.id === id);
+      return !node?.parentId || !ids.has(node.parentId);
+    });
+  }
+
+  function allFolded(): boolean {
+    const roots = rootBranchIds();
+    return roots.length > 0 && roots.every((id) => folded.has(id));
+  }
+
+  function syncFoldAllButton(): void {
+    const collapsed = allFolded();
+    const label = collapsed ? 'Expand' : 'Collapse';
+    const title = `${label} all nodes in the scene tree`;
+    foldAllButton.title = title;
+    foldAllButton.setAttribute('aria-label', title);
+    foldAllButton.disabled = branchIds().length === 0;
+    foldAllLabel.textContent = label;
+    const slot = foldAllButton.querySelector('.fold-all-icon-slot');
+    if (slot) {
+      clear(slot as HTMLElement);
+      (slot as HTMLElement).append(foldAllIcon(collapsed));
+    }
+  }
+
+  foldAllButton.addEventListener('click', () => {
+    if (allFolded()) {
+      folded.clear();
+    } else {
+      for (const id of branchIds()) folded.add(id);
+    }
+    renderTree();
+    syncFoldAllButton();
+  });
+
+  /** Apply a query change and keep selection in sync with the visible matches.
+   * "Search is locate": the first genuine match becomes the selected node and
+   * the camera focuses on it, so the inspector and viewport both follow it.
+   * Ancestors are shown only as path context and are never auto-selected.
+   * Clearing the filter keeps the located node — it is now the working
+   * selection, and silently reverting it would discard the user's context. */
+  function applyQuery(next: string): void {
+    const wasFiltering = treeView.query.trim() !== '';
+    treeView.query = next;
+    treeSearch.value = next;
+    const filter = matchingNodeIds(next);
+
+    let revealId: string | undefined;
+    if (!next.trim() && wasFiltering) {
+      // The located node stays selected (see above). Reveal it in the tree so
+      // all three panels agree: expand its ancestor chain, ignoring the fold
+      // state that hid it. Keep focus in the search box for continued typing.
+      const selected = store.state.selectedId;
+      if (selected) {
+        const byId = new Map(store.state.draft.nodes.map((node) => [node.id, node]));
+        let cursor = byId.get(selected);
+        while (cursor?.parentId) {
+          folded.delete(cursor.parentId);
+          cursor = byId.get(cursor.parentId);
+        }
+        revealId = selected;
+      }
+    }
+
+    if (filter && filter.matched.size > 0) {
+      const first = store.state.draft.nodes.find((node) => filter.matched.has(node.id));
+      if (first && first.id !== store.state.selectedId) {
+        store.select(first.id); // sync() -> renderAll -> inspector + applyScene
+        // focus(nodeId) uses the part's world box from the mounted asset. The
+        // draft transform is origin-only for imported parts, so focusing on
+        // worldPose() would merely zoom the origin instead of the part.
+        viewport?.focus(first.id);
+      }
+    }
+    renderTree();
+    syncFoldAllButton();
+    if (revealId) {
+      treeBody
+        .querySelector<HTMLElement>(`[data-node-id="${CSS.escape(revealId)}"]`)
+        ?.scrollIntoView({ block: 'center' });
+    }
+  }
+
+  treeSearch.addEventListener('input', () => applyQuery(treeSearch.value));
+  treeSearch.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && treeSearch.value) {
+      event.preventDefault();
+      applyQuery('');
+    }
+  });
+
+  /**
+   * Nodes to show for the current filter: every match plus its ancestor chain.
+   * Returning undefined means "no filter", so the caller keeps fold state.
+   */
+  function matchingNodeIds(query: string): { visible: Set<string>; matched: Set<string> } | undefined {
+    const q = query.trim().toLowerCase();
+    if (!q) return undefined;
+    const nodes = store.state.draft.nodes;
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    const matched = new Set<string>();
+    for (const node of nodes) {
+      if (node.id.toLowerCase().includes(q)) matched.add(node.id);
+    }
+    const visible = new Set<string>();
+    for (const id of matched) {
+      let cursor: DraftNode | undefined = byId.get(id);
+      while (cursor) {
+        visible.add(cursor.id);
+        cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
+      }
+    }
+    return { visible, matched };
+  }
+
+  /** Highlight the matching substring inside a node name. */
+  function nameWithHighlight(id: string, query: string): HTMLElement {
+    const q = query.trim();
+    if (!q) return el('span', { class: 'tree-name', title: id, text: id });
+    const at = id.toLowerCase().indexOf(q.toLowerCase());
+    if (at < 0) return el('span', { class: 'tree-name', title: id, text: id });
+    const span = el('span', { class: 'tree-name', title: id });
+    span.append(
+      document.createTextNode(id.slice(0, at)),
+      el('mark', { class: 'tree-match', text: id.slice(at, at + q.length) }),
+      document.createTextNode(id.slice(at + q.length)),
+    );
+    return span;
+  }
+
   function treeRows(): HTMLElement[] {
     const { draft, selectedId } = store.state;
+    const filter = matchingNodeIds(treeView.query);
     const byParent = new Map<string | undefined, DraftNode[]>();
     for (const node of draft.nodes) {
+      if (filter && !filter.visible.has(node.id)) continue;
       const bucket = byParent.get(node.parentId) ?? [];
       bucket.push(node);
       byParent.set(node.parentId, bucket);
@@ -353,37 +972,152 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     const rows: HTMLElement[] = [];
     const visited = new Set<string>();
 
+    /** Chevron drawn as SVG so the glyph is identical across fonts and platforms. */
+    const foldIcon = (expanded: boolean): SVGElement => {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('class', 'tree-fold-icon');
+      svg.setAttribute('viewBox', '0 0 16 16');
+      svg.setAttribute('aria-hidden', 'true');
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', expanded ? 'M4.5 6.25 L8 9.75 L11.5 6.25' : 'M6.25 4.5 L9.75 8 L6.25 11.5');
+      path.setAttribute('fill', 'none');
+      path.setAttribute('stroke', 'currentColor');
+      path.setAttribute('stroke-width', '1.6');
+      path.setAttribute('stroke-linecap', 'round');
+      path.setAttribute('stroke-linejoin', 'round');
+      svg.append(path);
+      return svg;
+    };
+
+    /** One vertical guide per ancestor level: the indent reads as a hierarchy, not as padding. */
+    const guides = (depth: number): HTMLElement => {
+      const rail = el('span', { class: 'tree-guides', 'aria-hidden': 'true' });
+      for (let level = 0; level < depth; level += 1) rail.append(el('i'));
+      return rail;
+    };
+
+    /**
+     * Node glyph. A module, a part and a joint are three different things and
+     * the tree was using text badges to say so; an icon says it in the space the
+     * indent already reserves, and survives the panel being narrow.
+     */
+    const nodeIcon = (node: DraftNode, hasChildren: boolean): SVGElement => {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 16 16');
+      svg.setAttribute('class', 'tree-icon');
+      svg.setAttribute('aria-hidden', 'true');
+      const shapes: { d: string; fill?: boolean }[] = hasChildren
+        ? [
+            { d: 'M8 1.9 14 5v6L8 14.1 2 11V5z' },
+            { d: 'M2 5 8 8.1 14 5M8 8.1v6' },
+          ]
+        : node.constraint === 'revolute'
+          ? [
+              { d: 'M12.9 8a4.9 4.9 0 1 1-1.5-3.5' },
+              { d: 'M11.3 2.4v3.2H8.1' },
+            ]
+          : node.constraint === 'prismatic'
+            ? [
+                { d: 'M2.6 8h10.8' },
+                { d: 'M5.2 5.4 2.6 8l2.6 2.6' },
+                { d: 'M10.8 5.4 13.4 8l-2.6 2.6' },
+              ]
+            : [
+                { d: 'M3.1 3.1h9.8v9.8H3.1z' },
+                { d: 'M3.1 6.2h9.8' },
+              ];
+      for (const shape of shapes) {
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', shape.d);
+        path.setAttribute('fill', 'none');
+        path.setAttribute('stroke', 'currentColor');
+        path.setAttribute('stroke-width', '1.3');
+        path.setAttribute('stroke-linecap', 'round');
+        path.setAttribute('stroke-linejoin', 'round');
+        svg.append(path);
+      }
+      const label = hasChildren
+        ? 'Module'
+        : node.constraint === 'revolute'
+          ? 'Revolute joint'
+          : node.constraint === 'prismatic'
+            ? 'Prismatic joint'
+            : 'Part';
+      svg.classList.add(`is-${hasChildren ? 'module' : node.constraint}`);
+      svg.append(el('title', { text: label }));
+      return svg;
+    };
+
     const walk = (parentId: string | undefined, depth: number): void => {
       for (const node of byParent.get(parentId) ?? []) {
         if (visited.has(node.id)) continue;
         visited.add(node.id);
 
         const joint = node.constraint !== 'fixed';
-        const isModule = (byParent.get(node.id)?.length ?? 0) > 0;
+        const animated = trackOf(store.state.draft, node.id) !== undefined;
+        const children = byParent.get(node.id) ?? [];
+        const hasChildren = children.length > 0;
+        // Filtering implies expansion of every visible branch so matches are
+        // reachable; the user's fold state stays untouched in `folded`.
+        const isFolded = filter ? false : folded.has(node.id);
+        const dots: HTMLElement[] = [];
+        if (animated) dots.push(el('i', { class: 'tree-dot is-act', title: 'Drives the action sequence' }));
+        if (node.dataBinding) dots.push(el('i', { class: 'tree-dot is-bind', title: node.dataBinding }));
+
         const row = el(
           'div',
           {
             class: `tree-row${node.id === selectedId ? ' is-selected' : ''}`,
-            style: `padding-left:${8 + depth * 14}px`,
             role: 'treeitem',
+            'data-node-id': node.id,
+            'aria-expanded': hasChildren ? String(!isFolded) : null,
             tabindex: '0',
           },
-          el('span', { class: 'tree-name', title: node.id, text: node.id }),
-          el('span', { class: 'tree-badges' }, ...(isModule ? [badge('mod')] : []), ...(joint ? [badge(node.constraint === 'revolute' ? 'rev' : 'pris', 'accent')] : []), ...(node.dataBinding ? [badge('bind', 'ok')] : [])),
+          ...(depth > 0 ? [guides(depth)] : []),
+          hasChildren
+            ? el(
+                'button',
+                {
+                  class: 'tree-fold',
+                  type: 'button',
+                  title: isFolded ? 'Expand' : 'Collapse',
+                  'aria-label': isFolded ? 'Expand' : 'Collapse',
+                },
+                foldIcon(!isFolded),
+              )
+            : el('span', { class: 'tree-fold-spacer' }),
+          nodeIcon(node, hasChildren),
+          nameWithHighlight(node.id, treeView.query),
+          el('span', { class: 'tree-badges' }, ...dots),
           el(
             'button',
             { class: 'tree-remove', type: 'button', title: `Remove ${node.id}`, text: '×' },
           ),
         );
 
+        const toggleFold = (): void => {
+          if (isFolded) folded.delete(node.id);
+          else folded.add(node.id);
+          renderTree();
+          syncFoldAllButton();
+        };
+        row.querySelector('.tree-fold')?.addEventListener('click', (event) => {
+          event.stopPropagation();
+          toggleFold();
+        });
+        const selectManually = (): void => store.select(node.id);
         row.addEventListener('click', (event) => {
-          if ((event.target as HTMLElement).classList.contains('tree-remove')) return;
-          store.select(node.id);
+          if ((event.target as HTMLElement).closest('.tree-remove, .tree-fold')) return;
+          selectManually();
         });
         row.addEventListener('keydown', (event) => {
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
-            store.select(node.id);
+            selectManually();
+          } else if (hasChildren && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+            event.preventDefault();
+            const shouldFold = event.key === 'ArrowLeft';
+            if (shouldFold !== isFolded) toggleFold();
           }
         });
         row.querySelector('.tree-remove')?.addEventListener('click', (event) => {
@@ -392,7 +1126,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         });
 
         rows.push(row);
-        walk(node.id, depth + 1);
+        if (!isFolded) walk(node.id, depth + 1);
       }
     };
 
@@ -402,17 +1136,63 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
   function renderTree(): void {
     clear(treeBody);
-    if (store.state.draft.nodes.length === 0) {
+    const query = treeView.query.trim();
+    const filter = matchingNodeIds(treeView.query);
+    const total = store.state.draft.nodes.length;
+
+    // Filter status lives in the bar, above the scrollable tree.
+    if (filter) {
+      treeResultCount.textContent = `${filter.matched.size} matches`;
+      treeResultCount.hidden = false;
+    } else {
+      treeResultCount.hidden = true;
+    }
+    treeSearchBar.classList.toggle('is-filtering', Boolean(filter));
+
+    if (total === 0) {
+      treeBody.append(
+        el('div', { class: 'empty-state small' }, el('p', { text: 'The assembly is empty.' })),
+      );
+      return;
+    }
+    if (filter && filter.matched.size === 0) {
+      const clearFilter = el('button', {
+        type: 'button',
+        class: 'btn btn-ghost btn-compact',
+        text: 'Clear filter',
+      });
+      clearFilter.addEventListener('click', () => {
+        applyQuery('');
+        treeSearch.focus();
+      });
       treeBody.append(
         el(
           'div',
-          { class: 'empty-state small' },
-          el('p', { text: 'The assembly is empty.' }),
+          { class: 'empty-state small tree-no-match' },
+          el('p', { text: `No nodes match “${query}”.` }),
+          el('p', { class: 'muted', text: 'Try a shorter name, or clear the filter.' }),
+          el('p', { class: 'muted', text: 'The inspector still shows the last selected node.' }),
+          clearFilter,
         ),
       );
       return;
     }
+
     treeBody.append(...treeRows());
+    // A freshly imported asset starts collapsed. Without a hint the tree looks
+    // empty next to a status bar counting hundreds of nodes. The header button
+    // is the single expand/collapse entry, so the hint only informs — no second
+    // button competing for the same action.
+    if (!filter && allFolded()) {
+      treeBody.append(
+        el(
+          'div',
+          { class: 'tree-collapsed-hint' },
+          el('strong', { text: `${total} nodes collapsed` }),
+          el('span', { class: 'muted', text: 'Use “Expand” above to reveal them.' }),
+        ),
+      );
+    }
   }
 
   // -------------------------------------------------------------- inspector
@@ -506,7 +1286,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
             app.toast((error as Error).message, 'error');
           }
         }, 'ghost'),
-        button('New document', () => store.createDocument(), 'ghost'),
+        button('New document', () => app.beginDocument(), 'ghost'),
         store.state.documents.length > 1
           ? button('Delete document', () => {
               const active = store.state.documents.find((item) => item.id === store.state.activeId);
@@ -616,6 +1396,18 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       );
     }
 
+    // The action section lives below Preview, which can be under the fold on a
+    // short window; the entry point has to be where the joint is being edited.
+    if (node.constraint !== 'fixed' && !motionOf(store.state.draft)) {
+      rows.push(
+        el(
+          'div',
+          { class: 'button-row' },
+          button('Animate this joint', () => runMotionEdit(() => store.startMotion(node.id, currentJointValue(node))), 'ghost'),
+        ),
+      );
+    }
+
     return section('Joint', ...rows);
   }
 
@@ -626,7 +1418,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     // Switching a joint from revolute to prismatic leaves a value in the old
     // unit behind; clamp instead of rendering a slider the limits exclude.
     const value = Math.min(max, Math.max(min, previews.get(node.id) ?? min));
-    const format = (next: number): string => (prismatic ? `${(next * 1000).toFixed(1)} mm` : `${next.toFixed(1)}°`);
+    const format = (next: number): string => formatPreviewValue(node, next);
     const readout = el('span', { class: 'preview-value', text: format(value) });
 
     const slider = el('input', {
@@ -637,6 +1429,11 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       step: prismatic ? '0.001' : '0.5',
       value: String(value),
     });
+
+    // Playback writes through these, so the readout follows the action instead
+    // of freezing at whatever the slider held when the inspector was built.
+    previewSlider = slider;
+    previewReadout = readout;
 
     slider.addEventListener('input', () => {
       const next = Number(slider.value);
@@ -651,10 +1448,144 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       el('p', {
         class: 'muted note',
         text: prismatic
-          ? 'Design-time pose only: the joint slides along its axis. Nothing is sent anywhere; the value is never published.'
-          : 'Design-time pose only. Nothing is sent anywhere; the value is never published.',
+          ? 'Design-time pose only: the joint slides along its axis. Nothing is sent anywhere; this slider is also the value a keyframe records.'
+          : 'Design-time pose only. Nothing is sent anywhere; this slider is also the value a keyframe records.',
       }),
     );
+  }
+
+  /**
+   * Keyframes for the selected joint.
+   *
+   * The loop is deliberately: playhead → preview slider → add key. The slider
+   * is already the "pose this joint" control, so a key is just that pose
+   * remembered at an instant; a second value editor would be a second truth.
+   */
+  function motionSection(node: DraftNode): HTMLElement {
+    const draft = store.state.draft;
+    const clip = motionOf(draft);
+    if (!clip) {
+      return section(
+        'Action sequence',
+        el('p', {
+          class: 'muted note',
+          text: 'Keyframe this joint over time to preview a preset motion. The sequence travels with the published document as data; nothing is sent to equipment.',
+        }),
+        el(
+          'div',
+          { class: 'button-row' },
+          button('Animate this joint', () => runMotionEdit(() => store.startMotion(node.id, currentJointValue(node))), 'ghost'),
+        ),
+      );
+    }
+
+    const track = trackOf(draft, node.id);
+
+    if (node.constraint === 'fixed') {
+      return section(
+        'Action sequence',
+        el('p', {
+          class: 'muted note',
+          text: `This part has no joint, so a keyframe would not move it. The sequence belongs to the assembly: ${clip.tracks.length} track${clip.tracks.length === 1 ? '' : 's'}, ${clip.duration.toFixed(2)} s.`,
+        }),
+        ...(track
+          ? [
+              el(
+                'div',
+                { class: 'button-row' },
+                button(
+                  'Stop animating this part',
+                  () => runMotionEdit(() => store.removeMotionTrack(node.id)),
+                  'ghost',
+                ),
+              ),
+            ]
+          : []),
+      );
+    }
+
+    // Two rows, then the keys. Anything longer pushes the controls under the
+    // inspector's fold on a 900px window, and a control nobody scrolls to is a
+    // control that does not exist.
+    const lengthInput = numberInput(
+      clip.duration,
+      (next) => runMotionEdit(() => store.setMotionSettings({ duration: next })),
+      0.1,
+    );
+    lengthInput.classList.add('motion-length');
+    lengthInput.title = 'Action length in seconds';
+    lengthInput.setAttribute('aria-label', 'Action length in seconds');
+
+    // The fixed case returned above, so the only reason to disable it is playback.
+    const canKey = !motionUi.playing;
+    const inspectorKey = button(
+      motionUi.playing ? 'Paused — key disabled' : 'Add key at playhead',
+      () => addKeyAtPlayhead(),
+      'ghost',
+      'Writes the value on the Preview slider at the playhead',
+    );
+    inspectorKey.disabled = !canKey;
+
+    const rows: HTMLElement[] = [
+      el('div', { class: 'motion-row' }, lengthInput, el('span', { class: 'unit', text: 's' }), inspectorKey),
+    ];
+
+    if (track) {
+      const list = el('ul', { class: 'motion-key-list' });
+      for (const key of track.keys) {
+        const remove = button(
+          '×',
+          () => runMotionEdit(() => store.removeMotionKey(node.id, key.time)),
+          'ghost',
+          `Remove the key at ${key.time.toFixed(2)} s`,
+        );
+        const ease = selectInput(EASE_OPTIONS, key.ease ?? 'linear', (next) => {
+          runMotionEdit(() => store.addMotionKey(node.id, key.time, key.value, next));
+        });
+        ease.classList.add('motion-ease');
+        ease.title = `Interpolation from ${key.time.toFixed(2)} s to the next key`;
+        const row = el(
+          'li',
+          {},
+          el('code', { text: `${key.time.toFixed(2)} s` }),
+          el('span', { class: 'motion-key-value', text: formatJointValue(node.id, key.value) }),
+          ease,
+          remove,
+        );
+        row.dataset.time = String(key.time);
+        list.append(row);
+      }
+      rows.push(list);
+    } else {
+      rows.push(
+        el('p', {
+          class: 'muted note',
+          text: 'No keys on this part. Set the pose with the Preview slider, then press Add key.',
+        }),
+      );
+    }
+
+    rows.push(
+      el(
+        'div',
+        { class: 'button-row' },
+        ...(track
+          ? [button('Stop animating this part', () => runMotionEdit(() => store.removeMotionTrack(node.id)), 'ghost')]
+          : []),
+        button(
+          'Remove sequence',
+          () => {
+            pauseMotion();
+            releaseMotionPose();
+            runMotionEdit(() => store.clearMotion());
+            app.toast('Action sequence removed — Undo brings it back');
+          },
+          'danger',
+        ),
+      ),
+    );
+
+    return section('Action sequence', ...rows);
   }
 
   function nodeSection(): HTMLElement {
@@ -697,6 +1628,11 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       constraintEditor(node),
     ];
 
+    // Action sits above Preview on purpose: the inspector scrolls, and a
+    // section below the fold is a section that does not exist for the operator.
+    // The value it keys still comes from the Preview slider, which the section
+    // says out loud.
+    sections.push(motionSection(node));
     const preview = previewEditor(node);
     if (preview) sections.push(preview);
     return el('div', {}, ...sections);
@@ -723,6 +1659,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         kv('Nodes', String(result.stats.nodes)),
         kv('Joints', String(result.stats.joints)),
         kv('Bindings', String(result.stats.bindings)),
+        kv('Keys', String(result.stats.motionKeys)),
         kv('Assets', String(result.stats.assets)),
         kv('Triangles', String(result.stats.triangles)),
         kv('Units', 'm'),
@@ -1026,6 +1963,10 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
   function renderInspector(): void {
     const scroll = inspector.scrollTop;
+    // The old nodes are about to be discarded; a stale handle would write the
+    // playhead's value into a detached input.
+    previewSlider = undefined;
+    previewReadout = undefined;
     clear(inspector);
     const blocks = [
       assemblySection(),
@@ -1072,8 +2013,50 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       viewport.setExplode(0);
       viewport.setExplodeMode('parts');
     }
-    if (lastActiveId !== store.state.activeId) inspector.scrollTop = 0;
+    // treeView.activeId is module-scoped: it distinguishes a real document
+    // switch from a remount after visiting the asset library, where the draft
+    // grew while this view was unmounted and IS an import.
+    // An empty activeId means this is the first mount, not a document switch:
+    // assets may have been imported while the view was unmounted, so those
+    // nodes are a genuine import and must be folded. Only a *known* document
+    // changing resets the baseline.
+    const docChanged = treeView.activeId !== '' && treeView.activeId !== store.state.activeId;
+    if (docChanged) {
+      inspector.scrollTop = 0;
+      folded.clear();
+      treeView.query = '';
+      treeSearch.value = '';
+      // A different document's nodes are not an import: adopt them as the new
+      // baseline so opening a document never folds its tree behind the user.
+      knownNodeIds = new Set(store.state.draft.nodes.map((node) => node.id));
+      treeView.activeId = store.state.activeId;
+      // Poses and the playhead belong to the document that authored them.
+      previews.clear();
+      if (motionUi.frame !== 0) cancelAnimationFrame(motionUi.frame);
+      motionUi.frame = 0;
+      motionUi.playing = false;
+      motionUi.elapsed = 0;
+      motionUi.time = 0;
+    } else {
+      // An import happens while this view is unmounted (the library is a
+      // different route), so the delta is computed from the persisted baseline.
+      // Only the new subtree roots are folded; existing branches keep their
+      // state. addAllParts selects the first new root, which is where focus goes.
+      const current = store.state.draft.nodes;
+      const added = current.filter((node) => !knownNodeIds.has(node.id));
+      if (added.length > 0) {
+        const addedIds = new Set(added.map((node) => node.id));
+        for (const node of added) {
+          const parentIsNew = node.parentId !== undefined && addedIds.has(node.parentId);
+          if (!parentIsNew) folded.add(node.id);
+        }
+        const selected = store.state.selectedId;
+        if (selected && addedIds.has(selected)) pendingFocusId = selected;
+      }
+      knownNodeIds = new Set(current.map((node) => node.id));
+    }
     lastActiveId = store.state.activeId;
+    treeView.knownNodeIds = knownNodeIds;
 
     previews.forEach((_, nodeId) => {
       if (!store.state.draft.nodes.some((node) => node.id === nodeId)) previews.delete(nodeId);
@@ -1082,9 +2065,25 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     // before rendering them rather than showing a stale node for one frame.
     normalizeMeasure();
     renderTree();
+    syncFoldAllButton();
+    if (pendingFocusId) {
+      // The import selected its first new root; put keyboard focus there and
+      // scroll it into view so the user lands on what they just added.
+      const row = treeBody.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(pendingFocusId)}"]`);
+      pendingFocusId = undefined;
+      row?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: 'nearest' });
+    }
     renderInspector();
     renderOverlay();
     applyScene();
+    renderMotionBar();
+    // Show what the document's clip starts with, so an opened action reads as
+    // posed rather than as a static assembly that happens to have keyframes.
+    if (motionOf(store.state.draft) && (docChanged || !motionUi.seeded)) {
+      motionUi.seeded = true;
+      seekMotion(0, true);
+    }
     // A reparenting can make Modules mean something it did not a moment ago.
     rail.render();
   }
@@ -1111,6 +2110,14 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     } else if (event.key === 'e' || event.key === 'E') {
       event.preventDefault();
       rail.toggleExplode();
+    } else if (event.key === ' ' || event.code === 'Space') {
+      // Space is the transport, but only when there is an action to play:
+      // swallowing scroll on a static document would be a surprise.
+      if (motionOf(store.state.draft)) {
+        event.preventDefault();
+        if (motionUi.playing) pauseMotion();
+        else playMotion();
+      }
     }
   };
   document.addEventListener('keydown', onKey);
@@ -1124,6 +2131,11 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   return () => {
     document.removeEventListener('keydown', onKey);
     unsubscribe();
+    // The frame loop outlives the view otherwise, writing poses into a
+    // viewport this route no longer owns.
+    if (motionUi.frame !== 0) cancelAnimationFrame(motionUi.frame);
+    motionUi.frame = 0;
+    motionUi.playing = false;
     viewport?.element.remove();
   };
 }
