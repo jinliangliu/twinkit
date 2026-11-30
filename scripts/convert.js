@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { deriveAnchorsForNodes, mergeAnchors, normalizeAnchors } from './lib/anchors.js';
-import { computeGlbBounds, computeNodeBounds, readGlbJson, roundBounds } from './lib/glb.js';
+import { computeGlbBounds, computeNodeBounds, countGlbTriangles, readGlbJson, roundBounds } from './lib/glb.js';
 
 const execFileAsync = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -77,6 +77,7 @@ export function toAssetManifest({
   baselineBytes,
   bounds,
   anchors,
+  triangleCount = manifest.triangle_count,
 }) {
   if (!manifest || !Array.isArray(manifest.occurrences)) {
     throw new TypeError('Invalid step2glb manifest: occurrences must be an array.');
@@ -99,7 +100,7 @@ export function toAssetManifest({
     ...(displayName ? { displayName } : {}),
     units: manifest.units,
     rootId: manifest.root_id,
-    triangleCount: manifest.triangle_count,
+    triangleCount,
     glb: {
       uri: glbName,
       bytes: glbBytes,
@@ -129,13 +130,14 @@ export function toAssetManifest({
   };
 }
 
-function resolveStep2glbCli() {
+export function resolveStep2glbCli() {
   // step2glb does not export ./package.json; resolve its main module instead.
   const mainPath = require.resolve('step2glb');
   return path.join(path.dirname(mainPath), 'cli.mjs');
 }
 
-async function runStep2glb(args) {
+/** Run the step2glb CLI and return its stdout. `args[0]` is the subcommand. */
+export async function runStep2glb(args) {
   const cliPath = resolveStep2glbCli();
   try {
     const { stdout } = await execFileAsync(process.execPath, [cliPath, ...args], {
@@ -181,6 +183,10 @@ export async function convert({
 
   const glbJson = readGlbJson(glbBuffer);
   const bounds = roundBounds(computeGlbBounds(glbJson));
+  // Count triangles from the GLB, not from the inspect pass: `build` tessellates
+  // at the preset's deflection, so the two numbers differ and only one of them
+  // describes the mesh that will be drawn.
+  const triangleCount = countGlbTriangles(glbJson);
   const authored = anchorsPath
     ? normalizeAnchors(JSON.parse(await readFile(anchorsPath, 'utf8')), path.basename(anchorsPath))
     : [];
@@ -198,6 +204,7 @@ export async function convert({
     preset,
     baselineBytes,
     bounds,
+    triangleCount,
   });
 
   // Anchors are derived from each part's own bounds, in the same root frame the

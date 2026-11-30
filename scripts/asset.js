@@ -19,7 +19,11 @@ import { parseArgs } from 'node:util';
 
 import { buildLibrary } from './build-studio-library.js';
 import { convert, defaultAssetId } from './convert.js';
-import { bumpPatch, discoverManifestPaths, libraryFolderName, readManifests } from './lib/library.js';
+import {
+  bumpPatch,
+  findAssetIdOwner,
+  libraryFolderName,
+} from './lib/library.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
@@ -73,23 +77,6 @@ function nextVersion(existing, requested) {
   return existing ? bumpPatch(existing.version) : '1.0.0';
 }
 
-/**
- * Find another manifest that already owns `assetId`.
- *
- * Checked before conversion so a clash costs nothing: the alternative is
- * writing a multi-megabyte GLB and only then being told the catalog cannot
- * hold it.
- */
-async function foreignOwnerOf(assetId, outDir) {
-  const target = path.resolve(outDir, 'asset.manifest.json');
-  for (const manifestPath of await discoverManifestPaths({ repo })) {
-    if (path.resolve(manifestPath) === target) continue;
-    const [{ manifest }] = await readManifests([manifestPath]);
-    if (manifest.assetId === assetId) return manifestPath;
-  }
-  return undefined;
-}
-
 async function addAsset(values, positionals) {
   const input = positionals[0];
   if (!input) throw new UsageError('Missing source file.');
@@ -115,7 +102,11 @@ async function addAsset(values, positionals) {
   const assetId = values['asset-id'] ?? existing?.assetId ?? defaultAssetId(path.basename(inputPath));
   const version = nextVersion(existing, values.version);
 
-  const owner = await foreignOwnerOf(assetId, outDir);
+  const owner = await findAssetIdOwner({
+    repo,
+    assetId,
+    excludePath: path.join(outDir, 'asset.manifest.json'),
+  });
   if (owner) {
     throw new Error(
       `Asset id "${assetId}" already belongs to ${path.relative(repo, owner)}. ` +

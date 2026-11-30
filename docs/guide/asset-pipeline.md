@@ -31,13 +31,44 @@ assets/part/
 └── asset.manifest.json    # asset-manifest.schema.json
 ```
 
+## Preflight a large assembly
+
+`pnpm asset` converts immediately, which is right for a part and wrong for a 90-part skid whose cost
+you cannot see until the build is over. `pnpm cad` runs the same conversion behind two extra steps:
+
+```bash
+pnpm cad assets/skid/assembly.STEP --out assets/skid --asset-id lib_skid_v1 --dry-run   # report only
+pnpm cad assets/skid/assembly.STEP --out assets/skid --asset-id lib_skid_v1             # convert
+```
+
+- **Preflight** reads the STEP tree first: occurrences, assemblies, parts, depth, triangles, and how
+  many names repeat. A structure-only file (occurrences, no faces) is refused *before* the output
+  folder is created, instead of leaving an empty folder plus a valid GLB that draws nothing.
+- **Verify** reads the finished manifest back and checks it against the bytes on disk — `units`,
+  size, `glb.sha256`, node count, measured triangles, bounds. A manifest that disagrees with its GLB
+  is how a stale asset keeps rendering; the build itself never notices.
+
+Measured on a real pressure-regulation skid (9.3 MB STEP, 95 occurrences, 84 parts, 3 levels):
+
+| Metric | Value |
+| --- | --- |
+| Triangles at `inspect` quality | 198,464 |
+| Build time, `--preset web` | 23 s |
+| Draco GLB | 464 kB |
+| Triangles in the GLB | 100,382 |
+
+The two triangle numbers differ because the `web` preset tessellates coarser than `inspect`; the
+manifest records the GLB one. In this file the CAD names are Turkish and partly garbled
+(`DN80 VANA FLANܭ2`), and 31 of 84 parts are `unnamed`. Studio derives tree labels from those names,
+so treat a label as decoration and bind by occurrence id.
+
 ## What the manifest guarantees
 
 - **Metres.** The STEP reader is asked for metres; a manifest reporting anything other than `m` is rejected.
 - **Stable ids.** Every STEP occurrence gets a hash-based id, so renaming a part in CAD does not break scene-graph references. The authored name stays available for humans.
 - **Measured bounds.** Bounds are computed from the produced GLB's `POSITION` accessors and node transforms — never from the source file — and are used for camera framing.
 - **Hashes.** `source.sha256` and `glb.sha256` make a stale asset detectable.
-- **Triangle budget.** `triangleCount` lets the runtime refuse assets that exceed a project budget.
+- **Triangle budget, measured.** `triangleCount` is counted from the produced GLB's index accessors, not from the STEP header and not from the `inspect` pass — `build` tessellates at the preset's deflection while `inspect` uses the reader's default, so only the GLB number describes the mesh that will actually be drawn.
 - **Anchors, with provenance.** Each part gets seven anchors — six face centres and the centre — derived from that part's own local bounds and marked `derived: true`. Snapping uses them; Studio shows the marker, because a derived face is a guess. Pass `--anchors anchors.json` to supply real mating faces instead; authored anchors replace derived ones with the same id.
 
 The runtime validates the manifest with `parseAssetManifest()` before touching any node name, and `resolveAssets()` reports `missing-asset` / `missing-asset-node` bindings instead of rendering an empty scene.

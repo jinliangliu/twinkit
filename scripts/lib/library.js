@@ -158,3 +158,21 @@ export async function readManifests(paths) {
 
   return loaded;
 }
+
+/**
+ * Find a manifest other than `excludePath` that already claims `assetId`.
+ *
+ * Two conversions may not publish the same id: the catalog is keyed by it, so
+ * one of them would silently win and the other would be unreachable while
+ * looking present. Checked before conversion, because the alternative is
+ * writing a multi-megabyte GLB and only then being told it cannot be catalogued.
+ */
+export async function findAssetIdOwner({ repo, assetId, excludePath }) {
+  const target = path.resolve(excludePath);
+  for (const manifestPath of await discoverManifestPaths({ repo })) {
+    if (path.resolve(manifestPath) === target) continue;
+    const [{ manifest }] = await readManifests([manifestPath]);
+    if (manifest.assetId === assetId) return manifestPath;
+  }
+  return undefined;
+}

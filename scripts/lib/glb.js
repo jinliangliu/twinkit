@@ -120,6 +120,34 @@ export function computeGlbBounds(json) {
   return found ? { min, max } : undefined;
 }
 
+/**
+ * Triangle count measured from the GLB, not from the source STEP.
+ *
+ * `inspect` counts triangles at its own tessellation quality; `build` uses the
+ * preset's deflection, so the two numbers can differ. A budget check has to read
+ * the mesh that will actually be drawn.
+ */
+export function countGlbTriangles(json) {
+  const accessors = json.accessors ?? [];
+  let triangles = 0;
+
+  for (const mesh of json.meshes ?? []) {
+    for (const primitive of mesh.primitives ?? []) {
+      const mode = primitive.mode ?? 4;
+      const source = Number.isInteger(primitive.indices)
+        ? accessors[primitive.indices]
+        : accessors[primitive.attributes?.POSITION];
+      const count = source?.count;
+      if (!Number.isFinite(count)) continue;
+
+      if (mode === 4) triangles += Math.floor(count / 3);
+      else if (mode === 5 || mode === 6) triangles += Math.max(0, count - 2);
+    }
+  }
+
+  return triangles;
+}
+
 /** Rounded bounds, so manifests do not churn on float noise. */
 export function roundBounds(bounds, digits = 4) {
   if (!bounds) return undefined;

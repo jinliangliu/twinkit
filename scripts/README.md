@@ -71,6 +71,22 @@ different folder is rejected *before* conversion. `--no-build` converts without 
 
 `assets/` is git-ignored: sources are large and often licensed, and conversion is reproducible.
 
+### Preflight one large assembly
+
+`pnpm cad` is the same conversion with the STEP tree read first, for files where a blind build costs
+minutes:
+
+```bash
+pnpm cad assets/skid/assembly.STEP --out assets/skid --asset-id lib_skid_v1 --dry-run
+pnpm cad assets/skid/assembly.STEP --out assets/skid --asset-id lib_skid_v1
+```
+
+The report lists occurrences / assemblies / parts / depth / triangles and the warnings that matter
+(`unnamed` parts, duplicate names, >1M triangles); a structure-only STEP is refused before the output
+folder exists. After the build the manifest is checked against the GLB on disk — units, bytes,
+sha256, node count, measured triangles, bounds — and the bindable occurrence ids are printed.
+`--no-build` skips the library rebuild; everything else matches `pnpm asset`.
+
 ## Studio asset library
 
 ```bash
