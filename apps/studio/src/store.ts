@@ -248,6 +248,30 @@ export class StudioStore {
   }
 
   /**
+   * Remove several nodes as **one** undo step.
+   *
+   * Forty calls to `remove` would be forty steps: pressing Ctrl+Z once after
+   * clearing out a run of bolts would bring back one bolt. `removeNode` keeps
+   * its adopt semantics here too — the children of a removed node move up a
+   * level rather than leaving the document with it.
+   *
+   * Returns how many nodes actually existed and were removed.
+   */
+  removeMany(nodeIds: readonly string[]): number {
+    const live = new Set(this.state.draft.nodes.map((node) => node.id));
+    const targets = [...new Set(nodeIds)].filter((id) => live.has(id));
+    if (targets.length === 0) return 0;
+    this.workspace.edit(
+      `Remove ${targets.length} ${targets.length === 1 ? 'node' : 'nodes'}`,
+      (draft) => {
+        for (const id of targets) removeNode(draft, id);
+      },
+    );
+    this.sync();
+    return targets.length;
+  }
+
+  /**
    * Remove every node and return how many left. One undo step, and the document
    * itself survives: its id, version and history are not the parts' business.
    */

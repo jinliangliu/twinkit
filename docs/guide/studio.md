@@ -27,6 +27,17 @@ and a browser that cannot give a WebGL2 context says so in the card instead of s
 
 **Assembly workspace** is a scene tree, a viewport and an inspector over the same draft object. The
 tree shows parent/child structure and badges for modules (a part with children), joints and bindings.
+A strip under the tree is the key to the two dots at the end of a row — amber for a part that drives
+the action sequence, green for one bound to a telemetry signal — and carries their counts, so it says
+what they mean and whether the document has any. It hides itself when it has neither.
+
+**A selection is more than one row when you say so.** A plain click replaces it; `Ctrl`/`⌘`+click adds
+or drops one row; `Shift`+click takes the run between the anchor and the row, in the order the rows are
+on screen. The batch is drawn with a teal bar on the left edge, and the row the inspector edits keeps
+the solid wash and stays the active one — a shift-range of forty bolts still has one of them "current".
+While more than one row is picked, the inspector puts the per-part sections away (a joint, a pivot and
+a pair of anchors are single-part edits) and answers for the set instead: how many, which six, `Hide N`,
+`Show these`, and `Remove…` behind a confirmation. Forty removals are **one** undo step.
 In the viewport, clicking a part
 selects it and hovering marks it as clickable; the test is a ray against each part's world bounding
 box, which is enough to pick a part but not to measure one. The selected part is redrawn as an
@@ -35,6 +46,10 @@ the shell is clipped by the same section plane as the geometry. Clicking empty s
 selection. The inspector edits the parent, position, authored rotation, joint type, axis, travel
 limits and telemetry signal. Selecting a joint also reveals a preview slider that poses the part
 without touching the document: a revolute joint turns by degrees, a prismatic joint slides by metres.
+
+The name, its occurrence code and the joint type live in **one** bar, pinned to the top so they stay
+visible while the panel scrolls; the `Node` section below starts with where the part came from rather
+than repeating the same three things forty pixels lower.
 
 **View** is a single orientation cube in the bottom-right, not a row of view buttons. Click the face
 you want to look at; the cube is projected with the camera's own view matrix, so it always shows the

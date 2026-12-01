@@ -227,6 +227,12 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   const treeOutHint = el('div', { class: 'tree-out-hint', role: 'status', 'aria-live': 'polite' });
   treeOutHint.hidden = true;
 
+  // A key for the two dots at the end of a row. Six pixels of colour is not a
+  // word, and the tooltip only answers for the row under the pointer; the counts
+  // make the line worth its height instead of pure chrome.
+  const treeLegend = el('div', { class: 'tree-legend' });
+  treeLegend.hidden = true;
+
   const treeBody = el('div', { class: 'tree-body' });
   const treeSearch = el('input', {
     class: 'input tree-search',
@@ -274,6 +280,20 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
    */
   let hidden = new Set<string>();
   let isolated: string | undefined;
+
+  /**
+   * The rows the operator has picked, when there is more than one.
+   *
+   * `store.selectedId` stays the *active* row: it is what the inspector edits
+   * and what the viewport outlines. The rest of the selection is view state,
+   * like the hidden set — an assembly has forty identical bolts, and doing
+   * anything to them one at a time is why nobody hides anything.
+   */
+  let selection = new Set<string>();
+  /** Where a shift-click range starts. */
+  let selectionAnchor: string | undefined;
+  /** Row order of the last tree render, for shift-click ranges. */
+  let rowOrder: string[] = [];
 
   const stageEmpty = el(
     'div',
@@ -435,6 +455,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       ),
       treeSearchBar,
       treeBody,
+      treeLegend,
       // A footer, not a strip stuck inside the scroller: pinned to the bottom
       // of the panel it never covers the row it is talking about.
       treeOutHint,
@@ -1151,6 +1172,9 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
     const rows: HTMLElement[] = [];
     const visited = new Set<string>();
+    // Rebuilt on every render: a shift-click range is defined over the rows
+    // that are on screen now, not over the ones that were when it started.
+    rowOrder = [];
 
     /** Chevron drawn as SVG so the glyph is identical across fonts and platforms. */
     const foldIcon = (expanded: boolean): SVGElement => {
@@ -1271,11 +1295,15 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         // Only a folded row needs the badge: unfolded, the hidden rows below it
         // are on screen with their own closed eyes.
         const foldedOut = hasChildren && isFolded ? summary.under.get(node.id) ?? 0 : 0;
+        // A picked row that is not the active one: the active row keeps the
+        // strong wash and the inspector, the rest show they are coming with it.
+        const picked = node.id !== selectedId && selection.has(node.id);
         const row = el(
           'div',
           {
-            class: `tree-row${node.id === selectedId ? ' is-selected' : ''}${selfHidden || inheritedHidden ? ' is-out' : ''}`,
+            class: `tree-row${node.id === selectedId ? ' is-selected' : ''}${picked ? ' is-picked' : ''}${selfHidden || inheritedHidden ? ' is-out' : ''}`,
             role: 'treeitem',
+            'aria-selected': picked || node.id === selectedId ? 'true' : null,
             'data-node-id': node.id,
             'aria-expanded': hasChildren ? String(!isFolded) : null,
             tabindex: '0',
@@ -1352,10 +1380,16 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
           event.stopPropagation();
           toggleFold();
         });
-        const selectManually = (): void => store.select(node.id);
+        const selectManually = (): void => selectSingle(node.id);
         row.addEventListener('click', (event) => {
           if ((event.target as HTMLElement).closest('.tree-remove, .tree-fold, .tree-eye')) return;
-          selectManually();
+          // Three gestures, the ones every outliner has: plain click replaces
+          // the selection, ctrl/⌘ adds one row, shift takes the run between.
+          // Without them, "hide the forty bolts" is forty clicks and forty
+          // separate states to undo.
+          if (event.shiftKey) extendSelectionTo(node.id);
+          else if (event.metaKey || event.ctrlKey) toggleSelected(node.id);
+          else selectManually();
         });
         // Double-click is what a CAD tree does, and it is the second way into
         // the rename field for anyone who never looks at the identity bar.
@@ -1385,6 +1419,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         });
 
         rows.push(row);
+        rowOrder.push(node.id);
         if (!isFolded) walk(node.id, depth + 1, selfHidden || inheritedHidden);
       }
     };
@@ -1400,6 +1435,110 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       if (node.id !== id && isDescendant(store.state.draft, node.id, id)) ids.add(node.id);
     }
     return ids;
+  }
+
+  // ----------------------------------------------------------- multi-select
+
+  /**
+   * Adopt a new selection set and make `active` the row the inspector edits.
+   *
+   * `store.select` is a no-op when the id is already active, and a no-op fires
+   * no listeners — so the rows and the inspector have to be told directly in
+   * that case or a ctrl-click on the active row would change nothing on screen.
+   */
+  function commitSelection(next: Set<string>, active: string | undefined): void {
+    selection = next;
+    const changed = active !== store.state.selectedId;
+    store.select(active);
+    if (!changed) {
+      renderTree();
+      renderInspector();
+    }
+  }
+
+  /** One row, and the rest of the selection goes away. */
+  function selectSingle(id: string): void {
+    selectionAnchor = id;
+    commitSelection(new Set([id]), id);
+  }
+
+  /** Ctrl/⌘-click: add or drop one row without losing the others. */
+  function toggleSelected(id: string): void {
+    const next = new Set(selection);
+    const dropping = next.has(id) && next.size > 1;
+    if (dropping) next.delete(id);
+    else next.add(id);
+    selectionAnchor = id;
+    // Adding makes the clicked row active. Dropping keeps whoever was active,
+    // unless that was the row that just left — then the inspector moves to the
+    // last one still in the batch rather than blanking out.
+    let active = store.state.selectedId;
+    if (!dropping) active = id;
+    else if (active === id) active = [...next][next.size - 1];
+    commitSelection(next, active);
+  }
+
+  /** Shift-click: everything between the anchor and this row, in row order. */
+  function extendSelectionTo(id: string): void {
+    const anchor = selectionAnchor && rowOrder.includes(selectionAnchor) ? selectionAnchor : id;
+    const from = rowOrder.indexOf(anchor);
+    const to = rowOrder.indexOf(id);
+    if (from < 0 || to < 0) {
+      selectSingle(id);
+      return;
+    }
+    const [lo, hi] = from <= to ? [from, to] : [to, from];
+    // The anchor stays put: a second shift-click re-scopes the range from the
+    // same row instead of growing it by one.
+    commitSelection(new Set(rowOrder.slice(lo, hi + 1)), id);
+  }
+
+  /**
+   * Keep the selection honest against the document.
+   *
+   * Called at the top of every render: an undo or a delete can take rows out
+   * from under it, and a viewport click selects a row the tree never saw.
+   */
+  function syncSelection(): void {
+    const live = new Set(store.state.draft.nodes.map((node) => node.id));
+    for (const id of selection) if (!live.has(id)) selection.delete(id);
+    if (selectionAnchor && !live.has(selectionAnchor)) selectionAnchor = undefined;
+    const active = store.state.selectedId;
+    if (!active) {
+      selection.clear();
+      return;
+    }
+    if (!selection.has(active)) {
+      selection = new Set([active]);
+      selectionAnchor = active;
+    }
+  }
+
+  /** The selection that still exists, in row order when it can be. */
+  function selectedIds(): string[] {
+    const live = new Set(store.state.draft.nodes.map((node) => node.id));
+    const picked = [...selection].filter((id) => live.has(id));
+    const ordered = rowOrder.filter((id) => picked.includes(id));
+    const rest = picked.filter((id) => !ordered.includes(id));
+    return [...ordered, ...rest];
+  }
+
+  /** Take every selected row out of the scene in one pass. */
+  function hideSelection(): void {
+    const ids = selectedIds();
+    if (ids.length === 0) return;
+    for (const id of ids) hidden.add(id);
+    isolated = undefined;
+    applyHidden();
+  }
+
+  /** Bring back whichever of them are out of the scene. */
+  function showSelection(): void {
+    let changed = false;
+    for (const id of selectedIds()) if (hidden.delete(id)) changed = true;
+    if (!changed) return;
+    isolated = undefined;
+    applyHidden();
   }
 
   /** The parent links, in the shape the core tree walks take. */
@@ -1473,6 +1612,38 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
    * parts leave the viewport; a footer reading "1 part hidden" beside a missing
    * sub-assembly sends the operator looking for the other thirty-nine.
    */
+  /**
+   * The key for the row dots, with the counts that make it worth a line.
+   *
+   * `3 keyframed · 2 bound` answers both questions at once: what those dots
+   * mean, and whether any row in five hundred has one.
+   */
+  function renderTreeLegend(): void {
+    const { draft } = store.state;
+    let keyed = 0;
+    let bound = 0;
+    for (const node of draft.nodes) {
+      if (trackOf(draft, node.id) !== undefined) keyed += 1;
+      if (node.dataBinding) bound += 1;
+    }
+    if (keyed === 0 && bound === 0) {
+      treeLegend.hidden = true;
+      treeLegend.replaceChildren();
+      return;
+    }
+    const item = (tone: string, text: string, title: string): HTMLElement =>
+      el('span', { class: 'tree-legend-item', title }, el('i', { class: `tree-dot ${tone}` }), text);
+    treeLegend.hidden = false;
+    treeLegend.replaceChildren(
+      ...(keyed > 0
+        ? [item('is-act', `${keyed} keyframed`, 'Amber dot on a row: this part drives the action sequence')]
+        : []),
+      ...(bound > 0
+        ? [item('is-bind', `${bound} bound`, 'Green dot on a row: this part is bound to a telemetry signal')]
+        : []),
+    );
+  }
+
   function renderOutHint(summary: HiddenSummary): void {
     const { parts, modules } = summary;
     if (parts === 0 && modules === 0 && isolated === undefined) {
@@ -1552,6 +1723,9 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     // keeps its width, so the two remaining buttons do not shift between states.
     clearNodesButton.disabled = total === 0;
     foldAllButton.disabled = total === 0;
+    // Before the early returns: an emptied or over-filtered tree must not leave
+    // the legend of the previous document under it.
+    renderTreeLegend();
 
     // Filter status lives in the bar, above the scrollable tree. Zero results
     // is not a success state: in the accent colour it reads like the teal
@@ -2321,32 +2495,24 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     });
 
     const world = worldPose(draft, node.id);
-    const { label: nodeLabel, code: nodeCode } = idParts(node);
     const sections = [
       section(
         'Node',
-        el(
-          'div',
-          { class: 'node-title' },
-          // Same split as the identity bar and the tree: the name an operator
-          // reads, then the occurrence tag. Showing the glued id here made the
-          // panel contradict the bar directly above it.
-          el('code', { text: nodeLabel, title: node.id }),
-          nodeCode
-            ? el('code', {
-                class: 'node-title-code',
-                text: nodeCode,
-                title: `Occurrence ${node.assetNodeId}`,
-              })
-            : null,
-          badge(node.constraint, node.constraint === 'fixed' ? 'neutral' : 'accent'),
-        ),
+        // The bar pinned above this section already carries the name, its
+        // occurrence code and the joint type, 40 px away and always in view.
+        // Repeating the three of them here spent a third of the first screen on
+        // the same identity twice, and the panel read as two panels.
         el(
           'p',
           { class: 'muted note node-source' },
+          el('span', { class: 'node-source-label', text: 'Source' }),
           el('span', { text: node.assetId }),
-          node.assetNodeId ? el('span', { text: ' / ' }) : null,
-          node.assetNodeId ? copyOccurrence(node.assetNodeId) : null,
+          // The occurrence id is 32 characters and the panel is 318: it gets its
+          // own line rather than wrapping after the slash, which read as a
+          // broken path.
+          node.assetNodeId
+            ? el('span', { class: 'node-source-copy' }, copyOccurrence(node.assetNodeId))
+            : null,
         ),
         field('Parent', parentSelect),
         field('Position (m)', positionRow(node)),
@@ -2942,6 +3108,88 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     return svg;
   }
 
+  /**
+   * What the inspector shows when more than one row is picked.
+   *
+   * The per-node sections all edit *one* node — a joint, a pivot, a pair of
+   * anchors — so they are not narrowed down here, they are put away. What
+   * survives is what a set of parts can answer together: how many, which ones,
+   * and the three things you do to a batch.
+   */
+  function multiSelectionSection(ids: readonly string[]): HTMLElement {
+    const { draft } = store.state;
+    const byId = new Map(draft.nodes.map((node) => [node.id, node]));
+    const parentIds = new Set(draft.nodes.map((node) => node.parentId).filter(Boolean));
+    const parts = ids.filter((id) => !parentIds.has(id)).length;
+    const nodes = ids.flatMap((id) => {
+      const node = byId.get(id);
+      return node ? [node] : [];
+    });
+    const shown = nodes.slice(0, 6);
+    const rest = nodes.length - shown.length;
+
+    const remove = button('Remove…', () => {}, 'danger');
+    remove.addEventListener('click', () => {
+      const count = ids.length;
+      confirmPopover({
+        anchor: remove,
+        title: `Remove ${count} ${count === 1 ? 'node' : 'nodes'}?`,
+        message:
+          'They leave the document, and the children of a removed node move up one level rather than going with it. Ctrl+Z brings the whole batch back in one step.',
+        confirmLabel: `Remove ${count}`,
+        onConfirm: () => {
+          // The selection is view state keyed by id; the ids are about to stop
+          // resolving, so let it go before the store redraws around it.
+          selection = new Set();
+          selectionAnchor = undefined;
+          const removed = store.removeMany(ids);
+          app.toast(`Removed ${removed} ${removed === 1 ? 'node' : 'nodes'} — Ctrl+Z restores them`, 'info');
+        },
+      });
+    });
+
+    const lines: (HTMLElement | string)[] = [
+      el(
+        'p',
+        { class: 'multi-count' },
+        el('strong', { text: `${nodes.length} ${nodes.length === 1 ? 'node' : 'nodes'}` }),
+        el('span', {
+          class: 'muted',
+          text: parts === nodes.length ? ' selected' : ` selected · ${parts} parts, ${nodes.length - parts} modules`,
+        }),
+      ),
+      el(
+        'ul',
+        { class: 'multi-list' },
+        ...shown.map((node) => {
+          const { label, code } = idParts(node);
+          return el(
+            'li',
+            { title: node.id },
+            el('span', { class: 'multi-list-name', text: label }),
+            code ? el('code', { text: code }) : null,
+          );
+        }),
+      ),
+    ];
+    if (rest > 0) lines.push(el('p', { class: 'muted note', text: `and ${rest} more` }));
+    lines.push(
+      el(
+        'div',
+        { class: 'button-row' },
+        button(`Hide ${nodes.length} (H)`, hideSelection, 'ghost', 'Take all of these out of the scene, keeping them in the document'),
+        button('Show these', showSelection, 'ghost', 'Bring back whichever of these are out of the scene'),
+      ),
+      el('div', { class: 'button-row is-destructive' }, remove),
+      el('p', {
+        class: 'muted note',
+        text: 'Joint, pivot and anchors belong to one part. Pick a single row to edit them.',
+      }),
+    );
+
+    return section('Selection', ...lines);
+  }
+
   function renderInspector(): void {
     const scroll = inspector.scrollTop;
     // The old nodes are about to be discarded; a stale handle would write the
@@ -2953,23 +3201,29 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     pivotStray = false;
     clear(inspector);
     clear(previewDock);
+    const picked = selectedIds();
+    const multi = picked.length > 1;
     const selected = store.state.draft.nodes.find((node) => node.id === store.state.selectedId);
-    const identity = selected ? nodeIdentity(selected) : undefined;
+    const identity = selected && !multi ? nodeIdentity(selected) : undefined;
     // The joint is what the operator came here to edit; document metadata is
     // still present, but it no longer owns the first screen.
-    const blocks = [
-      ...(identity ? [identity] : []),
-      nodeSection(),
-      assemblySection(),
-      snapSection(),
-      measureSection(),
-      publishSection(),
-      registrySection(),
-    ].filter((block): block is HTMLElement => block !== undefined);
-    inspector.append(...blocks);
+    const blocks = multi
+      ? [multiSelectionSection(picked), assemblySection(), publishSection(), registrySection()]
+      : [
+          ...(identity ? [identity] : []),
+          nodeSection(),
+          assemblySection(),
+          snapSection(),
+          measureSection(),
+          publishSection(),
+          registrySection(),
+        ];
+    inspector.append(
+      ...blocks.filter((block): block is HTMLElement => block !== undefined),
+    );
     inspector.scrollTop = scroll;
 
-    const preview = selected ? previewEditor(selected) : undefined;
+    const preview = selected && !multi ? previewEditor(selected) : undefined;
     previewDock.hidden = !preview;
     previewDock.classList.toggle('is-invalid', pivotStray);
     app.statusOverride = pivotStray
@@ -3041,6 +3295,8 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       // hidden set into another assembly would hide parts nobody touched.
       hidden = new Set();
       isolated = undefined;
+      selection = new Set();
+      selectionAnchor = undefined;
       viewport?.showAllNodes();
       // Poses and the playhead belong to the document that authored them.
       previews.clear();
@@ -3076,6 +3332,10 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     // The measurement pickers are built from the draft, so settle the choice
     // before rendering them rather than showing a stale node for one frame.
     normalizeMeasure();
+    // Before the tree renders: a row that undo or a delete took away must not
+    // stay in the selection, and a viewport click selects a row this view has
+    // never heard of.
+    syncSelection();
     renderTree();
     syncFoldAllButton();
     if (pendingFocusId) {
@@ -3127,6 +3387,9 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       // pair the viewer uses, so muscle memory crosses the two front-ends.
       event.preventDefault();
       if (event.shiftKey) showEveryNode();
+      // A batch is hidden, not toggled: half of forty rows being out is not a
+      // state a single key should try to invert.
+      else if (selection.size > 1) hideSelection();
       else if (store.state.selectedId) toggleHidden(store.state.selectedId);
     } else if (event.key === 'i' || event.key === 'I') {
       event.preventDefault();

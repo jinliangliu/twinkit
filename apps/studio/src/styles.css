@@ -1012,6 +1012,23 @@ body.is-resizing {
   font-size: 10.5px;
 }
 
+/* The one line under `Node` that is not a field: where the part came from.
+   Labelled, because an unlabelled `lib_… / occ_…` under a section header reads
+   like a stray value with no owner. */
+.node-source-label {
+  display: inline-block;
+  margin-right: 6px;
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+
+.node-source-copy {
+  display: block;
+  margin-top: 3px;
+}
+
 .note {
   font-size: 11.5px;
   line-height: 1.5;
@@ -1120,6 +1137,34 @@ body.is-resizing {
 .tree-row.is-selected,
 .tree-row.is-selected:hover {
   background: rgba(148, 163, 184, 0.2);
+}
+
+/* A row that is coming along with the active one. Weaker than the selected
+   wash, plus a bar on the left edge: forty of these have to read as "these are
+   in the batch" at a glance without competing with the row the inspector is
+   editing. */
+.tree-row.is-picked {
+  background: rgba(94, 234, 212, 0.08);
+}
+
+.tree-row.is-picked::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 3px;
+  bottom: 3px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+
+.tree-row.is-picked.is-out {
+  background: rgba(6, 9, 13, 0.45);
+}
+
+.tree-row.is-picked.is-out::before {
+  background: var(--warn);
+  opacity: 0.7;
 }
 
 .tree-row:focus-visible {
@@ -1294,6 +1339,30 @@ body.is-resizing {
 
 .tree-dot.is-bind {
   background: var(--ok);
+}
+
+/* The key for those dots. It sits under the scroller, above the out-of-scene
+   footer, and hides itself when the document has neither. */
+.tree-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+  padding: 6px 12px;
+  border-top: 1px solid var(--line-soft);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.tree-legend[hidden] {
+  display: none;
+}
+
+.tree-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .tree-remove {
@@ -1673,41 +1742,52 @@ body.is-resizing {
   gap: 9px;
 }
 
-.node-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
+/* ---- multi-selection panel ------------------------------------------- */
 
-/* A renamed node can be arbitrary long; without the ellipsis it runs under the
-   constraint badge and gets clipped by the panel edge instead. `flex: 1 1 auto`
-   is what gives the ellipsis a width to work inside. */
-.node-title code {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12.5px;
+.multi-count strong {
+  font-family: var(--mono);
+  font-size: 13px;
   color: var(--text);
 }
 
-.node-title .badge {
-  flex: 0 0 auto;
+.multi-count .muted {
+  font-size: 11.5px;
 }
 
-/* The occurrence tag, matching the identity bar's: it is provenance, not part
-   of the name, and it must not stretch or take the ellipsis. */
-.node-title code.node-title-code {
-  flex: 0 0 auto;
-  padding: 1px 5px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  background: var(--bg);
+/* Which rows came along, capped at six: the point is to recognise the batch,
+   not to reprint the tree in the panel. */
+.multi-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.multi-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.multi-list-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.multi-list code {
+  flex: none;
+  font-size: 9.5px;
   color: var(--muted);
-  font-size: 10.5px;
-  letter-spacing: 0.3px;
+  background: rgba(148, 163, 184, 0.13);
+  border-radius: 3px;
+  padding: 1px 4px;
 }
 
 .field {

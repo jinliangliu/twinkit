@@ -270,6 +270,32 @@ GPU readback 能到三角形精度，但要额外 framebuffer 和一次管线停
 
 ---
 
+## 十一、多选是一组不变量，不是一堆布尔
+
+**1. `active` 必须是 `selection` 的成员**
+症状：ctrl 点掉一个非当前行，整批选择塌成单选，面板变空。
+原因：`toggleSelected` 在"取消勾选"分支里把 active 设成了刚被移除的 id；下一次 `syncSelection` 发现
+active 不在集合里，按"从外部改了选择"的规则重置成 `{active}`。
+做法：只有"取消的正是 active"时才换 active（换成集合里最后一个），否则保持原 active 不动。
+
+**2. 批量编辑必须是一次 `workspace.edit`**
+症状：删 40 个零件要按 40 次 Ctrl+Z，而且每按一次回来一个。
+原因：`store.remove` 一次一个 edit 步。
+做法：`store.removeMany(ids)` 在一次 mutator 里循环 `removeNode`，undo 标签写 `Remove 40 nodes`。
+
+**3. shift 的锚点会被 ctrl 移动**
+症状：先点 A、ctrl 加 B、再 shift 点 E，期望 A..E，实测 B..E。
+原因：这是对的——资源管理器/VS Code 的锚点就是"最后点的那一个"。要写测试断言这个语义，而不是
+按"锚点不动"想当然。
+做法：shift 只改范围不改锚点；ctrl 改锚点（它把焦点挪到了新行）。
+
+**4. 首次 `apply` 之后才有宽度，同理"选择"也只在渲染时才对得上**
+症状：点完行没有高亮。
+原因：`store.select` 对同一个 id 是 no-op，no-op 不触发 subscribe，树和检查器都不会重绘。
+做法：`commitSelection` 里判断 active 是否真的变了，没变就自己调 `renderTree()`/`renderInspector()`。
+
+---
+
 ## 改完一个功能的检查单
 
 1. `pnpm -r build`（含 apps；docs 被 safe-delete 拦住时先清 `.vitepress/.temp`）
