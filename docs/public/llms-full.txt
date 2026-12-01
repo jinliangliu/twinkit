@@ -358,6 +358,14 @@ triangles, GLB size, compression ratio, bounds and the parts each asset exposes.
 on its own or the whole asset tree can be imported; imported children are grafted onto their asset
 parents, so an import arrives in the same shape as the source CAD.
 
+Hovering a part row shows a thumbnail of that part beside the row: the geometry, drawn with the
+viewport's own lights and palette, the name, the occurrence id and the bounding size. It exists
+because a CAD export repeats names — thirty rows can read `unnamed` and differ only by a hash — and
+the size is what separates six identically shaped flanges. The picture is rendered on demand into a
+card, never per row: the renderer, its device and the GLB are all loaded on the first dwell. It is
+decoration, not a control — it takes no pointer and no focus, so the row underneath it stays usable,
+and a browser that cannot give a WebGL2 context says so in the card instead of showing an empty box.
+
 **Assembly workspace** is a scene tree, a viewport and an inspector over the same draft object. The
 tree shows parent/child structure and badges for modules (a part with children), joints and bindings.
 In the viewport, clicking a part

@@ -588,6 +588,13 @@ h4 {
   margin: 0 0 8px;
 }
 
+/* Says what the table can do, before the paragraph that says how to read it. */
+.parts-hover-hint {
+  margin: 0 0 4px;
+  color: var(--text-dim);
+  font-size: 11.5px;
+}
+
 .parts-empty {
   display: flex;
   flex-direction: column;
@@ -598,6 +605,203 @@ h4 {
 .parts-empty p {
   margin: 0;
   color: var(--text);
+}
+
+/* The hover preview of a part: a picture of the geometry, because thirty rows
+   of `unnamed` differ only by hashes. It restates the row, so it takes no
+   pointer and no focus — a card under the cursor would end the hover that
+   opened it. */
+.part-preview {
+  position: fixed;
+  z-index: 70;
+  width: 220px;
+  padding: 8px 8px 9px;
+  border: 1px solid rgba(147, 163, 182, 0.26);
+  border-radius: 8px;
+  /* One step above the raised row colour, because the card has to read as a
+     layer over the table, not as another row of it. */
+  background: #1a2431;
+  box-shadow: 0 18px 38px rgba(0, 0, 0, 0.66), 0 3px 8px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  /* Hidden by visibility, so the card keeps its box between hovers: the canvas
+     inside must not be resized to nothing and back on every open. */
+  visibility: hidden;
+  opacity: 0;
+}
+
+.part-preview.is-open {
+  visibility: visible;
+  opacity: 1;
+}
+
+/* The caret points at the pointer's corner: the card is anchored to a row, and
+   an arrow is what makes "this one" unambiguous when a screen holds eight rows
+   with the same name. It flips with the card. */
+.part-preview::before {
+  content: '';
+  position: absolute;
+  top: -5.5px;
+  left: 16px;
+  width: 10px;
+  height: 10px;
+  background: var(--panel-raised);
+  border-left: 1px solid rgba(147, 163, 182, 0.24);
+  border-top: 1px solid rgba(147, 163, 182, 0.24);
+  transform: rotate(45deg);
+}
+
+.part-preview[data-side='above']::before {
+  top: auto;
+  bottom: -5.5px;
+  border-left: none;
+  border-top: none;
+  border-right: 1px solid rgba(147, 163, 182, 0.24);
+  border-bottom: 1px solid rgba(147, 163, 182, 0.24);
+}
+
+/* The box is sized before the first frame exists: a card that grew when the
+   render arrived would jump under the pointer. */
+.part-preview-media {
+  position: relative;
+  /* Square on purpose: the renderer's drawing buffer is the size luma.gl
+     configures, and a box whose aspect differs from the buffer would stretch
+     the part. A square box matches it whatever the backend decides. */
+  aspect-ratio: 1 / 1;
+  border-radius: 5px;
+  overflow: hidden;
+  background: radial-gradient(120% 100% at 50% 0%, #26313f 0%, #111821 76%);
+}
+
+/* Absolute, not in flow: a percentage height on a block child of an
+   aspect-ratio box is circular, and the canvas would collapse to its 1 x 1
+   default before the renderer ever sized it. */
+.part-preview-media canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* The previous part's frame stays up until this one is drawn; veiling it is
+   what stops the old picture from being read as the new row's. */
+.part-preview-media.is-loading canvas {
+  opacity: 0.22;
+}
+
+.part-preview-media.is-loading::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 20%, rgba(147, 163, 182, 0.1) 50%, transparent 80%);
+  animation: part-preview-wait 1.1s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .part-preview-media.is-loading::after {
+    animation: none;
+    background: rgba(147, 163, 182, 0.06);
+  }
+}
+
+@keyframes part-preview-wait {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+/* Nothing to draw. The frame stays, marked as empty: a card that collapsed to
+   its caption reads as a broken image, and the operator is owed the reason. */
+/* Above the canvas, which is appended after these and would otherwise paint
+   over both the placeholder and the size tag. */
+.part-preview-placeholder {
+  position: absolute;
+  z-index: 1;
+  inset: 9px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 6px 10px;
+  border: 1px dashed rgba(147, 163, 182, 0.28);
+  border-radius: 4px;
+  color: var(--text-dim);
+  font-size: 11px;
+  text-align: center;
+}
+
+.part-preview-placeholder[hidden] {
+  display: none;
+}
+
+.part-preview-caption {
+  padding: 7px 2px 0;
+}
+
+/* Two lines, then the ellipsis: a CAD label runs to sixty characters, and the
+   part it names is what the operator came here to identify. */
+.part-preview-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.38;
+  color: var(--text);
+}
+
+/* The two identifiers, on one line: the occurrence id says which one, the
+   bounding size says which size — six flanges of one shape differ only in it. */
+.part-preview-occ {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 3px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: 0.2px;
+  /* Dim, not muted: at 10 px the muted grey falls below a readable contrast
+     against the panel, and the id is the half of the caption that identifies
+     the part. */
+  color: var(--text-dim);
+}
+
+/* On the picture, bottom-left, the way a CAD viewport labels a selection. */
+.part-preview-size {
+  position: absolute;
+  z-index: 1;
+  left: 8px;
+  bottom: 8px;
+  padding: 2px 6px;
+  border: 1px solid rgba(147, 163, 182, 0.2);
+  border-radius: 4px;
+  background: rgba(10, 13, 17, 0.74);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.2px;
+  color: var(--text);
+}
+
+.part-preview-size[hidden] {
+  display: none;
+}
+
+.part-preview-note {
+  margin: 5px 2px 0;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text-dim);
+}
+
+.part-preview-note[hidden] {
+  display: none;
 }
 
 /* Click-to-copy: dashed underline says "this text is actionable" without

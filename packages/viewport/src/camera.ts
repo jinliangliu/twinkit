@@ -9,6 +9,7 @@
  * Angles are degrees. Yaw 0 puts the camera on +Z looking back at the origin,
  * which is the "front" of a model authored the usual way.
  */
+import type { Box } from '@twinkit/core';
 import type { Vec3 } from '@twinkit/protocol';
 
 /** Named camera directions. `iso` is the true isometric angle (35.264° / 45°). */
@@ -27,6 +28,92 @@ export const VIEW_ANGLES: Readonly<Record<StandardView, { yaw: number; pitch: nu
 
 /** Vertical field of view. Half a right angle reads as "neutral" for machinery. */
 export const FOV = Math.PI / 4;
+
+/** How much air a framed fit leaves around the model, in bounding radii. */
+export const FIT_MARGIN = 1.3;
+
+/**
+ * Distance from which a sphere of `radius` fits the view.
+ *
+ * The vertical field of view is fixed, so on a portrait viewport the horizontal
+ * one is the narrower: fitting the height alone would crop the model's sides in
+ * a tall, narrow panel.
+ */
+export function fitDistance(radius: number, aspect: number, margin = FIT_MARGIN): number {
+  const tanHalf = Math.tan(FOV / 2);
+  return (radius / Math.min(tanHalf, tanHalf * Math.max(0.05, aspect))) * margin;
+}
+
+/**
+ * The orbit a thumbnail is taken from: the box's own centre, isometric, and
+ * framed on the box rather than on its bounding sphere.
+ *
+ * A sphere fit is what a full-screen viewport wants, but it is wrong for a
+ * thumbnail of a long part: a 100 x 100 x 3 gasket has a sphere radius set by
+ * its diagonal, so it fills a third of the card while the card is mostly empty.
+ * Here the eight corners are placed in the camera's own basis and the distance
+ * is solved so that the outermost one sits exactly at the edge of the frustum —
+ * exact for a perspective camera, and tight for any proportion of part.
+ */
+export function thumbnailOrbit(box: Box, aspect: number, view: StandardView = 'iso'): OrbitState {
+  const { yaw, pitch } = VIEW_ANGLES[view];
+  const centre: Vec3 = [
+    (box.min[0] + box.max[0]) / 2,
+    (box.min[1] + box.max[1]) / 2,
+    (box.min[2] + box.max[2]) / 2,
+  ];
+  const half: Vec3 = [
+    Math.abs(box.max[0] - box.min[0]) / 2,
+    Math.abs(box.max[1] - box.min[1]) / 2,
+    Math.abs(box.max[2] - box.min[2]) / 2,
+  ];
+  // The corners are the extremes for an axis-aligned box under a linear map, so
+  // the eight of them cover every silhouette this fit has to clear.
+  const finite = [...half].every((value) => Number.isFinite(value) && value >= 0);
+  const span = finite ? Math.max(half[0], half[1], half[2]) : Number.NaN;
+  if (!(span > 0)) {
+    // A degenerate part — one millimetre across, or a box never measured — must
+    // not put the camera at its own surface.
+    return { target: centre, yaw, pitch, distance: 1 };
+  }
+
+  const rad = Math.PI / 180;
+  const cosYaw = Math.cos(yaw * rad);
+  const sinYaw = Math.sin(yaw * rad);
+  const cosPitch = Math.cos(pitch * rad);
+  const sinPitch = Math.sin(pitch * rad);
+  // The basis `eye()` implies: camera on +yaw/+pitch looking back at the target.
+  const forward: Vec3 = [-sinYaw * cosPitch, -sinPitch, -cosYaw * cosPitch];
+  const right: Vec3 = [cosYaw, 0, -sinYaw];
+  const up: Vec3 = [
+    right[1] * forward[2] - right[2] * forward[1],
+    right[2] * forward[0] - right[0] * forward[2],
+    right[0] * forward[1] - right[1] * forward[0],
+  ];
+
+  const tanHalf = Math.tan(FOV / 2);
+  const tanWidth = tanHalf * Math.max(0.05, aspect);
+  // Breathing room, applied to the box: a corner exactly on the frame edge
+  // reads as cropped.
+  const slack = 1.1;
+  let distance = 0;
+  for (const sx of [-1, 1]) {
+    for (const sy of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const offset: Vec3 = [sx * half[0] * slack, sy * half[1] * slack, sz * half[2] * slack];
+        // Depth is negative towards the camera: a corner nearer than the target
+        // is bigger on screen and pushes the camera further back.
+        const depth = offset[0] * forward[0] + offset[1] * forward[1] + offset[2] * forward[2];
+        const across = Math.abs(offset[0] * right[0] + offset[1] * right[1] + offset[2] * right[2]);
+        const above = Math.abs(offset[0] * up[0] + offset[1] * up[1] + offset[2] * up[2]);
+        // A point at distance d along the axis is on screen when across <= (d + depth) * tan.
+        distance = Math.max(distance, across / tanWidth - depth, above / tanHalf - depth);
+      }
+    }
+  }
+
+  return { target: centre, yaw, pitch, distance: Math.max(1e-3, distance) };
+}
 
 export interface OrbitState {
   target: Vec3;

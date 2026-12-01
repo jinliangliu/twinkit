@@ -43,7 +43,7 @@ import {
 import type { AssetManifestNode, Quat, Vec3 } from '@twinkit/protocol';
 
 import { loadViewportAsset, type LoadedAsset, type ViewportAsset } from './assets.js';
-import { FOV, OrbitCamera, type OrbitState, type StandardView } from './camera.js';
+import { FOV, FIT_MARGIN, fitDistance, OrbitCamera, type OrbitState, type StandardView } from './camera.js';
 import { createRenderDevice, type Backend } from './device.js';
 import { partColor, partIndex, pixelScale, STAGE_CLEAR_COLOR, STAGE_LIGHTING } from './look.js';
 import { SelectionOutline } from './outline.js';
@@ -108,22 +108,8 @@ interface Mounted {
   tint: readonly [number, number, number] | undefined;
 }
 
-/** The framed distance is this many bounding-sphere radii, so the model has air around it. */
-const FIT_MARGIN = 1.3;
 /** A click is a press that moved less than this many CSS pixels. */
 const CLICK_TOLERANCE = 4;
-
-/**
- * Distance from which a sphere of `radius` fits the view.
- *
- * The vertical field of view is fixed, so on a portrait viewport the
- * horizontal one is the narrower: fitting the height alone would crop the
- * model's sides in a tall, narrow panel.
- */
-function fitDistance(radius: number, aspect: number): number {
-  const tanHalf = Math.tan(FOV / 2);
-  return (radius / Math.min(tanHalf, tanHalf * Math.max(0.05, aspect))) * FIT_MARGIN;
-}
 
 export class Stage {
   readonly element: HTMLDivElement;

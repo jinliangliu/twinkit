@@ -9,6 +9,7 @@ import { formatCount, occurrenceCode, partDisplayName, type CatalogPart } from '
 import type { StudioApp } from '../app';
 import type { LibraryAsset } from '../library';
 import { badge, button, clear, el, formatBytes } from '../ui/dom';
+import { PartPreviewCard } from '../ui/part-preview';
 
 export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void {
   const { store } = app;
@@ -49,6 +50,10 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
     app.navigate(store.state.draft.nodes.length ? '#/assembly' : '#/assets');
   }, 'ghost');
   cancel.hidden = !app.creatingDocument;
+
+  // One card for the whole view: at most one part is hovered, and the renderer
+  // behind it holds a GPU device that must be released with the view.
+  const partPreview = new PartPreviewCard();
 
   const list = el('div', { class: 'asset-list' });
   const details = el('div', { class: 'asset-details' });
@@ -191,6 +196,11 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
     return control;
   }
 
+  /** `occ_…` in the row and in the hover card, from one rule. */
+  function occurrenceLabel(part: CatalogPart): string {
+    return part.id.startsWith('occ_') ? `occ_${occurrenceCode(part.id)}` : part.id;
+  }
+
   function partRow(entry: LibraryAsset, part: CatalogPart, query: string, depth: number): HTMLElement {
     const hasChildren = entry.manifest.nodes.some((node) => node.parentId === part.id);
     // One GLB node cannot be rendered twice: `publish` rejects a second
@@ -214,13 +224,13 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
     // A CAD export repeats names and writes `unnamed` where it has none, so the
     // occurrence id is the only thing that tells those rows apart. It gets its
     // own line: the name answers "what is it", the id answers "which one".
-    const occurrence = part.id.startsWith('occ_') ? `occ_${occurrenceCode(part.id)}` : part.id;
+    const occurrence = occurrenceLabel(part);
     const indent = depth > 0 ? { style: `padding-left:${depth * 12}px` } : {};
     const name = el('code', {});
     appendMarked(name, partDisplayName(entry, part), query);
     return el(
       'tr',
-      {},
+      { 'data-part-id': part.id },
       el(
         'td',
         {},
@@ -308,6 +318,39 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
       clearFilter.hidden = !query;
     };
 
+    // Delegated, and on the body rather than the rows: the table is redrawn on
+    // every filter keystroke, and per-row listeners would die with the rows.
+    const rowOf = (event: Event): HTMLElement | undefined => {
+      const target = event.target;
+      if (!(target instanceof Element)) return undefined;
+      return target.closest<HTMLElement>('tr[data-part-id]') ?? undefined;
+    };
+    const rowPart = (event: Event): CatalogPart | undefined => {
+      const id = rowOf(event)?.getAttribute('data-part-id');
+      return id ? parts.find((item) => item.id === id) : undefined;
+    };
+    body.addEventListener('pointerover', (event) => {
+      const part = rowPart(event);
+      if (!part) {
+        partPreview.hide();
+        return;
+      }
+      partPreview.hover(
+        {
+          asset: entry,
+          nodeId: part.id,
+          label: partDisplayName(entry, part),
+          occurrence: occurrenceLabel(part),
+        },
+        event,
+        rowOf(event),
+      );
+    });
+    body.addEventListener('pointermove', (event) => partPreview.move(event, rowOf(event)));
+    // A grace, not an immediate hide: crossing the gap between two rows would
+    // otherwise flash the card off and on for every row the pointer passes.
+    body.addEventListener('pointerleave', () => partPreview.leave());
+
     input.addEventListener('input', () => {
       partFilter = input.value;
       draw();
@@ -319,6 +362,11 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
       {},
       el('h3', { class: 'section-title', text: `Parts (${parts.length})` }),
       el('div', { class: 'parts-filter' }, input, count, clearFilter),
+      // A hover-only affordance is found by accident, and this one answers
+      // "which of these thirty `unnamed` rows is the flange". It gets its own
+      // line, above the binding rule, because it says what the table can do
+      // rather than how to read it.
+      el('p', { class: 'parts-hover-hint', text: 'Hover a row to see the part before you add it.' }),
       el('p', {
         class: 'muted note parts-hint',
         text: 'Bind by the occ_… id under each name, not the name: CAD labels repeat, and some parts are only called “unnamed”.',
@@ -342,6 +390,9 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
   }
 
   function renderDetails(): void {
+    // The panel is rebuilt here, so a card left open would describe a row that
+    // no longer exists.
+    partPreview.hide();
     clear(details);
     const entry = store.state.catalog.find((item) => item.assetId === selectedId);
 
@@ -427,7 +478,7 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
   renderList();
   renderDetails();
 
-  return store.subscribe(() => {
+  const unsubscribe = store.subscribe(() => {
     // Draft edits and selection changes should not replace the card buttons:
     // doing so steals focus mid-interaction. Only a catalog swap needs a
     // fresh list.
@@ -443,4 +494,9 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
     }
     renderDetails();
   });
+
+  return () => {
+    unsubscribe();
+    partPreview.destroy();
+  };
 }

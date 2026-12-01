@@ -84,3 +84,18 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
+
+/**
+ * A part's bounding size, in millimetres.
+ *
+ * Millimetres because that is what the drawing and the standard are in: a
+ * DN80 flange is "200 mm", not "0.2 m", and rounding metres to two decimals
+ * would turn a gasket's 8 mm into 0.01. The numbers come from the geometry, so
+ * they also distinguish the six same-shaped flanges of different bores.
+ */
+export function formatDimensions(size: readonly number[] | undefined): string {
+  if (!size || size.length < 3) return '';
+  const mm = size.slice(0, 3).map((value) => (Number.isFinite(value) ? Math.round(value * 1000) : undefined));
+  if (mm.some((value) => value === undefined)) return '';
+  return `${mm.join(' × ')} mm`;
+}

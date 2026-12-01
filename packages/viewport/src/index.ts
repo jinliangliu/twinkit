@@ -16,12 +16,15 @@ export {
   clampPitch,
   DISTANCE_RANGE,
   easeInOutCubic,
+  FIT_MARGIN,
+  fitDistance,
   FOV,
   HOME_ORBIT,
   OrbitCamera,
   ORBIT_SENSITIVITY,
   PITCH_RANGE,
   shortestAngleDelta,
+  thumbnailOrbit,
   VIEW_ANGLES,
   ZOOM_SENSITIVITY,
 } from './camera.js';
@@ -46,6 +49,9 @@ export type { StageLayout, StageLight } from './look.js';
 
 export { projectOnScreen, rayBox, subtreeBounds, transformBox, unproject, viewRay } from './picking.js';
 export type { ViewRay, WorldBox } from './picking.js';
+
+export { PartPreview } from './preview.js';
+export type { PartPreviewOptions, PreviewResult } from './preview.js';
 
 export { SelectionOutline } from './outline.js';
 export { StageGround } from './stage-ground.js';
