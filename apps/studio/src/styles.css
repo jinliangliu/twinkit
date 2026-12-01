@@ -170,10 +170,89 @@ h4 {
 }
 
 .view-workspace {
+  position: relative;
   display: grid;
-  grid-template-columns: 270px minmax(0, 1fr) 348px;
+  /* `--tree-w` is written by the divider; the fallback is what a fresh profile
+     gets. 320 px is the width at which an imported CAD name still shows a word
+     and its occurrence code at once. */
+  grid-template-columns: var(--tree-w, 320px) minmax(0, 1fr) 348px;
   gap: 1px;
   background: var(--line);
+}
+
+/* The seam between the tree and the stage. Nine pixels of grab area over a one
+   pixel line: wide enough to hit, narrow enough not to eat the stage. */
+.panel-splitter {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--tree-w, 320px);
+  width: 9px;
+  margin-left: -4px;
+  z-index: 6;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+/* A grip, not just a seam. A one-pixel line running the height of the panel is
+   the border of a panel; three short ticks in the middle of it are a handle
+   someone will try to drag — and this column is worth dragging. */
+.panel-splitter::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 3px;
+  width: 3px;
+  height: 34px;
+  margin-top: -17px;
+  border-radius: 2px;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(148, 163, 184, 0.55) 0 3px,
+    transparent 3px 8px
+  );
+  opacity: 0.55;
+  transition: opacity 120ms ease;
+}
+
+.panel-splitter::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 1px;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.panel-splitter:hover::after,
+.panel-splitter:focus-visible::after,
+.panel-splitter.is-dragging::after {
+  opacity: 0.5;
+}
+
+.panel-splitter:hover::before,
+.panel-splitter:focus-visible::before,
+.panel-splitter.is-dragging::before {
+  opacity: 1;
+  background: repeating-linear-gradient(
+    to bottom,
+    var(--accent) 0 3px,
+    transparent 3px 8px
+  );
+}
+
+.panel-splitter:focus-visible {
+  /* The accent line alone is a one-pixel focus ring. */
+  background: rgba(79, 209, 197, 0.1);
+  outline: none;
+}
+
+body.is-resizing {
+  cursor: col-resize;
+  user-select: none;
 }
 
 .view-library {
@@ -212,7 +291,12 @@ h4 {
   text-transform: uppercase;
   color: var(--text-dim);
   white-space: nowrap;
-  flex: none;
+  /* The title gives way before the buttons do: a clipped panel title is
+     cosmetic, a clipped destructive button is a control that vanished. */
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .panel-head-actions {
@@ -406,6 +490,12 @@ h4 {
 .tree-search-bar.is-filtering .tree-result-count {
   color: var(--accent);
   font-weight: 600;
+}
+
+/* "0 matches" is a result the operator has to act on, not a badge of success:
+   amber, the same tone the tree uses for "this is out of the scene". */
+.tree-search-bar.is-filtering .tree-result-count.is-none {
+  color: var(--warn);
 }
 
 .tree-match {
@@ -960,6 +1050,14 @@ h4 {
   margin-top: 2px;
 }
 
+/* The tree can now be dragged to 700 px, and a short message pinned to its left
+   edge reads as a field that failed to load. Capped and centred, it reads as the
+   state of the tree — narrower panels are unaffected, the cap is above them. */
+.tree-body > .empty-state.small {
+  max-width: 300px;
+  margin: 18px auto 0;
+}
+
 .empty-state pre {
   background: #0a0f14;
   border: 1px solid var(--line);
@@ -1005,7 +1103,9 @@ h4 {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 6px;
+  /* Four, not six: seven gaps in a row is twenty-eight pixels, which is the
+     difference between `asme_b16_…` and `asme_…`. */
+  gap: 4px;
   height: 26px;
   margin: 0 6px;
   padding-right: 4px;
@@ -1037,13 +1137,16 @@ h4 {
 
 .tree-guides i {
   position: relative;
-  width: 18px;
+  /* 15 px a level, not 18: a three-deep CAD branch spent 54 px on rails before
+     the name started, and the rails are the one thing that can be thinner
+     without losing the hierarchy. */
+  width: 15px;
 }
 
 .tree-guides i::before {
   content: '';
   position: absolute;
-  left: 9px;
+  left: 7px;
   top: 0;
   bottom: 0;
   width: 1px;
@@ -1150,6 +1253,28 @@ h4 {
 .tree-code.is-match {
   color: var(--accent);
   background: rgba(79, 209, 197, 0.18);
+}
+
+/* A folded module that is hiding something. Amber, like the closed eye it
+   stands in for, and a count rather than a dot: "something in here is gone" is
+   not enough to act on, "twelve rows are gone" is. */
+.tree-folded-out {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  height: 16px;
+  /* Eight pixels either side: it is a count, not a third button, and it sits
+     next to a closed eye that is one. */
+  margin: 0 4px;
+  padding: 0 4px 0 3px;
+  border-radius: 3px;
+  color: var(--warn);
+  background: rgba(243, 185, 95, 0.14);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  line-height: 1;
+  letter-spacing: 0.2px;
 }
 
 .tree-row.is-selected .tree-code {
@@ -1262,6 +1387,15 @@ h4 {
 .tree-row.is-out .tree-eye {
   opacity: 1;
   color: var(--warn);
+}
+
+/* ...unless it cannot be clicked. Inside an isolation every row is out and
+   none of them was switched off one by one; an amber eye on all five hundred
+   reads as five hundred decisions to review. Muted and faint says "out of the
+   scene, not your doing", which is what the footer then explains. */
+.tree-row.is-out .tree-eye:disabled {
+  color: var(--muted);
+  opacity: 0.45;
 }
 
 /* Reads like the collapsed hint but quieter: this is a state to undo, not a
@@ -1651,6 +1785,15 @@ input[type="number"].input {
   gap: 6px;
 }
 
+/* A destructive action gets its own line: it never shares a row that can grow
+   a word (Hide → Show, Isolate → Exit isolation) and shove it downwards. The
+   rule above it makes the gap a boundary rather than a spacing accident. */
+.button-row.is-destructive {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
+}
+
 /* The import control is driven by a button, so the native input never shows. */
 .file-picker {
   display: none;
@@ -1965,7 +2108,7 @@ input[type="number"].input {
 
 @media (max-width: 1180px) {
   .view-workspace {
-    grid-template-columns: 220px minmax(0, 1fr) 300px;
+    grid-template-columns: var(--tree-w, 220px) minmax(0, 1fr) 300px;
   }
   .field {
     grid-template-columns: 78px minmax(0, 1fr);

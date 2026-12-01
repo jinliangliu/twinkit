@@ -75,14 +75,10 @@ export function withDescendants(
   ids: Iterable<string>,
   parentOf: ReadonlyMap<string, string | undefined>,
 ): Set<string> {
-  const children = new Map<string, string[]>();
-  for (const [id, parentId] of parentOf) {
-    if (!parentId) continue;
-    const list = children.get(parentId);
-    if (list) list.push(id);
-    else children.set(parentId, [id]);
-  }
+  return expand(ids, childIndex(parentOf));
+}
 
+function expand(ids: Iterable<string>, children: Map<string, string[]>): Set<string> {
   const hidden = new Set<string>();
   const stack: string[] = [];
   for (const id of ids) {
@@ -99,6 +95,72 @@ export function withDescendants(
     }
   }
   return hidden;
+}
+
+/** What a set of hidden ids actually took out of the scene. */
+export interface HiddenSummary {
+  /** Every node that left: the ids given, plus everything under them. */
+  ids: Set<string>;
+  /** How many of those are parts — leaves, the things that have geometry. */
+  parts: number;
+  /** How many are sub-assemblies, which is why `parts` can exceed the clicks. */
+  modules: number;
+  /** Hidden nodes strictly below an ancestor. A folded row asks this. */
+  under: Map<string, number>;
+}
+
+/**
+ * Count what a hide actually removed, not how many times someone clicked.
+ *
+ * The eye on a module row is one click and forty parts leave the viewport. A
+ * footer that reports "1 part hidden" next to a viewport missing a sub-assembly
+ * is a lie the operator has to debug, and a folded module row gives no sign at
+ * all that its contents are gone — the rows that would have said so are the
+ * ones being folded away. Hence a summary that distinguishes parts from
+ * modules, and a per-ancestor count for the rows that are not on screen.
+ */
+export function summarizeHidden(
+  ids: Iterable<string>,
+  parentOf: ReadonlyMap<string, string | undefined>,
+): HiddenSummary {
+  const children = childIndex(parentOf);
+  const hidden = expand(ids, children);
+
+  let parts = 0;
+  let modules = 0;
+  for (const id of hidden) {
+    if ((children.get(id)?.length ?? 0) > 0) modules += 1;
+    else parts += 1;
+  }
+
+  const under = new Map<string, number>();
+  for (const id of hidden) {
+    // A node counts towards each ancestor once, and a broken parent chain stops
+    // at the cycle instead of running forever.
+    const seen = new Set<string>([id]);
+    let cursor = parentOf.get(id);
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor);
+      under.set(cursor, (under.get(cursor) ?? 0) + 1);
+      cursor = parentOf.get(cursor);
+    }
+  }
+
+  return { ids: hidden, parts, modules, under };
+}
+
+/** parentId → its children, built once per call and shared by the walks below. */
+function childIndex(
+  parentOf: ReadonlyMap<string, string | undefined>,
+): Map<string, string[]> {
+  const children = new Map<string, string[]>();
+  for (const [id, parentId] of parentOf) {
+    if (!parentId) continue;
+    const list = children.get(parentId);
+    if (list) list.push(id);
+    else children.set(parentId, [id]);
+  }
+  return children;
 }
 
 function centerAndRadius(bounds: Box | undefined): { center: Vec3; radius: number } {

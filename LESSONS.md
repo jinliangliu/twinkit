@@ -246,6 +246,30 @@ GPU readback 能到三角形精度，但要额外 framebuffer 和一次管线停
 
 ---
 
+## 十、布局与拖拽
+
+**1. 可拖的分栏要把 grid 的 `gap` 算进上限**
+症状：断言"视口不低于 380px"，实测 378，差 2px。
+原因：`clientWidth - inspector - 380` 少算了三列之间两个 1px 的缝。
+做法：上限用"右侧列 + 缝"的实测值（`getBoundingClientRect().width + 2`），别拿 CSS 里的数字凑。
+
+**2. 9px 的分隔条必须 `setPointerCapture`**
+症状：拖快一点，光标一离开分隔条，画面开始旋转——拖拽变成了相机操作。
+原因：`pointermove` 只绑在分隔条上，指针移出后就收不到了。
+做法：`pointerdown` 里 `setPointerCapture`，`pointermove` 先查 `hasPointerCapture` 再处理。
+
+**3. 首次 `apply` 时 `clientWidth` 还是 0**
+症状：新开的窗口树栏只有最小宽度。
+原因：分隔条在视图挂进文档之前就设了宽度，`clientWidth - reserve - min` 算出负数，被 `Math.max(min, …)` 夹到最小。
+做法：`clientWidth === 0` 时不夹、只记愿望值，交给 `ResizeObserver` 在布局后补一次。反过来也要紧：窗口变窄时**夹应用值，不改愿望值**，否则缩一次窗口就把用户选的宽度永久写小了。
+
+**4. "名字被截断"要看 `scrollWidth > clientWidth`，不要看 `nameBox` 小**
+症状：量到某层名字只有 27px，判定"只剩 4 个字"；另一层 `nameBox` 44px 却并没被截。
+原因：`flex: 0 1 auto` 的名字只占内容宽度，短的 `unnamed` 本来就 44px。真正的饥饿是"需要 183px、拿到 115px"。
+做法：统计 `scrollWidth - clientWidth` 的分布，按深度分组看谁被截了多少。
+
+---
+
 ## 改完一个功能的检查单
 
 1. `pnpm -r build`（含 apps；docs 被 safe-delete 拦住时先清 `.vitepress/.temp`）

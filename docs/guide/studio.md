@@ -50,6 +50,25 @@ of the tree names how many are out and offers `Show all`. `H` hides the selected
 brings everything back, and `I` isolates it: the part and the modules it lives in stay, everything
 else goes, and the camera reframes on what is left. The same keys work in the viewer.
 
+That strip counts **parts, not clicks**. One eye on a sub-assembly is forty parts missing from the
+viewport, and "1 part hidden" beside a hole in the model sends the operator looking for the other
+thirty-nine; the second line therefore says *"1 module hidden, with everything under it"* whenever a
+module was involved. A folded row carries the same count itself — an amber eye and a number at the end
+of the row — because the rows that would have shown their own closed eyes are exactly the ones the
+fold took away. During an isolation the eyes of the five hundred rows that went are **muted and
+disabled**: nobody closed them one by one, the footer already says what happened, and a screen of
+amber switches reads as five hundred decisions to review. `I` and `Show all` are the way out of an
+isolation, not the individual eyes. The status bar keeps counting the **document** — `ready: 542
+nodes` is what a publish would write and hiding never changes it — so the viewport's own count lives
+in the tree footer, next to the eyes that produced it.
+
+The three columns are not fixed: the divider between the tree and the viewport drags (double-click
+returns it, `←`/`→` move it when it has focus, and the width is remembered). It ships at 320 px rather
+than the 270 it had: at 270 a three-deep branch spent 54 px on its rails and 51 px on the occurrence
+code, which left four characters of a name that needs twenty-eight — a 500-part export is full of
+`asme_b16_5_flange_welding_neck_class_150_…`, and the tree is where those names are read. Dragging it
+never squeezes the viewport past 380 px.
+
 The camera orbits, zooms and pans, the three gestures a CAD viewer is expected to answer. Left-drag
 orbits around the look-at point, the wheel zooms, and **middle-drag, right-drag or `Shift`+left-drag**
 pan: the assembly follows the pointer, so a run of pipe can be followed across the screen without

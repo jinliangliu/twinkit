@@ -6,6 +6,7 @@ import {
   obliqueNearPlane,
   sectionPlaneInView,
   sectionPlanePosition,
+  summarizeHidden,
   toZeroToOneClip,
   unionBoxes,
   withDescendants,
@@ -244,4 +245,47 @@ test('a cycle in the parent map cannot hang the expansion', () => {
     ['b', 'a'],
   ]);
   assert.deepEqual([...withDescendants(['a'], parentOf)].sort(), ['a', 'b']);
+});
+
+test('the summary counts parts, not clicks', () => {
+  // root ─┬─ body ─┬─ flange
+  //       │        └─ gasket
+  //       └─ panel
+  const parentOf = new Map([
+    ['root', undefined],
+    ['body', 'root'],
+    ['flange', 'body'],
+    ['gasket', 'body'],
+    ['panel', 'root'],
+  ]);
+
+  // One click on the module: three nodes leave the scene, two of them parts.
+  const module = summarizeHidden(['body'], parentOf);
+  assert.equal(module.parts, 2);
+  assert.equal(module.modules, 1);
+  assert.deepEqual([...module.ids].sort(), ['body', 'flange', 'gasket']);
+  // A folded `root` row has to be able to say that three rows are gone below it.
+  assert.equal(module.under.get('root'), 3);
+  assert.equal(module.under.get('body'), 2);
+
+  // A leaf is one part and no module — the footer wording turns on this.
+  const leaf = summarizeHidden(['panel'], parentOf);
+  assert.deepEqual([leaf.parts, leaf.modules], [1, 0]);
+  assert.equal(leaf.under.get('root'), 1);
+
+  assert.deepEqual([summarizeHidden([], parentOf).parts, summarizeHidden([], parentOf).modules], [0, 0]);
+});
+
+test('a summary of a cycle terminates', () => {
+  const parentOf = new Map([
+    ['a', 'b'],
+    ['b', 'a'],
+  ]);
+  const summary = summarizeHidden(['a'], parentOf);
+  assert.deepEqual([...summary.ids].sort(), ['a', 'b']);
+  assert.equal(summary.parts, 0);
+  assert.equal(summary.modules, 2);
+  // Neither node is "below" the other by more than one hop; the walk stops.
+  assert.equal(summary.under.get('a'), 1);
+  assert.equal(summary.under.get('b'), 1);
 });

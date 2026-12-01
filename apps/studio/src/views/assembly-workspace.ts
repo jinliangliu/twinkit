@@ -27,7 +27,9 @@ import {
   conjugateQuaternion,
   rotateVectorByQuaternion,
   sampleMotionClip,
+  summarizeHidden,
 } from '@twinkit/core';
+import type { HiddenSummary } from '@twinkit/core';
 import { parseAssemblyDefinition } from '@twinkit/protocol';
 import type { MotionEasing, Vec3 } from '@twinkit/protocol';
 
@@ -38,6 +40,7 @@ import { confirmPopover } from '../ui/confirm';
 import { deleteDocument } from '../ui/document-actions';
 import { badge, button, clear, el, field, numberInput, selectInput } from '../ui/dom';
 import { eyeIcon, trashIcon } from '../ui/icons';
+import { columnResizer } from '../ui/splitter';
 
 const EASE_OPTIONS: readonly { value: MotionEasing; label: string }[] = [
   { value: 'linear', label: 'linear' },
@@ -417,30 +420,52 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     foldAllLabel,
   );
 
-  root.append(
+  const workspace = el(
+    'div',
+    { class: 'view view-workspace' },
     el(
-      'div',
-      { class: 'view view-workspace' },
+      'aside',
+      { class: 'panel panel-tree' },
       el(
-        'aside',
-        { class: 'panel panel-tree' },
-        el(
-          'header',
-          { class: 'panel-head' },
-          el('h2', { text: 'Scene tree' }),
-          // Destructive last: away from the title, where the eye lands first.
-          el('div', { class: 'panel-head-actions' }, foldAllButton, browseButton, clearNodesButton),
-        ),
-        treeSearchBar,
-        treeBody,
-        // A footer, not a strip stuck inside the scroller: pinned to the bottom
-        // of the panel it never covers the row it is talking about.
-        treeOutHint,
+        'header',
+        { class: 'panel-head' },
+        el('h2', { text: 'Scene tree' }),
+        // Destructive last: away from the title, where the eye lands first.
+        el('div', { class: 'panel-head-actions' }, foldAllButton, browseButton, clearNodesButton),
       ),
-      el('section', { class: 'panel panel-stage' }, stage, overlay),
-      el('aside', { class: 'panel panel-inspector' }, inspector, previewDock),
+      treeSearchBar,
+      treeBody,
+      // A footer, not a strip stuck inside the scroller: pinned to the bottom
+      // of the panel it never covers the row it is talking about.
+      treeOutHint,
     ),
+    el('section', { class: 'panel panel-stage' }, stage, overlay),
+    el('aside', { class: 'panel panel-inspector' }, inspector, previewDock),
   );
+
+  // The tree, the viewport and the inspector share one row; the first column is
+  // the one with rows in it, so it is the one that has to be resizable.
+  workspace.append(
+    columnResizer({
+      container: workspace,
+      cssVar: '--tree-w',
+      storageKey: 'twinkit.studio.treeWidth.v1',
+      fallback: 320,
+      // 300 is the width at which the panel still has its own name: narrower,
+      // the header title was the first thing to go ("SCENE TR…") while the two
+      // buttons beside it kept their full labels, which reads as a broken
+      // layout rather than a narrow panel. It is also the width below which the
+      // bin used to be pushed past the edge and clipped out of existence.
+      min: 300,
+      // Everything the divider is not allowed to squeeze: the inspector plus the
+      // two 1 px seams of `.view-workspace`. Measured, not assumed — the
+      // inspector narrows with the window.
+      reserve: () => (inspector.getBoundingClientRect().width || 348) + 2,
+      minViewport: 380,
+      label: 'Resize the scene tree',
+    }),
+  );
+  root.append(workspace);
 
   // ---------------------------------------------------------------- viewport
 
@@ -1113,7 +1138,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     return span;
   }
 
-  function treeRows(): HTMLElement[] {
+  function treeRows(summary: HiddenSummary): HTMLElement[] {
     const { draft, selectedId } = store.state;
     const filter = matchingNodeIds(treeView.query);
     const byParent = new Map<string | undefined, DraftNode[]>();
@@ -1232,11 +1257,20 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         const query = treeView.query.trim().toLowerCase();
         const codeHit = Boolean(code && query && node.assetNodeId?.toLowerCase().includes(query));
 
-        const selfHidden = hidden.has(node.id);
+        // An isolation hides five hundred rows in one act. Those rows are in
+        // the hidden set, but nobody closed their eyes one by one, and a screen
+        // of amber eyes reads as five hundred problems to fix. They are out
+        // because the operator asked for one part, and the footer is where that
+        // is answered — the row only needs to look out, not switched off.
+        const byIsolation = isolated !== undefined && hidden.has(node.id);
+        const selfHidden = hidden.has(node.id) && !byIsolation;
         // A part inside a hidden module is out of the scene without an eye of
         // its own: the row says so, and the eye explains it rather than
         // offering a click that would change nothing on screen.
-        const inheritedHidden = parentHidden;
+        const inheritedHidden = parentHidden || byIsolation;
+        // Only a folded row needs the badge: unfolded, the hidden rows below it
+        // are on screen with their own closed eyes.
+        const foldedOut = hasChildren && isFolded ? summary.under.get(node.id) ?? 0 : 0;
         const row = el(
           'div',
           {
@@ -1266,15 +1300,31 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
           // unreadable. The name shrinks (ellipsis) before the code gives way.
           code ? el('code', { class: `tree-code${codeHit ? ' is-match' : ''}`, title: `Occurrence ${node.assetNodeId}`, text: code }) : null,
           el('span', { class: 'tree-badges' }, ...dots),
+          // Folding a module away hides the rows that would have shown what is
+          // missing inside it, so the folded row carries the count itself: the
+          // viewport has a hole in it and the tree must be able to explain it.
+          foldedOut > 0
+            ? el(
+                'span',
+                {
+                  class: 'tree-folded-out',
+                  title: `${foldedOut} ${foldedOut === 1 ? 'row is' : 'rows are'} hidden inside ${node.id}`,
+                },
+                eyeIcon(false, 11),
+                el('span', { text: String(foldedOut) }),
+              )
+            : null,
           (() => {
             const eye = el('button', {
               class: `tree-eye${selfHidden ? ' is-off' : ''}`,
               type: 'button',
-              title: inheritedHidden
-                ? `Hidden with its parent — show that to bring this back`
-                : selfHidden
-                  ? `Show ${node.id}`
-                  : `Hide ${node.id}`,
+              title: byIsolation
+                ? `Hidden by the isolation — press I to bring everything back`
+                : inheritedHidden
+                  ? `Hidden with its parent — show that to bring this back`
+                  : selfHidden
+                    ? `Show ${node.id}`
+                    : `Hide ${node.id}`,
               'aria-label': selfHidden ? `Show ${node.id}` : `Hide ${node.id}`,
               'aria-pressed': String(selfHidden),
             });
@@ -1352,6 +1402,22 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     return ids;
   }
 
+  /** The parent links, in the shape the core tree walks take. */
+  function parentMap(): Map<string, string | undefined> {
+    return new Map(store.state.draft.nodes.map((node) => [node.id, node.parentId]));
+  }
+
+  /**
+   * What the eyes actually took out of the scene.
+   *
+   * One click can be forty parts, and the viewport is the only place that shows
+   * it; both the footer and the folded rows read from this one count so they
+   * cannot disagree about how much is gone.
+   */
+  function outOfScene(): HiddenSummary {
+    return summarizeHidden(hidden, parentMap());
+  }
+
   function applyHidden(): void {
     // The stage expands a module into its parts; the document is the only place
     // that knows what hangs under it.
@@ -1402,10 +1468,14 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
    * is a viewing choice about a module, the other is a part someone switched
    * off. "Still in the document" belongs to the second and is wrong for the
    * first — nothing was ever taken out of it.
+   *
+   * The number is parts, not clicks. Hiding a module is one click and forty
+   * parts leave the viewport; a footer reading "1 part hidden" beside a missing
+   * sub-assembly sends the operator looking for the other thirty-nine.
    */
-  function renderOutHint(): void {
-    const count = hidden.size;
-    if (count === 0 && isolated === undefined) {
+  function renderOutHint(summary: HiddenSummary): void {
+    const { parts, modules } = summary;
+    if (parts === 0 && modules === 0 && isolated === undefined) {
       treeOutHint.hidden = true;
       treeOutHint.replaceChildren();
       return;
@@ -1416,6 +1486,8 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       ? undefined
       : store.state.draft.nodes.find((node) => node.id === isolated);
     const isolateLabel = isolatedNode ? idParts(isolatedNode).label : isolated ?? '';
+    const partText = `${parts} ${parts === 1 ? 'part' : 'parts'}`;
+    const moduleText = `${modules} ${modules === 1 ? 'module' : 'modules'}`;
     treeOutHint.hidden = false;
     treeOutHint.replaceChildren(
       el(
@@ -1423,7 +1495,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         { class: 'tree-out-line' },
         el('strong', {
           text: isolated === undefined
-            ? `${count} ${count === 1 ? 'part' : 'parts'} hidden`
+            ? `${partText} out of the scene`
             : `Isolated to ${isolateLabel}`,
           title: isolated ?? undefined,
         }),
@@ -1431,9 +1503,13 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       ),
       el('span', {
         class: 'muted',
-        text: isolated === undefined
-          ? 'Still in the document.'
-          : `${count} ${count === 1 ? 'part' : 'parts'} hidden by the isolation.`,
+        text: isolated !== undefined
+          ? parts === 0
+            ? 'Nothing else was in the scene.'
+            : `${partText} hidden by the isolation.`
+          : modules > 0
+            ? `${moduleText} hidden, with everything under ${modules === 1 ? 'it' : 'them'}. Still in the document.`
+            : 'Still in the document.',
       }),
     );
   }
@@ -1445,6 +1521,10 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     isolated = undefined;
     viewport?.showAllNodes();
     renderTree();
+    // The isolation is also a line in the inspector ("Exit isolation (I)"). It
+    // is view state, so nothing in the store fires and the button would keep
+    // offering to leave a state that has already been left.
+    renderInspector();
     // Isolating reframed the camera onto one part; leaving it has to hand the
     // assembly back, or the operator is left staring at a close-up of a flange
     // with no idea that everything is visible again.
@@ -1463,6 +1543,9 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       for (const id of hidden) if (!live.has(id)) hidden.delete(id);
       if (isolated && !live.has(isolated)) isolated = undefined;
     }
+    // Counted once per render: the footer, the folded rows and the empty state
+    // all quote the same numbers.
+    const summary = outOfScene();
     // Nothing to clear is the one state where the button must not be offered;
     // set here, before the early return for the empty document. Folding an
     // empty tree is equally pointless. Disabled rather than hidden: the header
@@ -1470,11 +1553,15 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     clearNodesButton.disabled = total === 0;
     foldAllButton.disabled = total === 0;
 
-    // Filter status lives in the bar, above the scrollable tree.
+    // Filter status lives in the bar, above the scrollable tree. Zero results
+    // is not a success state: in the accent colour it reads like the teal
+    // "everything is fine" dot, and the operator's next move is to change the
+    // query, not to feel reassured.
     if (filter) {
       const count = filter.matched.size;
       treeResultCount.textContent = `${count} ${count === 1 ? 'match' : 'matches'}`;
       treeResultCount.hidden = false;
+      treeResultCount.classList.toggle('is-none', count === 0);
     } else {
       treeResultCount.hidden = true;
     }
@@ -1533,12 +1620,12 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       return;
     }
 
-    treeBody.append(...treeRows());
+    treeBody.append(...treeRows(summary));
     // A freshly imported asset starts collapsed. Without a hint the tree looks
     // empty next to a status bar counting hundreds of nodes. The header button
     // is the single expand/collapse entry, so the hint only informs — no second
     // button competing for the same action.
-    renderOutHint();
+    renderOutHint(summary);
     if (!filter && allFolded()) {
       treeBody.append(
         el(
@@ -2292,6 +2379,14 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
               isolating ? 'Bring every other part back' : 'Hide every part that is not in this one’s module',
             );
           })(),
+        ),
+        // On its own line, always. Sharing the row above meant "Isolate (I)"
+        // turning into "Exit isolation (I)" pushed the delete onto a second row
+        // and moved every section below it down 26 px — under the pointer that
+        // had just clicked it.
+        el(
+          'div',
+          { class: 'button-row is-destructive' },
           button('Remove node', () => store.remove(node.id), 'danger'),
         ),
       ),
