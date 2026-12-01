@@ -8,6 +8,7 @@ import {
   sectionPlanePosition,
   toZeroToOneClip,
   unionBoxes,
+  withDescendants,
 } from '../dist/index.js';
 
 const near = (a, b, tolerance = 1e-9) => Math.abs(a - b) <= tolerance;
@@ -215,4 +216,32 @@ test('unionBoxes is the tight box around its inputs', () => {
     ]),
     { min: [-1, -1, 0], max: [1, 1, 3] },
   );
+});
+
+test('hiding a module hides the parts inside it', () => {
+  // root ─┬─ body ─── flange
+  //       └─ panel
+  const parentOf = new Map([
+    ['root', undefined],
+    ['body', 'root'],
+    ['flange', 'body'],
+    ['panel', 'root'],
+  ]);
+
+  assert.deepEqual([...withDescendants(['body'], parentOf)].sort(), ['body', 'flange']);
+  assert.deepEqual([...withDescendants(['root'], parentOf)].sort(), ['body', 'flange', 'panel', 'root']);
+  // A leaf takes nothing with it, and two roots union.
+  assert.deepEqual([...withDescendants(['panel'], parentOf)], ['panel']);
+  assert.deepEqual([...withDescendants(['panel', 'flange'], parentOf)].sort(), ['flange', 'panel']);
+  assert.equal(withDescendants([], parentOf).size, 0);
+});
+
+test('a cycle in the parent map cannot hang the expansion', () => {
+  // A document this broken fails validation long before it renders, but the
+  // draw loop must not be the thing that discovers it.
+  const parentOf = new Map([
+    ['a', 'b'],
+    ['b', 'a'],
+  ]);
+  assert.deepEqual([...withDescendants(['a'], parentOf)].sort(), ['a', 'b']);
 });

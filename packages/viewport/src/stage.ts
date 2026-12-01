@@ -37,6 +37,7 @@ import {
   sectionPlanePosition,
   toZeroToOneClip,
   unionBoxes,
+  withDescendants,
   type ExplodeMode,
   type SectionAxis,
 } from '@twinkit/core';
@@ -131,6 +132,12 @@ export class Stage {
   private readonly ownerOf = new Map<ScenegraphNode, string>();
   private readonly parentIdOf = new Map<string, string | undefined>();
   private readonly suppressed = new Set<string>();
+  /**
+   * `suppressed` plus every descendant of a suppressed node: what the draw
+   * loop actually skips. Kept apart from the explicit set because a tree has to
+   * show what the operator toggled, not what that toggled implied.
+   */
+  private readonly suppressedTree = new Set<string>();
   private readonly skipped = new Set<string>();
   private readonly baseLocal = new Map<string, Matrix4>();
   private readonly explodeOffset = new Map<string, Vec3>();
@@ -507,7 +514,9 @@ export class Stage {
   visibleBounds(): WorldBox | undefined {
     const boxes: WorldBox[] = [];
     for (const nodeId of this.groups.keys()) {
-      if (this.suppressed.has(nodeId)) continue;
+      // The expanded set, not the explicit one: a part hidden with its module
+      // must not be framed, and "Fit" would otherwise include thin air.
+      if (this.suppressedTree.has(nodeId)) continue;
       const box = this.worldBox(nodeId);
       if (box) boxes.push(box);
     }
@@ -734,9 +743,13 @@ export class Stage {
     );
   }
 
-  /** Node ids currently suppressed. Read-only view for a tree. */
+  /** Node ids currently suppressed — the ones whose own eye is closed. */
   get hiddenIds(): ReadonlySet<string> {
     return this.suppressed;
+  }
+
+  get hiddenCount(): number {
+    return this.suppressed.size;
   }
 
   /** Suppress or restore one node. An unknown id is ignored. */
@@ -744,6 +757,34 @@ export class Stage {
     if (!this.groups.has(nodeId)) return;
     if (visible) this.suppressed.delete(nodeId);
     else this.suppressed.add(nodeId);
+    this.resolveSuppressed();
+  }
+
+  /**
+   * Replace the suppressed set in one call.
+   *
+   * A document can hold hundreds of rows and a tree toggles one at a time, so
+   * the app owns the list and hands over the whole thing: expanding each id to
+   * its subtree per toggle would walk the hierarchy once per click.
+   */
+  setHidden(ids: Iterable<string>): void {
+    this.suppressed.clear();
+    for (const id of ids) if (this.groups.has(id)) this.suppressed.add(id);
+    this.resolveSuppressed();
+  }
+
+  /** Bring every node back. */
+  showAllNodes(): void {
+    if (this.suppressed.size === 0) return;
+    this.suppressed.clear();
+    this.suppressedTree.clear();
+  }
+
+  /** Explicit suppressions, expanded down the parent chain. */
+  private resolveSuppressed(): void {
+    const next = withDescendants(this.suppressed, this.parentIdOf);
+    this.suppressedTree.clear();
+    for (const id of next) this.suppressedTree.add(id);
   }
 
   /** True when no corner of `box` survives the section plane. */
@@ -792,7 +833,9 @@ export class Stage {
 
     let best: { id: string; distance: number } | undefined;
     for (const nodeId of this.groups.keys()) {
-      if (this.suppressed.has(nodeId)) continue;
+      // The expanded set, not the explicit one: a part hidden with its module
+      // must not be framed, and "Fit" would otherwise include thin air.
+      if (this.suppressedTree.has(nodeId)) continue;
       const box = this.worldBox(nodeId);
       if (!box) continue;
       const distance = rayBox(ray.origin, ray.direction, box.min, box.max);
@@ -1085,6 +1128,10 @@ export class Stage {
       const parent = node.parentId ? this.groups.get(node.parentId) : undefined;
       (parent ?? this.root).add(group);
     }
+
+    // A new node list is a new hierarchy: a hidden module's subtree is whatever
+    // hangs under it now, not what hung there when the eye was clicked.
+    this.resolveSuppressed();
   }
 
   /** Put every moved source node back where the file put it, and its colour back. */
@@ -1216,7 +1263,7 @@ export class Stage {
   private isHidden(node: ScenegraphNode): boolean {
     const owner = this.ownerOf.get(node);
     if (owner === undefined) return false;
-    if (this.suppressed.has(owner)) return true;
+    if (this.suppressedTree.has(owner)) return true;
 
     // A stray pivot can put a part kilometres outside the assembly. Such a
     // triangle still enters the rasteriser and its clipped edge paints a long

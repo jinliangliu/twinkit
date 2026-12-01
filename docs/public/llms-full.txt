@@ -383,6 +383,14 @@ current orientation. The two small icons underneath return to isometric and fit 
 `1`–`7` and `Home` still work for operators who prefer keys, but the cube is the primary control and
 the only view chrome on screen.
 
+**Hide and isolate** are presentation, like the cut: nothing here is written to the document, and a
+reload starts with everything visible. The eye at the end of a tree row takes that part out of the
+scene — and takes everything under it too, because hiding a module hides what it contains. The row
+stays in the tree, dimmed, because the parts are still in the document; a strip pinned to the bottom
+of the tree names how many are out and offers `Show all`. `H` hides the selected part, `Shift+H`
+brings everything back, and `I` isolates it: the part and the modules it lives in stay, everything
+else goes, and the camera reframes on what is left. The same keys work in the viewer.
+
 The camera orbits, zooms and pans, the three gestures a CAD viewer is expected to answer. Left-drag
 orbits around the look-at point, the wheel zooms, and **middle-drag, right-drag or `Shift`+left-drag**
 pan: the assembly follows the pointer, so a run of pipe can be followed across the screen without

@@ -37,7 +37,7 @@ import { ToolRail, ViewCube } from '@twinkit/viewport';
 import { confirmPopover } from '../ui/confirm';
 import { deleteDocument } from '../ui/document-actions';
 import { badge, button, clear, el, field, numberInput, selectInput } from '../ui/dom';
-import { trashIcon } from '../ui/icons';
+import { eyeIcon, trashIcon } from '../ui/icons';
 
 const EASE_OPTIONS: readonly { value: MotionEasing; label: string }[] = [
   { value: 'linear', label: 'linear' },
@@ -221,6 +221,9 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
   let viewport: StudioViewport | undefined;
   let viewportError: string | undefined;
+  const treeOutHint = el('div', { class: 'tree-out-hint', role: 'status', 'aria-live': 'polite' });
+  treeOutHint.hidden = true;
+
   const treeBody = el('div', { class: 'tree-body' });
   const treeSearch = el('input', {
     class: 'input tree-search',
@@ -258,6 +261,17 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   stage.append(rail.element, cube.element);
 
   // A blank viewport is a dead end; say what to do instead of showing a void.
+  /**
+   * Parts the operator has hidden, and the isolation they last asked for.
+   *
+   * Presentation, not document: nothing here is written to a definition, and a
+   * reload starts with everything visible. An explicit toggle ends isolation,
+   * the way it does in every outliner — otherwise the next eye click would mean
+   * "hide" in a view where everything else is already hidden.
+   */
+  let hidden = new Set<string>();
+  let isolated: string | undefined;
+
   const stageEmpty = el(
     'div',
     { class: 'stage-empty', hidden: true },
@@ -419,6 +433,9 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         ),
         treeSearchBar,
         treeBody,
+        // A footer, not a strip stuck inside the scroller: pinned to the bottom
+        // of the panel it never covers the row it is talking about.
+        treeOutHint,
       ),
       el('section', { class: 'panel panel-stage' }, stage, overlay),
       el('aside', { class: 'panel panel-inspector' }, inspector, previewDock),
@@ -1186,7 +1203,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       return svg;
     };
 
-    const walk = (parentId: string | undefined, depth: number): void => {
+    const walk = (parentId: string | undefined, depth: number, parentHidden = false): void => {
       for (const node of byParent.get(parentId) ?? []) {
         if (visited.has(node.id)) continue;
         visited.add(node.id);
@@ -1215,10 +1232,15 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         const query = treeView.query.trim().toLowerCase();
         const codeHit = Boolean(code && query && node.assetNodeId?.toLowerCase().includes(query));
 
+        const selfHidden = hidden.has(node.id);
+        // A part inside a hidden module is out of the scene without an eye of
+        // its own: the row says so, and the eye explains it rather than
+        // offering a click that would change nothing on screen.
+        const inheritedHidden = parentHidden;
         const row = el(
           'div',
           {
-            class: `tree-row${node.id === selectedId ? ' is-selected' : ''}`,
+            class: `tree-row${node.id === selectedId ? ' is-selected' : ''}${selfHidden || inheritedHidden ? ' is-out' : ''}`,
             role: 'treeitem',
             'data-node-id': node.id,
             'aria-expanded': hasChildren ? String(!isFolded) : null,
@@ -1244,6 +1266,26 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
           // unreadable. The name shrinks (ellipsis) before the code gives way.
           code ? el('code', { class: `tree-code${codeHit ? ' is-match' : ''}`, title: `Occurrence ${node.assetNodeId}`, text: code }) : null,
           el('span', { class: 'tree-badges' }, ...dots),
+          (() => {
+            const eye = el('button', {
+              class: `tree-eye${selfHidden ? ' is-off' : ''}`,
+              type: 'button',
+              title: inheritedHidden
+                ? `Hidden with its parent — show that to bring this back`
+                : selfHidden
+                  ? `Show ${node.id}`
+                  : `Hide ${node.id}`,
+              'aria-label': selfHidden ? `Show ${node.id}` : `Hide ${node.id}`,
+              'aria-pressed': String(selfHidden),
+            });
+            eye.disabled = inheritedHidden;
+            eye.append(eyeIcon(!selfHidden));
+            eye.addEventListener('click', (event) => {
+              event.stopPropagation();
+              toggleHidden(node.id);
+            });
+            return eye;
+          })(),
           el(
             'button',
             { class: 'tree-remove', type: 'button', title: `Remove ${node.id}`, text: '×' },
@@ -1262,13 +1304,13 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         });
         const selectManually = (): void => store.select(node.id);
         row.addEventListener('click', (event) => {
-          if ((event.target as HTMLElement).closest('.tree-remove, .tree-fold')) return;
+          if ((event.target as HTMLElement).closest('.tree-remove, .tree-fold, .tree-eye')) return;
           selectManually();
         });
         // Double-click is what a CAD tree does, and it is the second way into
         // the rename field for anyone who never looks at the identity bar.
         row.addEventListener('dblclick', (event) => {
-          if ((event.target as HTMLElement).closest('.tree-remove, .tree-fold')) return;
+          if ((event.target as HTMLElement).closest('.tree-remove, .tree-fold, .tree-eye')) return;
           event.preventDefault();
           selectManually();
           requestAnimationFrame(() => {
@@ -1293,7 +1335,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         });
 
         rows.push(row);
-        if (!isFolded) walk(node.id, depth + 1);
+        if (!isFolded) walk(node.id, depth + 1, selfHidden || inheritedHidden);
       }
     };
 
@@ -1301,11 +1343,126 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     return rows;
   }
 
+  /** `id` and everything under it. */
+  function subtreeOf(id: string): Set<string> {
+    const ids = new Set([id]);
+    for (const node of store.state.draft.nodes) {
+      if (node.id !== id && isDescendant(store.state.draft, node.id, id)) ids.add(node.id);
+    }
+    return ids;
+  }
+
+  function applyHidden(): void {
+    // The stage expands a module into its parts; the document is the only place
+    // that knows what hangs under it.
+    viewport?.setHidden(hidden);
+    renderTree();
+    // Isolation changes what the inspector's own button says, and it is view
+    // state: nothing here reaches the store, so nothing else would redraw it.
+    renderInspector();
+  }
+
+  function toggleHidden(id: string): void {
+    if (hidden.has(id)) hidden.delete(id);
+    else hidden.add(id);
+    isolated = undefined;
+    applyHidden();
+  }
+
+  function isolate(id: string): void {
+    const keep = subtreeOf(id);
+    // The ancestor chain has to stay visible. Hiding a module hides everything
+    // under it, so "hide everything except this part" would take the part with
+    // it the moment one of its parents were in the hiding set — which for an
+    // imported skid is always, two levels up.
+    const byId = new Map(store.state.draft.nodes.map((node) => [node.id, node]));
+    const guard = new Set<string>();
+    let cursor = byId.get(id)?.parentId;
+    while (cursor && !guard.has(cursor)) {
+      guard.add(cursor);
+      keep.add(cursor);
+      cursor = byId.get(cursor)?.parentId;
+    }
+    hidden = new Set(
+      store.state.draft.nodes.filter((node) => !keep.has(node.id)).map((node) => node.id),
+    );
+    isolated = id;
+    applyHidden();
+    // The framing that fitted five hundred parts leaves one part a speck.
+    // Isolating is an act of "show me this", so the camera reframes on what
+    // survived — `focus` would not do, because a module carries no geometry of
+    // its own to frame. Home still returns to the whole assembly.
+    viewport?.frameAll(true);
+  }
+
+  /**
+   * What is out of the scene, in the panel's own footer.
+   *
+   * Isolation and hiding are two different states and the line says which: one
+   * is a viewing choice about a module, the other is a part someone switched
+   * off. "Still in the document" belongs to the second and is wrong for the
+   * first — nothing was ever taken out of it.
+   */
+  function renderOutHint(): void {
+    const count = hidden.size;
+    if (count === 0 && isolated === undefined) {
+      treeOutHint.hidden = true;
+      treeOutHint.replaceChildren();
+      return;
+    }
+    // The label without its occurrence code: the code is on the row, and the
+    // footer is 270 px wide. The title still carries the full id.
+    const isolatedNode = isolated === undefined
+      ? undefined
+      : store.state.draft.nodes.find((node) => node.id === isolated);
+    const isolateLabel = isolatedNode ? idParts(isolatedNode).label : isolated ?? '';
+    treeOutHint.hidden = false;
+    treeOutHint.replaceChildren(
+      el(
+        'div',
+        { class: 'tree-out-line' },
+        el('strong', {
+          text: isolated === undefined
+            ? `${count} ${count === 1 ? 'part' : 'parts'} hidden`
+            : `Isolated to ${isolateLabel}`,
+          title: isolated ?? undefined,
+        }),
+        button('Show all', showEveryNode, 'ghost'),
+      ),
+      el('span', {
+        class: 'muted',
+        text: isolated === undefined
+          ? 'Still in the document.'
+          : `${count} ${count === 1 ? 'part' : 'parts'} hidden by the isolation.`,
+      }),
+    );
+  }
+
+  function showEveryNode(): void {
+    if (hidden.size === 0 && isolated === undefined) return;
+    const wasIsolated = isolated !== undefined;
+    hidden = new Set();
+    isolated = undefined;
+    viewport?.showAllNodes();
+    renderTree();
+    // Isolating reframed the camera onto one part; leaving it has to hand the
+    // assembly back, or the operator is left staring at a close-up of a flange
+    // with no idea that everything is visible again.
+    if (wasIsolated) viewport?.frameAll(true);
+  }
+
   function renderTree(): void {
     clear(treeBody);
     const query = treeView.query.trim();
     const filter = matchingNodeIds(treeView.query);
     const total = store.state.draft.nodes.length;
+    // A removed node must not leave a hidden entry behind: it would come back
+    // invisible if undo handed it to the tree again, with no eye to explain it.
+    if (hidden.size > 0) {
+      const live = new Set(store.state.draft.nodes.map((node) => node.id));
+      for (const id of hidden) if (!live.has(id)) hidden.delete(id);
+      if (isolated && !live.has(isolated)) isolated = undefined;
+    }
     // Nothing to clear is the one state where the button must not be offered;
     // set here, before the early return for the empty document. Folding an
     // empty tree is equally pointless. Disabled rather than hidden: the header
@@ -1381,6 +1538,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     // empty next to a status bar counting hundreds of nodes. The header button
     // is the single expand/collapse entry, so the hint only informs — no second
     // button competing for the same action.
+    renderOutHint();
     if (!filter && allFolded()) {
       treeBody.append(
         el(
@@ -2114,6 +2272,26 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
           'div',
           { class: 'button-row' },
           button('Focus', () => viewport?.focusPoint(focusPointOf(node), 0.55), 'ghost', 'Frame this part where its geometry is'),
+          // The eye is a hover control on the row; these are where an operator
+          // who has never hovered finds the same two actions, with their keys.
+          (() => {
+            const hiddenNow = hidden.has(node.id);
+            return button(
+              hiddenNow ? 'Show (H)' : 'Hide (H)',
+              () => toggleHidden(node.id),
+              'ghost',
+              hiddenNow ? 'Bring this part back into the scene' : 'Take this part out of the scene, keeping it in the document',
+            );
+          })(),
+          (() => {
+            const isolating = isolated === node.id;
+            return button(
+              isolating ? 'Exit isolation (I)' : 'Isolate (I)',
+              () => (isolating ? showEveryNode() : isolate(node.id)),
+              'ghost',
+              isolating ? 'Bring every other part back' : 'Hide every part that is not in this one’s module',
+            );
+          })(),
           button('Remove node', () => store.remove(node.id), 'danger'),
         ),
       ),
@@ -2764,6 +2942,11 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       // baseline so opening a document never folds its tree behind the user.
       knownNodeIds = new Set(store.state.draft.nodes.map((node) => node.id));
       treeView.activeId = store.state.activeId;
+      // Visibility is view state, like the cut and the explosion: carrying a
+      // hidden set into another assembly would hide parts nobody touched.
+      hidden = new Set();
+      isolated = undefined;
+      viewport?.showAllNodes();
       // Poses and the playhead belong to the document that authored them.
       previews.clear();
       if (motionUi.frame !== 0) cancelAnimationFrame(motionUi.frame);
@@ -2844,6 +3027,20 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     } else if (event.key === 'e' || event.key === 'E') {
       event.preventDefault();
       rail.toggleExplode();
+    } else if (event.key === 'h' || event.key === 'H') {
+      // `H` hides what is selected, `Shift+H` brings everything back — the same
+      // pair the viewer uses, so muscle memory crosses the two front-ends.
+      event.preventDefault();
+      if (event.shiftKey) showEveryNode();
+      else if (store.state.selectedId) toggleHidden(store.state.selectedId);
+    } else if (event.key === 'i' || event.key === 'I') {
+      event.preventDefault();
+      const selected = store.state.selectedId;
+      if (!selected) return;
+      // Pressing it again leaves the mode rather than re-isolating the same
+      // part: a toggle is what a bare key is expected to be.
+      if (isolated === selected) showEveryNode();
+      else isolate(selected);
     } else if (event.key === ' ' || event.code === 'Space') {
       // Space is the transport, but only when there is an action to play:
       // swallowing scroll on a static document would be a surprise.

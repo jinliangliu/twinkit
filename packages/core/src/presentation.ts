@@ -59,6 +59,48 @@ export function unionBoxes(boxes: Iterable<Box>): Box | undefined {
   return found ? { min, max } : undefined;
 }
 
+/**
+ * Every id in `ids` plus everything below it.
+ *
+ * Hiding a module has to take the parts inside it with it: an operator hides a
+ * sub-assembly because they want it out of the way, not because they want its
+ * flanges left floating in mid-air. The stage keeps the explicit set — what was
+ * actually toggled, which is what a tree has to show — and expands it here for
+ * the draw loop.
+ *
+ * `parentOf` may contain cycles only if the document is already broken; the
+ * `seen` check makes a broken one come out as a finite set rather than a hang.
+ */
+export function withDescendants(
+  ids: Iterable<string>,
+  parentOf: ReadonlyMap<string, string | undefined>,
+): Set<string> {
+  const children = new Map<string, string[]>();
+  for (const [id, parentId] of parentOf) {
+    if (!parentId) continue;
+    const list = children.get(parentId);
+    if (list) list.push(id);
+    else children.set(parentId, [id]);
+  }
+
+  const hidden = new Set<string>();
+  const stack: string[] = [];
+  for (const id of ids) {
+    if (hidden.has(id)) continue;
+    hidden.add(id);
+    stack.push(id);
+  }
+  while (stack.length > 0) {
+    const id = stack.pop() as string;
+    for (const child of children.get(id) ?? []) {
+      if (hidden.has(child)) continue;
+      hidden.add(child);
+      stack.push(child);
+    }
+  }
+  return hidden;
+}
+
 function centerAndRadius(bounds: Box | undefined): { center: Vec3; radius: number } {
   if (!bounds) return { center: [0, 0, 0], radius: 1 };
   return {

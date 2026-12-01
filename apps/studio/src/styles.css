@@ -1172,6 +1172,9 @@ h4 {
 }
 
 .tree-remove {
+  /* Ten pixels from the eye: two 18 px targets one glyph apart is how a
+     reversible switch gets clicked as a destructive one. */
+  margin-left: 10px;
   border: none;
   background: transparent;
   color: var(--muted);
@@ -1193,6 +1196,118 @@ h4 {
   outline: 2px solid #f8fafc;
   outline-offset: 1px;
 }
+
+/* The row's own visibility switch. It appears on hover like the remove button,
+   except when the part is out of the scene — then it stays visible, because
+   "why is this part missing from the viewport" is answered here or nowhere. */
+.tree-eye {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0;
+}
+
+.tree-row:hover .tree-eye,
+.tree-row:focus-within .tree-eye,
+.tree-row.is-out .tree-eye,
+.tree-eye:focus-visible {
+  opacity: 1;
+}
+
+.tree-eye:hover:not(:disabled) {
+  /* Teal, like every other reversible control in the tool. The × next to it
+     turns red: an operator who has mis-aimed finds out which one they are on
+     before the click, not after. */
+  color: var(--accent);
+  background: rgba(79, 209, 197, 0.16);
+}
+
+/* Out of the scene is a state, not an error: amber, like the stage's warnings. */
+.tree-eye.is-off {
+  color: var(--warn);
+}
+
+.tree-eye:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* A part that is not drawn must not look drawn. Dimmed, not hidden: it is still
+   in the document, and the tree is how it comes back. The row loses its
+   background as well, so a screen of them reads as "not in the scene" at a
+   glance rather than as slightly greyer text. */
+.tree-row.is-out {
+  background: rgba(6, 9, 13, 0.45);
+}
+
+.tree-row.is-out .tree-name,
+.tree-row.is-out .tree-code,
+.tree-row.is-out .tree-icon,
+.tree-row.is-out .tree-badges {
+  /* Readable, not greyed out: a hidden part is a state, not a disabled row,
+     and its name is how it gets found again. */
+  opacity: 0.5;
+}
+
+/* The eye itself stays legible: it is the only way back for this row. */
+.tree-row.is-out .tree-eye {
+  opacity: 1;
+  color: var(--warn);
+}
+
+/* Reads like the collapsed hint but quieter: this is a state to undo, not a
+   first-run discovery. */
+/* A footer of the tree panel, in the layout: with five hundred rows this line
+   is the only place the state is stated, and an overlay would cover the rows it
+   is talking about. */
+.tree-out-hint {
+  display: grid;
+  gap: 3px;
+  flex: none;
+  padding: 8px 12px 9px;
+  border-top: 1px solid rgba(243, 185, 95, 0.28);
+  background: #16120c;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+/* Two lines: what is out, and what that means, with the way back on the first
+   line where the eye looks for it. */
+.tree-out-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tree-out-line strong {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.tree-out-line .btn {
+  flex: none;
+}
+
+.tree-out-hint[hidden] {
+  display: none;
+}
+
+
 
 .tree-remove:hover {
   color: var(--error);

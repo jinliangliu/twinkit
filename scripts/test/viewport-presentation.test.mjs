@@ -51,6 +51,8 @@ function stageFixture() {
     ownerOf: new Map(),
     parentIdOf: new Map(),
     suppressed: new Set(),
+    // 显式隐藏 + 其后代；绘制与取景读的是这一份。
+    suppressedTree: new Set(),
     skipped: new Set(),
     baseLocal: new Map(),
     explodeOffset: new Map(),

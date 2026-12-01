@@ -51,3 +51,39 @@ export function documentMinusIcon(size = 14): SVGSVGElement {
   }
   return svg;
 }
+
+/**
+ * An eye, open or struck through.
+ *
+ * Visibility is the one tree state an operator reads at rest, so it gets a
+ * glyph rather than a dot: a row that is out of the scene must say so without
+ * being hovered.
+ */
+export function eyeIcon(visible: boolean, size = 13): SVGSVGElement {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const paths = visible
+    ? ['M1.6 8S4.1 3.6 8 3.6 14.4 8 14.4 8 11.9 12.4 8 12.4 1.6 8 1.6 8Z']
+    : ['M1.6 8S4.1 3.6 8 3.6 14.4 8 14.4 8a13 13 0 0 1-2.2 2.6', 'M6.4 6.5a2.3 2.3 0 0 0 3.2 3.2', 'M2.4 13.6 13.6 2.4'];
+  for (const d of paths) {
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', d);
+    svg.append(path);
+  }
+  if (visible) {
+    const pupil = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    pupil.setAttribute('cx', '8');
+    pupil.setAttribute('cy', '8');
+    pupil.setAttribute('r', '2.1');
+    svg.append(pupil);
+  }
+  return svg;
+}
