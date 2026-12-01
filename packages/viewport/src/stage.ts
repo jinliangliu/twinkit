@@ -190,6 +190,8 @@ export class Stage {
   private explodeModeValue: ExplodeMode = 'parts';
   private usePartColors = true;
   private dragging = false;
+  /** What the current drag is doing. A gesture picks its mode on pointerdown. */
+  private dragMode: 'orbit' | 'pan' | undefined;
   private lastPointer = { x: 0, y: 0 };
   private pressAt: { x: number; y: number } | undefined;
   private pivotPickArmed = false;
@@ -837,6 +839,40 @@ export class Stage {
     );
   }
 
+  /**
+   * Keep the look-at point near the assembly while panning.
+   *
+   * A free pan can park the camera in empty space, and "I cannot move the view"
+   * then becomes "the parts disappeared" — with no landmark left, the only way
+   * back is Fit. The look-at point stays within half the visible height, so the
+   * centre of the assembly is always on screen even when its ends are not; the
+   * floor keeps a small model pannable at close zoom, where half the visible
+   * height is a few centimetres.
+   */
+  private clampPan(): void {
+    const bounds =
+      this.visibleBounds() ?? assetsBounds([...this.assets.values()].map((asset) => asset.manifest));
+    if (!bounds) return;
+    const centre = boundsCenter(bounds);
+    const radius = Math.max(0.5, boundsRadius(bounds));
+    const state = this.camera.current;
+    const offset: Vec3 = [
+      state.target[0] - centre[0],
+      state.target[1] - centre[1],
+      state.target[2] - centre[2],
+    ];
+    const distance = Math.hypot(offset[0], offset[1], offset[2]);
+    // Half the visible height at the target's depth: past this the assembly's
+    // centre is off screen and the drag stops telling the operator anything.
+    const limit = Math.max(state.distance * Math.tan(FOV / 2), radius * 0.6);
+    if (distance <= limit) return;
+    const k = limit / distance;
+    this.camera.set({
+      ...state,
+      target: [centre[0] + offset[0] * k, centre[1] + offset[1] * k, centre[2] + offset[2] * k],
+    });
+  }
+
   /** Jump to a named direction, keeping the framing distance. */
   setView(view: StandardView, animate = true): void {
     this.camera.moveView(view, animate);
@@ -1269,14 +1305,23 @@ export class Stage {
     const canvas = this.device.canvasContext?.canvas;
     if (!(canvas instanceof HTMLCanvasElement)) return;
 
+    // A right-drag pans, so the browser menu must not open on the way out.
+    canvas.addEventListener('contextmenu', (event) => event.preventDefault());
+
     canvas.addEventListener('pointerdown', (event) => {
       // Taking over the camera mid-flight is what an operator expects; the
       // transition must not fight the pointer.
+      // Middle and right drag pan, as in every CAD viewer; Shift+left does the
+      // same for a trackpad without a middle button. Left alone orbits.
+      this.dragMode = event.button === 1 || event.button === 2 || event.shiftKey ? 'pan' : 'orbit';
       this.dragging = true;
       this.lastPointer = { x: event.clientX, y: event.clientY };
       this.pressAt = { x: event.clientX, y: event.clientY };
       canvas.setPointerCapture(event.pointerId);
       canvas.classList.add('is-dragging');
+      // Middle-drag would otherwise start the browser's autoscroll and swallow
+      // every pointermove after the first.
+      if (event.button === 1) event.preventDefault();
       this.camera.interrupt();
       this.reportView();
     });
@@ -1290,22 +1335,37 @@ export class Stage {
       const dx = event.clientX - this.lastPointer.x;
       const dy = event.clientY - this.lastPointer.y;
       this.lastPointer = { x: event.clientX, y: event.clientY };
-      this.camera.orbitBy(dx, dy);
+      if (this.dragMode === 'pan') {
+        const rect = canvas.getBoundingClientRect();
+        // One pixel at the target's depth: the same projection the ground grid
+        // and the measurement overlay use, so a pan tracks the pointer instead
+        // of racing it when zoomed in.
+        this.camera.panBy(dx, dy, this.camera.current.distance * pixelScale(FOV, rect.height));
+        this.clampPan();
+      } else {
+        this.camera.orbitBy(dx, dy);
+      }
       this.reportView();
     });
 
     const endDrag = (event: PointerEvent): void => {
       this.dragging = false;
+      this.dragMode = undefined;
       canvas.classList.remove('is-dragging');
       if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
     };
 
     canvas.addEventListener('pointerup', (event) => {
+      const mode = this.dragMode;
       endDrag(event);
 
       // An orbit ends with the pointer far from where it started; a click does not.
       const press = this.pressAt;
       this.pressAt = undefined;
+      // Only a primary click selects. A right press is a pan that happened to
+      // stay put; turning that into "select whatever is under the cursor" makes
+      // the pan gesture unpredictable at its cheapest moment.
+      if (mode === 'pan' || (event.button !== 0 && event.button !== -1)) return;
       if (!press || Math.hypot(event.clientX - press.x, event.clientY - press.y) > CLICK_TOLERANCE) return;
 
       if (this.pivotPickArmed && this.pivotPoint && this.onPivotPick) {
@@ -1453,7 +1513,22 @@ export class Stage {
       'wheel',
       (event) => {
         event.preventDefault();
-        this.camera.zoomBy(event.deltaY);
+        // A trackpad swipes sideways far more than it does vertically, and on
+        // one there is no middle button to pan with. Treating that gesture as a
+        // pan is what the surface implies; everything else stays a zoom, which
+        // is what a wheel is for.
+        if (Math.abs(event.deltaX) > Math.abs(event.deltaY) * 1.5) {
+          const rect = canvas.getBoundingClientRect();
+          // Same sense as a pointer drag: the content follows the gesture.
+          this.camera.panBy(
+            event.deltaX,
+            event.deltaY,
+            this.camera.current.distance * pixelScale(FOV, rect.height),
+          );
+          this.clampPan();
+        } else {
+          this.camera.zoomBy(event.deltaY);
+        }
         this.reportView();
       },
       { passive: false },

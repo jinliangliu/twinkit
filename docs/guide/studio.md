@@ -34,6 +34,13 @@ current orientation. The two small icons underneath return to isometric and fit 
 `1`–`7` and `Home` still work for operators who prefer keys, but the cube is the primary control and
 the only view chrome on screen.
 
+The camera orbits, zooms and pans, the three gestures a CAD viewer is expected to answer. Left-drag
+orbits around the look-at point, the wheel zooms, and **middle-drag, right-drag or `Shift`+left-drag**
+pan: the assembly follows the pointer, so a run of pipe can be followed across the screen without
+losing the angle you set up. A pan keeps the centre of the assembly on screen — push it to the edge
+and it stops there, which is the difference between "I can move the view" and "the parts vanished" —
+and `Home` (or the cube's fit icon) frames everything again.
+
 **Snap** sits under the node editor and appears when the selected part has anchors. Choose one of its
 anchors, choose an anchor on another part, press **Snap**: the part moves so the two points coincide
 and keeps its rotation. Anchors come from the asset manifest — derived from the part's own bounds

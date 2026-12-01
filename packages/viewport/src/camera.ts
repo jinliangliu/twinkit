@@ -42,6 +42,14 @@ export type OrbitGoal = Partial<Omit<OrbitState, 'target'>> & { target?: Vec3 };
 export const PITCH_RANGE = { min: -15, max: 85 } as const;
 /** In and out are clamped in world units, not percentages, so they are stable while zooming. */
 export const DISTANCE_RANGE = { min: 0.25, max: 80 } as const;
+/**
+ * How far a pan may carry the look-at point, in metres.
+ *
+ * A pan is unbounded by nature, which means one long drag can put the assembly
+ * out of reach with no landmark left to steer by. ±200 m covers a large skid or
+ * a hall, and stays far enough out that nobody reaches it by accident.
+ */
+export const TARGET_RANGE = { min: -200, max: 200 } as const;
 /** Degrees per pixel of drag. */
 export const ORBIT_SENSITIVITY = { yaw: 0.35, pitch: 0.3 } as const;
 /** Wheel exponent: one notch is about 10% of the distance. */
@@ -63,6 +71,10 @@ export function clampPitch(pitch: number): number {
 
 export function clampDistance(distance: number): number {
   return Math.min(DISTANCE_RANGE.max, Math.max(DISTANCE_RANGE.min, distance));
+}
+
+export function clampTarget(value: number): number {
+  return Math.min(TARGET_RANGE.max, Math.max(TARGET_RANGE.min, value));
 }
 
 /**
@@ -152,6 +164,37 @@ export class OrbitCamera {
     this.interrupt();
     this.state.yaw -= dx * ORBIT_SENSITIVITY.yaw;
     this.state.pitch = clampPitch(this.state.pitch + dy * ORBIT_SENSITIVITY.pitch);
+  }
+
+  /**
+   * Drag to pan, in CSS pixels.
+   *
+   * The orbit camera has no free position: it always looks at `target`, so a pan
+   * moves the target across the view plane and the eye with it. That is also why
+   * a pan cannot be mistaken for a rotation — the view direction is untouched,
+   * which is what makes it usable for following a pipe run along the screen.
+   *
+   * `worldPerPixel` comes from the caller because it depends on the viewport
+   * height and the current distance: at 4 m away a pixel is worth far more than
+   * at 0.5 m, and a fixed factor would make panning lurch when zoomed in.
+   */
+  panBy(dx: number, dy: number, worldPerPixel: number): void {
+    this.interrupt();
+    const yaw = (this.state.yaw * Math.PI) / 180;
+    const pitch = (this.state.pitch * Math.PI) / 180;
+    // Right and up of the view plane, derived from the same angles `eye()` uses.
+    const right: Vec3 = [Math.cos(yaw), 0, -Math.sin(yaw)];
+    const up: Vec3 = [-Math.sin(yaw) * Math.sin(pitch), Math.cos(pitch), -Math.cos(yaw) * Math.sin(pitch)];
+    // The part follows the pointer: dragging right moves the target left.
+    const tx = -right[0] * dx + up[0] * dy;
+    const ty = -right[1] * dx + up[1] * dy;
+    const tz = -right[2] * dx + up[2] * dy;
+    const target = this.state.target;
+    this.state.target = [
+      clampTarget(target[0] + tx * worldPerPixel),
+      clampTarget(target[1] + ty * worldPerPixel),
+      clampTarget(target[2] + tz * worldPerPixel),
+    ];
   }
 
   /** Wheel to zoom. Multiplicative, so each notch is the same fraction of the distance. */
