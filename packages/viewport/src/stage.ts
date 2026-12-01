@@ -165,7 +165,23 @@ export class Stage {
    * point 4 m away" look the same until something disappears.
    */
   private readonly pivotMarker: HTMLDivElement;
+  private readonly pivotTag: HTMLDivElement;
+  private readonly pivotRecover: HTMLButtonElement;
+  /** Transient affordance text shown while the handle is hovered. */
+  private readonly pivotHint: HTMLDivElement;
+  /** Screen-space degree badge, deliberately a DOM label for legibility. */
+  private readonly pivotDegreesBadge: HTMLDivElement;
+  /** Pick-mode guidance, so an armed viewport says what the click will do. */
+  private readonly pivotPickHint: HTMLDivElement;
   private pivotPoint?: Vec3;
+  /** Screen-space gizmo: joint axis, its 0 degree ray and the current ray. */
+  private readonly pivotGuide: SVGSVGElement;
+  private readonly pivotAxisLine: SVGPathElement;
+  private readonly pivotFromRay: SVGPathElement;
+  private readonly pivotToRay: SVGPathElement;
+  private readonly pivotArc: SVGPathElement;
+  private readonly pivotDegrees: SVGTextElement;
+  private pivotGuideWorld?: { axis: Vec3; from: Vec3; to: Vec3; degrees: number };
   private hoverId: string | undefined;
   private reportedView: StandardView | undefined;
   private section: SectionState = { enabled: false, axis: 'y', offset: 0 };
@@ -176,10 +192,23 @@ export class Stage {
   private dragging = false;
   private lastPointer = { x: 0, y: 0 };
   private pressAt: { x: number; y: number } | undefined;
+  private pivotPickArmed = false;
+  /** A completed pick must not leave a "drag" hint under the pointer. */
+  private pivotHintSuppressed = false;
+  private pivotDragStart: { x: number; y: number; point: Vec3 } | undefined;
+  private pivotPreview: Vec3 | undefined;
   private disposed = false;
 
   /** Called when the viewport itself changes the selection (a click on the canvas). */
   onSelect: ((nodeId: string | undefined) => void) | undefined;
+  /** Dragging the pivot marker reports a new world position. */
+  onPivotMove: ((point: Vec3) => void) | undefined;
+  /** Fires once per drag, so an editor can write one undoable value. */
+  onPivotMoveEnd: ((point: Vec3) => void) | undefined;
+  /** The next canvas click while armed reports a world point on the pivot plane. */
+  onPivotPick: ((point: Vec3) => void) | undefined;
+  /** The edge button's "bring the part back into view" action. */
+  onPivotRecover: (() => void) | undefined;
   /** Called when the part under the pointer changes. */
   onHover: ((nodeId: string | undefined) => void) | undefined;
   /** Called when a named view is entered, or left by taking over the camera. */
@@ -226,12 +255,16 @@ export class Stage {
     this.selectionLayer.append(this.selectionBox, this.selectionLeader);
     this.selectionLabel = document.createElement('div');
     this.selectionLabel.className = 'selection-locator-label';
-    this.selectionLabel.style.cssText = 'position:absolute;pointer-events:none;z-index:3;box-sizing:border-box;width:210px;padding:8px 10px;border:1px solid #007f87;border-radius:6px;background:#f0ffff;color:#123c40;font:12px/1.5 system-ui,sans-serif;box-shadow:0 2px 8px #123c4020;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:none';
+    this.selectionLabel.style.cssText = 'position:absolute;pointer-events:none;z-index:3;box-sizing:border-box;width:150px;padding:6px 8px;border:1px solid #007f87;border-radius:6px;background:#f0ffff;color:#123c40;font:12px/1.5 system-ui,sans-serif;box-shadow:0 2px 8px #123c4020;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:none';
     this.pivotMarker = document.createElement('div');
     this.pivotMarker.className = 'pivot-locator';
     this.pivotMarker.style.cssText = 'position:absolute;width:0;height:0;pointer-events:none;z-index:4;display:none';
     const ring = document.createElement('div');
-    ring.style.cssText = 'position:absolute;left:-11px;top:-11px;width:22px;height:22px;border:2px solid #ffb454;border-radius:50%;background:rgba(255,180,84,.22);box-shadow:0 0 0 1px rgba(0,0,0,.55),0 0 10px rgba(255,180,84,.55)';
+    ring.style.cssText = 'position:absolute;left:-11px;top:-11px;width:22px;height:22px;border:2px solid #ffb454;border-radius:50%;background:rgba(255,180,84,.22);box-shadow:0 0 0 1px rgba(0,0,0,.55),0 0 10px rgba(255,180,84,.55);pointer-events:auto;cursor:grab;touch-action:none;-webkit-user-select:none;user-select:none';
+    ring.setAttribute('role', 'button');
+    ring.tabIndex = 0;
+    ring.setAttribute('aria-label', 'Joint pivot. Drag, or use arrow keys to move it.');
+    ring.title = 'Drag to move the joint pivot';
     const crossH = document.createElement('div');
     crossH.style.cssText = 'position:absolute;left:-19px;top:-1px;width:38px;height:2px;background:#ffb454;box-shadow:0 0 0 1px rgba(0,0,0,.45)';
     const crossV = document.createElement('div');
@@ -239,8 +272,56 @@ export class Stage {
     const tag = document.createElement('div');
     tag.textContent = 'pivot';
     tag.style.cssText = 'position:absolute;left:16px;top:10px;padding:2px 5px;border-radius:3px;background:rgba(12,16,20,.85);font:10px/1.2 var(--mono,monospace);letter-spacing:.4px;color:#ffb454';
-    this.pivotMarker.append(ring, crossH, crossV, tag);
-    this.element.append(this.selectionLayer, this.selectionLabel, this.pivotMarker);
+    this.pivotTag = tag;
+    this.pivotHint = document.createElement('div');
+    this.pivotHint.textContent = 'Drag to move · Shift locks an axis';
+    this.pivotHint.style.cssText = 'position:absolute;left:16px;top:30px;padding:5px 8px;border-radius:4px;background:rgba(8,12,16,.97);border:1px solid rgba(255,180,84,.55);color:#ffd9a0;font:12px/1.2 system-ui,sans-serif;white-space:nowrap;display:none';
+    this.pivotDegreesBadge = document.createElement('div');
+    this.pivotDegreesBadge.style.cssText = 'position:absolute;left:28px;top:-36px;padding:3px 7px;border-radius:3px;background:rgba(8,20,24,.92);border:1px solid rgba(79,209,197,.55);color:#7ae0d5;font:12px/1.2 var(--mono,monospace);white-space:nowrap;display:none';
+    this.pivotPickHint = document.createElement('div');
+    this.pivotPickHint.textContent = 'Click the view to place the pivot · Esc to cancel';
+    this.pivotPickHint.style.cssText = 'position:absolute;left:50%;top:14px;transform:translateX(-50%);z-index:7;padding:7px 12px;border-radius:5px;background:rgba(12,16,20,.94);border:1px solid #ffb454;color:#ffb454;font:12px/1.3 system-ui,sans-serif;pointer-events:none;display:none';
+    // An SVG with a 2x2 box at the pivot: its paths use coordinates relative
+    // to the marker, so negative sweep directions are free and the gizmo is
+    // reprojected with the same camera as the model.
+    this.pivotGuide = document.createElementNS(svg, 'svg');
+    this.pivotGuide.style.cssText = 'position:absolute;left:-1px;top:-1px;width:2px;height:2px;overflow:visible;pointer-events:none';
+    const ray = (stroke: string, width: number, dash = ''): SVGPathElement => {
+      const path = document.createElementNS(svg, 'path');
+      path.setAttribute('fill', 'none');
+      path.setAttribute('stroke', stroke);
+      path.setAttribute('stroke-width', String(width));
+      path.setAttribute('stroke-linecap', 'round');
+      if (dash) path.setAttribute('stroke-dasharray', dash);
+      this.pivotGuide.append(path);
+      return path;
+    };
+    this.pivotAxisLine = ray('#ffb454', 1.5, '4 3');
+    this.pivotFromRay = ray('#8fa6b4', 1, '2 4');
+    this.pivotToRay = ray('#4fd1c5', 2);
+    this.pivotArc = ray('#4fd1c5', 2.5);
+    this.pivotDegrees = document.createElementNS(svg, 'text');
+    this.pivotDegrees.setAttribute('fill', '#4fd1c5');
+    this.pivotDegrees.setAttribute('font-size', '11');
+    this.pivotDegrees.setAttribute('font-family', 'var(--mono, monospace)');
+    this.pivotDegrees.setAttribute('text-anchor', 'middle');
+    this.pivotDegrees.setAttribute('paint-order', 'stroke');
+    this.pivotDegrees.setAttribute('stroke', 'rgba(8,12,16,.85)');
+    this.pivotDegrees.setAttribute('stroke-width', '3');
+    this.pivotGuide.append(this.pivotDegrees);
+    this.pivotRecover = document.createElement('button');
+    this.pivotRecover.type = 'button';
+    this.pivotRecover.className = 'pivot-recover';
+    this.pivotRecover.textContent = 'Focus part';
+    // The marker itself is pointer-events:none so it cannot steal part picks;
+    // the recovery button has to opt back in explicitly.
+    this.pivotRecover.style.cssText = 'position:absolute;display:none;z-index:6;padding:5px 9px;border:1px solid #ffb454;border-radius:4px;background:rgba(12,16,20,.92);color:#ffb454;font:11px/1.2 system-ui,sans-serif;cursor:pointer;pointer-events:auto';
+    this.pivotRecover.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.onPivotRecover?.();
+    });
+    this.pivotMarker.append(this.pivotGuide, ring, crossH, crossV, tag, this.pivotHint, this.pivotDegreesBadge, this.pivotRecover);
+    this.element.append(this.selectionLayer, this.selectionLabel, this.pivotMarker, this.pivotPickHint);
     this.attachInput();
 
     this.loop = new AnimationLoop({
@@ -471,28 +552,181 @@ export class Stage {
    * `undefined`. The point is reprojected every frame, so orbiting the camera
    * keeps it on the geometry it describes.
    */
-  setPivotMarker(point: Vec3 | undefined): void {
+  setPivotMarker(
+    point: Vec3 | undefined,
+    guide?: { axis: Vec3; from: Vec3; to: Vec3; degrees: number },
+  ): void {
     this.pivotPoint = point ? ([point[0], point[1], point[2]] as Vec3) : undefined;
+    this.pivotPreview = undefined;
+    this.pivotGuideWorld = guide
+      ? {
+          axis: [...guide.axis] as Vec3,
+          from: [...guide.from] as Vec3,
+          to: [...guide.to] as Vec3,
+          degrees: guide.degrees,
+        }
+      : undefined;
     if (!this.pivotPoint) this.pivotMarker.style.display = 'none';
+  }
+
+  /** True while the next canvas click will place the pivot. */
+  get isPivotPickArmed(): boolean {
+    return this.pivotPickArmed;
+  }
+
+  /** Arm the next canvas click to place the pivot on the current view plane. */
+  armPivotPick(armed: boolean): void {
+    this.pivotPickArmed = armed && this.pivotPoint !== undefined;
+    this.element.dataset.pivotPick = this.pivotPickArmed ? 'true' : 'false';
+    this.pivotPickHint.style.display = this.pivotPickArmed ? '' : 'none';
+    if (this.pivotPickArmed) this.pivotHint.style.display = 'none';
+    const canvas = this.device.canvasContext?.canvas;
+    if (canvas instanceof HTMLCanvasElement) canvas.style.cursor = this.pivotPickArmed ? 'crosshair' : '';
+  }
+
+  /** Camera basis and metres-per-pixel at the pivot's depth. */
+  private pivotDragBasis(): { right: Vec3; up: Vec3; scale: number } {
+    const { eye, target } = this.camera.eye();
+    const forward: Vec3 = [
+      target[0] - eye[0], target[1] - eye[1], target[2] - eye[2],
+    ];
+    const forwardLength = Math.hypot(...forward) || 1;
+    const f: Vec3 = [forward[0] / forwardLength, forward[1] / forwardLength, forward[2] / forwardLength];
+    let right: Vec3 = [f[2], 0, -f[0]];
+    const rightLength = Math.hypot(...right) || 1;
+    right = [right[0] / rightLength, right[1] / rightLength, right[2] / rightLength];
+    const up: Vec3 = [
+      right[1] * f[2] - right[2] * f[1],
+      right[2] * f[0] - right[0] * f[2],
+      right[0] * f[1] - right[1] * f[0],
+    ];
+    // Derive metres-per-pixel by projecting a short step on the camera plane:
+    // the camera's distance is to its target, which may be far from the pivot
+    // the operator is actually dragging.
+    const view = this.overlayView();
+    const anchor = this.pivotPreview ?? this.pivotPoint;
+    const start = anchor && view ? this.project(view, anchor) : undefined;
+    const end = anchor && view
+      ? this.project(view, [anchor[0] + right[0] * 0.1, anchor[1] + right[1] * 0.1, anchor[2] + right[2] * 0.1])
+      : undefined;
+    const pixels = start && end ? Math.hypot(end.x - start.x, end.y - start.y) : 0;
+    const scale = pixels > 1 ? 0.1 / pixels : 0.001;
+    return { right, up, scale };
   }
 
   /** Bring the pivot marker up to date for this frame. */
   private updatePivotMarker(): void {
-    const point = this.pivotPoint;
+    const point = this.pivotPreview ?? this.pivotPoint;
     const view = point ? this.overlayView() : undefined;
     if (!point || !view) {
       this.pivotMarker.style.display = 'none';
       return;
     }
-    const screen = this.project(view, point);
-    if (!screen || !Number.isFinite(screen.x) || !Number.isFinite(screen.y) ||
-        screen.x < -8 || screen.y < -8 || screen.x > view.width + 8 || screen.y > view.height + 8) {
+    // A pivot flung 10 km away lands behind the eye, where the normal screen
+    // projector refuses to give a point. Use clip space directly so the marker
+    // can still point from the edge of the viewport toward the lost part.
+    const clip = Array.from(view.viewProjection.toArray());
+    const px = point[0] ?? 0;
+    const py = point[1] ?? 0;
+    const pz = point[2] ?? 0;
+    const at = (index: number): number => clip[index] ?? 0;
+    const cx = at(0) * px + at(4) * py + at(8) * pz + at(12);
+    const cy = at(1) * px + at(5) * py + at(9) * pz + at(13);
+    const cw = at(3) * px + at(7) * py + at(11) * pz + at(15);
+    const behind = Number.isFinite(cw) && cw <= 0;
+    let screen = this.project(view, point);
+    if (!screen && behind) {
+      const length = Math.max(1e-6, Math.hypot(cx, cy));
+      screen = {
+        x: view.width / 2 - (cx / length) * view.width,
+        y: view.height / 2 + (cy / length) * view.height,
+      };
+    }
+    if (!screen || !Number.isFinite(screen.x) || !Number.isFinite(screen.y)) {
       this.pivotMarker.style.display = 'none';
       return;
     }
+    const offscreen =
+      screen.x < 12 || screen.y < 12 || screen.x > view.width - 12 || screen.y > view.height - 12;
+    const ring = this.pivotMarker.querySelector('div') as HTMLDivElement | null;
+    const clamped = {
+      x: Math.max(12, Math.min(view.width - 12, screen.x)),
+      y: Math.max(12, Math.min(view.height - 12, screen.y)),
+    };
     this.pivotMarker.style.display = '';
-    this.pivotMarker.style.left = `${screen.x}px`;
-    this.pivotMarker.style.top = `${screen.y}px`;
+    this.pivotMarker.style.left = `${clamped.x}px`;
+    this.pivotMarker.style.top = `${clamped.y}px`;
+    this.pivotMarker.dataset.offscreen = offscreen ? 'true' : 'false';
+    this.pivotTag.textContent = offscreen ? 'pivot ↗ off-screen' : 'pivot';
+    // At the right edge the tag would extend outside the viewport; flip it to
+    // the other side of the crosshair so the indication stays readable.
+    this.pivotTag.style.left = clamped.x > view.width - 180 ? '-150px' : '16px';
+    this.pivotTag.style.top = clamped.y > view.height - 60 ? '-24px' : '10px';
+    if (offscreen) {
+      this.pivotGuide.style.display = 'none';
+      this.pivotDegreesBadge.style.display = 'none';
+      this.pivotHint.style.display = 'none';
+      const dx = screen.x - view.width / 2;
+      const dy = screen.y - view.height / 2;
+      const heading = Math.atan2(dy, dx) * 180 / Math.PI + 90;
+      if (ring) ring.style.transform = `rotate(${heading.toFixed(1)}deg)`;
+      this.pivotRecover.style.display = '';
+      this.pivotRecover.style.left = clamped.x > view.width - 180 ? '-104px' : '16px';
+      this.pivotRecover.style.top = clamped.y > view.height - 70 ? '-34px' : '34px';
+      return;
+    }
+    if (ring) ring.style.transform = '';
+    this.pivotRecover.style.display = 'none';
+    this.updatePivotGuide(view, clamped, point);
+  }
+
+  /** Draw the joint axis and the swept angle in the marker's own coordinates. */
+  private updatePivotGuide(view: OverlayView, centre: { x: number; y: number }, point: Vec3): void {
+    const guide = this.pivotGuideWorld;
+    if (!guide || Math.abs(guide.degrees) < 0.05) {
+      this.pivotGuide.style.display = 'none';
+      this.pivotDegreesBadge.style.display = 'none';
+      return;
+    }
+    const [ax, ay, az] = guide.axis;
+    const axisEnd = this.project(view, [point[0] + ax * 0.5, point[1] + ay * 0.5, point[2] + az * 0.5]);
+    const from = this.project(view, guide.from);
+    const to = this.project(view, guide.to);
+    // A ray crossing the eye plane has no screen direction; dropping the whole
+    // gizmo is better than drawing an arc through infinity.
+    if (!axisEnd || !from || !to) {
+      this.pivotGuide.style.display = 'none';
+      this.pivotDegreesBadge.style.display = 'none';
+      return;
+    }
+    this.pivotGuide.style.display = '';
+    this.pivotDegreesBadge.style.display = '';
+    this.pivotDegreesBadge.textContent = `${guide.degrees.toFixed(1)}°`;
+
+    const dx = axisEnd.x - centre.x;
+    const dy = axisEnd.y - centre.y;
+    const length = Math.max(1, Math.hypot(dx, dy));
+    this.pivotAxisLine.setAttribute('d', `M0,0 L${((dx / length) * 54).toFixed(1)},${((dy / length) * 54).toFixed(1)} M0,0 L${((-dx / length) * 32).toFixed(1)},${((-dy / length) * 32).toFixed(1)}`);
+
+    const f = { x: from.x - centre.x, y: from.y - centre.y };
+    const t = { x: to.x - centre.x, y: to.y - centre.y };
+    this.pivotFromRay.setAttribute('d', `M0,0 L${f.x.toFixed(1)},${f.y.toFixed(1)}`);
+    this.pivotToRay.setAttribute('d', `M0,0 L${t.x.toFixed(1)},${t.y.toFixed(1)}`);
+
+    const radius = Math.max(22, Math.min(70, (Math.hypot(f.x, f.y) + Math.hypot(t.x, t.y)) / 2));
+    const angle = Math.atan2(f.x * t.y - f.y * t.x, f.x * t.x + f.y * t.y);
+    const large = Math.abs(angle) > Math.PI ? 1 : 0;
+    const sweep = angle >= 0 ? 1 : 0;
+    this.pivotArc.setAttribute('d', `M${f.x.toFixed(1)},${f.y.toFixed(1)} A${radius.toFixed(1)},${radius.toFixed(1)} 0 ${large} ${sweep} ${t.x.toFixed(1)},${t.y.toFixed(1)}`);
+
+    const middle = Math.atan2((f.y + t.y) / 2, (f.x + t.x) / 2);
+    const labelRadius = radius + 13;
+    // The DOM badge is the single readable label; the SVG text is kept out of
+    // the way so two values cannot disagree by a rounding step.
+    this.pivotDegrees.style.display = 'none';
+    this.pivotDegrees.setAttribute('x', (Math.cos(middle) * labelRadius).toFixed(1));
+    this.pivotDegrees.setAttribute('y', (Math.sin(middle) * labelRadius).toFixed(1));
+    this.pivotDegrees.textContent = `${guide.degrees.toFixed(0)}°`;
   }
 
   /** True when the GPU silhouette is being drawn for the selection. */
@@ -721,6 +955,9 @@ export class Stage {
     this.selectionLayer.remove();
     this.selectionLabel.remove();
     this.pivotMarker.remove();
+    this.pivotRecover.remove();
+    this.pivotPickHint.remove();
+    this.pivotPickArmed = false;
     for (const asset of this.assets.values()) asset.destroy();
     this.assets.clear();
   }
@@ -1042,6 +1279,41 @@ export class Stage {
       this.pressAt = undefined;
       if (!press || Math.hypot(event.clientX - press.x, event.clientY - press.y) > CLICK_TOLERANCE) return;
 
+      if (this.pivotPickArmed && this.pivotPoint && this.onPivotPick) {
+        const rect = canvas.getBoundingClientRect();
+        const { viewProjection } = this.cameraMatrices(rect.width, rect.height);
+        const ray = viewRay(
+          viewProjection,
+          (event.clientX - rect.left) / Math.max(1, rect.width) * 2 - 1,
+          1 - (event.clientY - rect.top) / Math.max(1, rect.height) * 2,
+          Math.max(0.01, this.camera.current.distance / 500),
+        );
+        const { eye, target } = this.camera.eye();
+        const normal: Vec3 = [target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]];
+        const denominator = ray
+          ? ray.direction[0] * normal[0] + ray.direction[1] * normal[1] + ray.direction[2] * normal[2]
+          : 0;
+        if (ray && Math.abs(denominator) > 1e-6) {
+          const offset: Vec3 = [
+            this.pivotPoint[0] - ray.origin[0],
+            this.pivotPoint[1] - ray.origin[1],
+            this.pivotPoint[2] - ray.origin[2],
+          ];
+          const t =
+            (offset[0] * normal[0] + offset[1] * normal[1] + offset[2] * normal[2]) / denominator;
+          this.onPivotPick([
+            ray.origin[0] + ray.direction[0] * t,
+            ray.origin[1] + ray.direction[1] * t,
+            ray.origin[2] + ray.direction[2] * t,
+          ]);
+        }
+        this.armPivotPick(false);
+        this.pivotHint.style.display = 'none';
+        this.pivotHintSuppressed = true;
+        window.setTimeout(() => { this.pivotHintSuppressed = false; }, 1200);
+        return;
+      }
+
       const hit = this.pick(event.clientX, event.clientY);
       this.setSelection(hit);
       this.setHover(hit);
@@ -1051,6 +1323,99 @@ export class Stage {
     canvas.addEventListener('pointercancel', (event) => {
       this.pressAt = undefined;
       endDrag(event);
+    });
+
+    // The pivot ring is a real handle: dragging it changes the document value
+    // through onPivotMove, not a presentation-only offset.
+    // The guide SVG was inserted first; the handle is the first div child.
+    const ring = this.pivotMarker.querySelector('div') as HTMLDivElement | null;
+    ring?.addEventListener('pointerenter', () => {
+      if (!this.pivotHintSuppressed && this.pivotMarker.dataset.offscreen !== 'true' && !this.pivotDragStart) {
+        this.pivotHint.style.display = '';
+        ring.style.borderColor = '#ffd9a0';
+        ring.style.background = 'rgba(255,180,84,.36)';
+      }
+    });
+    ring?.addEventListener('pointerleave', () => {
+      this.pivotHint.style.display = 'none';
+      ring.style.borderColor = '#ffb454';
+      ring.style.background = 'rgba(255,180,84,.22)';
+    });
+    ring?.addEventListener('pointerdown', (event: PointerEvent) => {
+      // Only the primary button starts a document edit; a right-click belongs
+      // to the orbit camera, not to the pivot.
+      if (event.button !== 0 || !this.pivotPoint) return;
+      event.stopPropagation();
+      event.preventDefault();
+      this.pivotPreview = undefined;
+      this.pivotDragStart = {
+        x: event.clientX,
+        y: event.clientY,
+        point: [...this.pivotPoint] as Vec3,
+      };
+      ring.style.cursor = 'grabbing';
+      this.pivotHint.textContent = 'Release to place · Shift locks an axis';
+      this.pivotHint.style.display = '';
+      ring.setPointerCapture(event.pointerId);
+    });
+    ring?.addEventListener('pointermove', (event: PointerEvent) => {
+      const start = this.pivotDragStart;
+      if (!start || !ring.hasPointerCapture(event.pointerId)) return;
+      const { right, up, scale } = this.pivotDragBasis();
+      let dx = (event.clientX - start.x) * scale;
+      let dy = -(event.clientY - start.y) * scale;
+      if (event.shiftKey) {
+        // Shift locks to the dominant screen direction, so a nudge along an
+        // axis does not drift in the other two.
+        if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
+        else dx = 0;
+      }
+      const next: Vec3 = [
+        start.point[0] + right[0] * dx + up[0] * dy,
+        start.point[1] + right[1] * dx + up[1] * dy,
+        start.point[2] + right[2] * dx + up[2] * dy,
+      ];
+      this.pivotPreview = next;
+      this.onPivotMove?.(next);
+    });
+    const endPivotDrag = (): void => {
+      const preview = this.pivotPreview;
+      this.pivotDragStart = undefined;
+      this.pivotPreview = undefined;
+      if (ring) ring.style.cursor = 'grab';
+      this.pivotHint.textContent = 'Drag to move · Shift locks an axis';
+      this.pivotHint.style.display = 'none';
+      // One value, one undo record. Live movement only previews the marker.
+      if (preview && this.onPivotMoveEnd) this.onPivotMoveEnd(preview);
+    };
+    ring?.addEventListener('lostpointercapture', endPivotDrag);
+    ring?.addEventListener('pointercancel', endPivotDrag);
+
+    window.addEventListener('keydown', (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && this.pivotPickArmed) this.armPivotPick(false);
+    });
+
+    // Pointer-only would leave the most precise control unreachable by
+    // keyboard: the three Inspector inputs handle large moves, arrow keys
+    // handle a nudge from the thing the operator is actually looking at.
+    ring?.addEventListener('keydown', (event: KeyboardEvent) => {
+      if (!this.pivotPoint) return;
+      const step = (event.shiftKey ? 0.05 : 0.01) / Math.max(0.2, this.camera.current.distance);
+      const delta: Record<string, Vec3> = {
+        ArrowLeft: [-step, 0, 0],
+        ArrowRight: [step, 0, 0],
+        ArrowUp: [0, step, 0],
+        ArrowDown: [0, -step, 0],
+      };
+      const move = delta[event.key];
+      if (!move) return;
+      event.preventDefault();
+      const { right, up } = this.pivotDragBasis();
+      this.onPivotMoveEnd?.([
+        this.pivotPoint[0] + right[0] * move[0] + up[0] * move[1],
+        this.pivotPoint[1] + right[1] * move[0] + up[1] * move[1],
+        this.pivotPoint[2] + right[2] * move[0] + up[2] * move[1],
+      ]);
     });
 
     canvas.addEventListener('pointerleave', () => this.setHover(undefined));
@@ -1162,8 +1527,15 @@ export class Stage {
       }
     }
     this.selectionBox.setAttribute('d', edges.join(''));
+    // While a joint pivot is being edited the Inspector already names the
+    // part and the viewport draws a pivot gizmo; the floating name card would
+    // sit on top of the angle readout it is meant to help interpret.
+    if (this.pivotPoint) {
+      this.selectionLabel.style.display = 'none';
+      return;
+    }
     const anchor = projected.reduce((best, point) => point.y < best.y ? point : best);
-    const labelWidth = Math.min(210, view.width - 24);
+    const labelWidth = Math.min(150, view.width - 24);
     const x = Math.max(12, Math.min(view.width - labelWidth - 12, anchor.x + 24));
     const y = Math.max(12, Math.min(view.height - 72, anchor.y - 64));
     this.selectionLeader.setAttribute('d', `M${anchor.x},${anchor.y}L${x},${y + 26}`);
@@ -1179,7 +1551,7 @@ export class Stage {
       name.textContent = id;
       const hint = document.createElement('div');
       hint.style.cssText = 'font-size:10px;color:#48676a';
-      hint.textContent = 'Selected · X-ray bounds';
+      hint.textContent = 'Selection';
       this.selectionLabel.append(name, hint);
       this.selectionLabel.title = `${id} — world-axis bounds, visible through geometry`;
     }

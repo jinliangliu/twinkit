@@ -137,6 +137,7 @@ async function main(): Promise<void> {
       else window.location.hash = hash;
     },
     ensureViewport,
+    refreshStatus: () => updateStatus(),
   };
 
   const header = el(
@@ -202,8 +203,9 @@ async function main(): Promise<void> {
     }
 
     dirtyDot.classList.toggle('is-on', dirty);
-    statusText.textContent = describePreflight(preflight);
-    statusText.dataset.tone = preflight.ok ? 'ok' : 'error';
+    const override = app.statusOverride;
+    statusText.textContent = override?.text ?? describePreflight(preflight);
+    statusText.dataset.tone = override?.tone ?? (preflight.ok ? 'ok' : 'error');
 
     undoButton.disabled = !store.canUndo;
     redoButton.disabled = !store.canRedo;

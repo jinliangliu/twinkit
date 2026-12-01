@@ -20,7 +20,12 @@ import {
   worldPose,
 } from '@twinkit/authoring';
 import type { ConstraintKind, DraftNode } from '@twinkit/authoring';
-import { rotateVectorByQuaternion, sampleMotionClip } from '@twinkit/core';
+import {
+  axisAngleToQuaternion,
+  conjugateQuaternion,
+  rotateVectorByQuaternion,
+  sampleMotionClip,
+} from '@twinkit/core';
 import { parseAssemblyDefinition } from '@twinkit/protocol';
 import type { MotionEasing, Vec3 } from '@twinkit/protocol';
 
@@ -141,6 +146,29 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   /** Design-time joint angles. Deliberately not part of the draft: they must
    * never reach the published document. */
   const previews = new Map<string, number>();
+  /** Last pivot that was not obviously wrong, so a bad edit can be undone in place. */
+  const lastGoodPivots = new Map<string, Vec3>();
+  let pivotPickArmed = false;
+  /** Inline feedback for a pivot edit, instead of a toast in the corner. */
+  let pivotStatus: { text: string; token: number } | undefined;
+  let pivotStatusToken = 0;
+  /** Live readout while the viewport handle is being dragged. */
+  let pivotLive: ((point: Vec3) => void) | undefined;
+  /** Whether the selected node's pivot is outside its part (drives the preview dock). */
+  let pivotStray = false;
+  let hasPreflightWarnings = false;
+
+  function setPivotStatus(text: string): void {
+    const token = ++pivotStatusToken;
+    pivotStatus = { text, token };
+    // A status is news about what just happened, not a permanent caption.
+    setTimeout(() => {
+      if (pivotStatus?.token === token) {
+        pivotStatus = undefined;
+        renderInspector();
+      }
+    }, 5000);
+  }
 
   /**
    * Playback state.
@@ -206,6 +234,9 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   const stage = el('div', { class: 'stage' });
   const overlay = el('div', { class: 'stage-toolbar' });
   const inspector = el('div', { class: 'inspector' });
+  // The joint pose is the one control that must never scroll out of reach,
+  // so it lives in a dock beside the scroll container, not inside it.
+  const previewDock = el('div', { class: 'preview-dock' });
 
   // Section and explode live in a left rail: one icon per tool, its controls
   // hovering out beside it. Hover is how the controls are found; the click is
@@ -348,7 +379,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         treeBody,
       ),
       el('section', { class: 'panel panel-stage' }, stage, overlay),
-      el('aside', { class: 'panel panel-inspector' }, inspector),
+      el('aside', { class: 'panel panel-inspector' }, inspector, previewDock),
     ),
   );
 
@@ -362,6 +393,34 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       // A click on a part selects it in the document; the viewport only reports
       // the hit, it does not own the selection.
       created.onSelect = (nodeId) => store.select(nodeId);
+      created.onPivotMove = (point) => {
+        const local = pivotWorldToLocal(point);
+        if (local) pivotLive?.(local);
+      };
+      created.onPivotMoveEnd = (point) => commitPivotWorld(point, 'Pivot moved to');
+      created.onPivotPick = (point) => {
+        pivotPickArmed = false;
+        created.armPivotPick(false);
+        commitPivotWorld(point, 'Pivot picked at');
+        renderInspector();
+      };
+      created.onPivotRecover = () => {
+        const node = store.state.draft.nodes.find((item) => item.id === store.state.selectedId);
+        const good = node ? lastGoodPivots.get(node.id) : undefined;
+        if (!node || !good) return;
+        // Pointing the camera at the part cannot bring it back: the bad pivot
+        // is what flung it. Restore the last valid centre first, then frame it.
+        setPivotStatus('Pivot restored to the last valid centre');
+        store.setConstraint(node.id, { pivot: [...good] as Vec3 });
+        const world = worldPose(store.state.draft, node.id);
+        const offset = rotateVectorByQuaternion(world.rotation, good);
+        viewport?.focusPoint([
+          world.position[0] + offset[0],
+          world.position[1] + offset[1],
+          world.position[2] + offset[2],
+        ], 0.55);
+        renderInspector();
+      };
       rail.follow(created);
       applyScene();
       created.frameAll();
@@ -382,11 +441,34 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     // The marker is the only place the pivot becomes visible geometry; it is
     // meaningless for a fixed or prismatic node, so it is not shown for them.
     const selected = store.state.draft.nodes.find((node) => node.id === store.state.selectedId);
-    viewport?.setPivotMarker(
-      selected && selected.pivot && selected.constraint === 'revolute'
-        ? focusPointOf(selected)
-        : undefined,
-    );
+    if (selected && selected.pivot && selected.constraint === 'revolute') {
+      const centre = focusPointOf(selected);
+      const world = worldPose(store.state.draft, selected.id);
+      const rotated = rotateVectorByQuaternion(world.rotation, selected.axis);
+      const axis: Vec3 = [rotated[0] ?? 0, rotated[1] ?? 0, rotated[2] ?? 0];
+      // A reference point perpendicular to the joint axis: its 0 degree ray
+      // and its current ray are what the viewport draws the sweep between.
+      const reference: Vec3 = Math.abs(axis[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+      let ref: Vec3 = [
+        (axis[1] ?? 0) * reference[2] - (axis[2] ?? 0) * reference[1],
+        (axis[2] ?? 0) * reference[0] - (axis[0] ?? 0) * reference[2],
+        (axis[0] ?? 0) * reference[1] - (axis[1] ?? 0) * reference[0],
+      ];
+      const length = Math.hypot(...ref) || 1;
+      ref = [ref[0] / length, ref[1] / length, ref[2] / length];
+      const arm = 0.35;
+      const from: Vec3 = [
+        centre[0] + ref[0] * arm, centre[1] + ref[1] * arm, centre[2] + ref[2] * arm,
+      ];
+      const value = previews.get(selected.id) ?? 0;
+      const spun = rotateVectorByQuaternion(axisAngleToQuaternion(axis, value), ref);
+      const to: Vec3 = [
+        centre[0] + spun[0] * arm, centre[1] + spun[1] * arm, centre[2] + spun[2] * arm,
+      ];
+      viewport?.setPivotMarker(centre, { axis, from, to, degrees: value });
+    } else {
+      viewport?.setPivotMarker(undefined);
+    }
     // Anchors live on the draft, so the measurement follows an edit like any
     // other view of it.
     refreshMeasure();
@@ -1349,7 +1431,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
               if (window.confirm(`Delete "${active?.name ?? 'this document'}"? Its undo history goes with it.`)) {
                 store.removeDocument(store.state.activeId);
               }
-            }, 'danger')
+            }, 'ghost', 'Delete this document and its undo history')
           : el('span'),
       ),
     );
@@ -1438,6 +1520,34 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     ];
   }
 
+  /**
+   * A world point from the viewport becomes a pivot in the part's own frame.
+   * Undo the authored placement: translate by the world position, then undo
+   * the authored rotation.
+   */
+  function pivotWorldToLocal(point: Vec3): Vec3 | undefined {
+    const node = store.state.draft.nodes.find((item) => item.id === store.state.selectedId);
+    if (!node || !node.pivot || node.constraint !== 'revolute') return undefined;
+    const world = worldPose(store.state.draft, node.id);
+    const offset: Vec3 = [
+      point[0] - world.position[0],
+      point[1] - world.position[1],
+      point[2] - world.position[2],
+    ];
+    const inverse = conjugateQuaternion(world.rotation);
+    const local = rotateVectorByQuaternion(inverse, offset);
+    return [local[0], local[1], local[2]];
+  }
+
+  function commitPivotWorld(point: Vec3, action = 'Pivot set to'): void {
+    const local = pivotWorldToLocal(point);
+    if (!local) return;
+    setPivotStatus(
+      `${action} X ${local[0].toFixed(3)} · Y ${local[1].toFixed(3)} · Z ${local[2].toFixed(3)} m`,
+    );
+    store.setConstraint(store.state.selectedId!, { pivot: local });
+  }
+
   function pivotEditor(node: DraftNode): HTMLElement {
     const entry = store.state.catalog.find((item) => item.assetId === node.assetId);
     const part =
@@ -1471,9 +1581,16 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       store.setConstraint(node.id, { pivot: point });
     };
 
+    const liveInputs: HTMLInputElement[] = [];
+    pivotLive = (local) => {
+      for (let index = 0; index < 3; index += 1) {
+        const input = liveInputs[index];
+        if (input) input.value = Number(local[index]?.toFixed(3) ?? 0).toString();
+      }
+    };
     const coordinate = (label: string, value: number, index: 0 | 1 | 2): HTMLElement => {
       const input = el('input', {
-        class: 'input',
+        class: `input${index === strayAxis ? ' is-invalid' : ''}`,
         type: 'number',
         step: 0.001,
         // An unset pivot prints nothing instead of a zero it does not mean: a
@@ -1486,6 +1603,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         if (Number.isFinite(parsed)) write(index, parsed);
         else input.value = node.pivot ? String(show(value)) : '';
       });
+      liveInputs[index] = input;
       return el('label', { class: 'axis-input' }, el('span', { text: label }), input);
     };
 
@@ -1499,11 +1617,23 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       ? Math.hypot(bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1], bounds.max[2] - bounds.min[2])
       : 0;
     const stray = Boolean(centre && span > 0 && distance > Math.max(1, span));
+    pivotStray = stray;
+    // Only the coordinate that left the part is at fault; painting all three
+    // red tells the operator to fix values that were already right.
+    const deviations: Vec3 = [
+      Math.abs(pivot[0] - reference[0]),
+      Math.abs(pivot[1] - reference[1]),
+      Math.abs(pivot[2] - reference[2]),
+    ];
+    const strayAxis = stray ? deviations.indexOf(Math.max(...deviations)) : -1;
+    const lastGood = lastGoodPivots.get(node.id);
+    if (!stray && node.pivot) lastGoodPivots.set(node.id, [...node.pivot] as Vec3);
 
     const useCentre = button(
       centre ? 'Use part centre' : 'No part centre recorded',
       () => {
         if (!centre) return;
+        setPivotStatus('Pivot set to the part centre');
         store.setConstraint(node.id, { pivot: [centre[0], centre[1], centre[2]] });
       },
       'ghost',
@@ -1533,7 +1663,10 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
               ? 'Not set: the joint turns about the machine origin and throws the part across the skid. Type a point, or use the part centre.'
               : 'Not set: the joint turns about the machine origin and throws the part across the skid. Type the three coordinates above.',
           })
-        : el('p', { class: 'muted note', text: "Centre in the part's own frame." });
+        : el('p', {
+            class: 'muted note',
+            text: "Centre in the part's own frame. Drag the orange crosshair to move it; hold Shift to lock one screen axis.",
+          });
 
     return el(
       'div',
@@ -1549,18 +1682,44 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         ),
       ),
       note,
+      ...(pivotStatus && !stray
+        ? [el('p', { class: 'pivot-status', text: pivotStatus.text })]
+        : []),
       // The chip answers "where did these numbers come from?" without a
       // paragraph: the asset, a human, or nothing at all (the machine origin).
       el(
         'div',
         { class: 'button-row pivot-actions' },
         useCentre,
+        ...(stray && lastGood
+          ? [
+              button('Restore previous', () => {
+                setPivotStatus('Pivot restored to the last valid centre');
+                store.setConstraint(node.id, { pivot: [...lastGood] as Vec3 });
+              }, 'ghost', `Restore ${lastGood.map((value) => value.toFixed(3)).join(', ')} m`),
+            ]
+          : []),
+        (() => {
+          const pick = button(
+            pivotPickArmed ? 'Cancel pick' : 'Pick in viewport',
+            () => {
+              pivotPickArmed = !pivotPickArmed;
+              viewport?.armPivotPick(pivotPickArmed);
+              renderInspector();
+            },
+            'ghost',
+            'Place the rotation centre by clicking the 3D view',
+          );
+          if (pivotPickArmed) pick.classList.add('is-active');
+          return pick;
+        })(),
         el('span', { class: `pivot-source${stray ? ' is-error' : ''}` }, source),
       ),
     );
   }
 
-  function constraintEditor(node: DraftNode): HTMLElement {    const typeSelect = selectInput(CONSTRAINT_LABELS, node.constraint, (next) => {
+  function constraintEditor(node: DraftNode): HTMLElement {
+    const typeSelect = selectInput(CONSTRAINT_LABELS, node.constraint, (next) => {
       // A preview value is meaningful only in the unit system it was set in.
       previews.delete(node.id);
       store.setConstraint(node.id, { constraint: next });
@@ -1669,16 +1828,15 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       applyScene();
     });
 
-    return section(
+    // Kept deliberately short: this section stays pinned at the bottom of the
+    // inspector, so a paragraph here would cover the Pivot fields behind it.
+    // The action section below already says the value is design-time only.
+    const block = section(
       'Preview',
       el('div', { class: 'inline-row' }, slider, readout),
-      el('p', {
-        class: 'muted note',
-        text: prismatic
-          ? 'Design-time pose only: the joint slides along its axis. Nothing is sent anywhere; this slider is also the value a keyframe records.'
-          : 'Design-time pose only. Nothing is sent anywhere; this slider is also the value a keyframe records.',
-      }),
     );
+    block.classList.add('is-preview');
+    return block;
   }
 
   /**
@@ -1864,29 +2022,41 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       constraintEditor(node),
     ];
 
-    // Action sits above Preview on purpose: the inspector scrolls, and a
-    // section below the fold is a section that does not exist for the operator.
-    // The value it keys still comes from the Preview slider, which the section
-    // says out loud.
     sections.push(motionSection(node));
-    const preview = previewEditor(node);
-    if (preview) sections.push(preview);
     return el('div', {}, ...sections);
   }
 
   function publishSection(): HTMLElement {
     const result = store.preflight();
     const empty = result.stats.nodes === 0;
-    const ready = result.ok && !empty;
+    const blockedByPivot = pivotStray;
+    hasPreflightWarnings = result.warnings.length > 0;
+    const ready = result.ok && !empty && result.warnings.length === 0 && !blockedByPivot;
+    const warningsOnly = result.ok && !empty && !blockedByPivot && !ready;
     const items: HTMLElement[] = [
       el(
         'div',
-        { class: 'publish-verdict', 'data-tone': ready ? 'ok' : 'error' },
-        el('strong', { text: empty ? 'Empty assembly' : ready ? 'Ready to publish' : 'Blocked' }),
+        {
+          class: 'publish-verdict',
+          'data-tone': ready ? 'ok' : warningsOnly && !blockedByPivot ? 'warn' : 'error',
+        },
+        el('strong', {
+          text: empty
+            ? 'Empty assembly'
+            : ready
+              ? 'Ready to publish'
+              : blockedByPivot
+                ? 'Blocked — pivot outside the part'
+                : warningsOnly
+                  ? 'Ready with warnings'
+                  : 'Blocked',
+        }),
         el('span', {
           text: empty
             ? 'Add at least one part before exporting or publishing.'
-            : `${result.stats.nodes} nodes · ${result.stats.joints} joints · ${result.stats.bindings} bindings · ${result.stats.triangles} triangles`,
+            : blockedByPivot
+              ? 'Restore the pivot in Joint, or use Focus part in the viewport. Local export stays available.'
+              : `${result.stats.nodes} nodes · ${result.stats.joints} joints · ${result.stats.bindings} bindings · ${result.stats.triangles} triangles`,
         }),
       ),
       el(
@@ -1944,6 +2114,8 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     });
 
     const exportButton = button('Export JSON', () => exportDocument(), 'primary');
+    // Export is local: a bad pivot blocks publishing, not saving a copy for
+    // debugging. Only the registry release is gated.
     exportButton.disabled = empty;
     if (empty) exportButton.title = 'Add a part before exporting';
     const copyButton = button('Copy', () => {
@@ -2110,10 +2282,25 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     );
 
     const empty = store.state.draft.nodes.length === 0;
-    const publishButton = button('Publish', () => void publishToRegistry(), registryBase() ? 'primary' : 'ghost');
-    publishButton.disabled = empty || !registryBase();
+    const publishButton = button(
+      'Publish',
+      () => void publishToRegistry(),
+      registryBase() && !pivotStray && !hasPreflightWarnings ? 'primary' : 'ghost',
+    );
+    publishButton.disabled = empty || !registryBase() || pivotStray;
     if (empty) publishButton.title = 'Add a part before publishing';
+    else if (pivotStray) publishButton.title = 'Restore the pivot before publishing';
     else if (!registryBase()) publishButton.title = 'Set a registry URL first';
+
+    const publishNote = hasPreflightWarnings
+      ? el('span', {
+          class: 'note is-warn',
+          text: `${store.preflight().warnings.length} warning${store.preflight().warnings.length === 1 ? '' : 's'} — review Publish before releasing`,
+          title: hasPreflightWarnings
+            ? store.preflight().warnings.map((item) => item.message).join('\n')
+            : '',
+        })
+      : el('span');
 
     return section(
       'Registry',
@@ -2204,10 +2391,29 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     previewSlider = undefined;
     previewReadout = undefined;
     jointReadout = undefined;
+    pivotLive = undefined;
+    pivotStray = false;
     clear(inspector);
+    clear(previewDock);
+    const selected = store.state.draft.nodes.find((node) => node.id === store.state.selectedId);
+    const identity = selected
+      ? el(
+          'div',
+          { class: 'node-identity', 'data-node-id': selected.id },
+          el('span', { class: 'node-identity-label', text: 'Editing' }),
+          el('code', {
+            text: selected.id.replace(/_[a-f0-9]{8}$/, ''),
+            title: selected.id,
+          }),
+          badge(selected.constraint, selected.constraint === 'fixed' ? 'neutral' : 'accent'),
+        )
+      : undefined;
+    // The joint is what the operator came here to edit; document metadata is
+    // still present, but it no longer owns the first screen.
     const blocks = [
-      assemblySection(),
+      ...(identity ? [identity] : []),
       nodeSection(),
+      assemblySection(),
       snapSection(),
       measureSection(),
       publishSection(),
@@ -2215,6 +2421,23 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     ].filter((block): block is HTMLElement => block !== undefined);
     inspector.append(...blocks);
     inspector.scrollTop = scroll;
+
+    const preview = selected ? previewEditor(selected) : undefined;
+    previewDock.hidden = !preview;
+    previewDock.classList.toggle('is-invalid', pivotStray);
+    app.statusOverride = pivotStray
+      ? { text: 'blocked: pivot outside the part', tone: 'error' }
+      : undefined;
+    app.refreshStatus();
+    if (preview) previewDock.append(preview);
+    if (pivotStray) {
+      previewDock.append(
+        el('div', {
+          class: 'preview-error',
+          text: 'Preview paused — restore the pivot before posing this joint.',
+        }),
+      );
+    }
   }
 
   // ---------------------------------------------------------------- overlay

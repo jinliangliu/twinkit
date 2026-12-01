@@ -14,4 +14,7 @@ export interface StudioApp {
   ensureViewport(container: HTMLElement): Promise<StudioViewport>;
   exampleUrl?: string;
   toast(message: string, tone?: 'info' | 'warn' | 'error'): void;
+  /** A workspace-local reason (e.g. a stray pivot) overrides the global preflight line. */
+  statusOverride?: { text: string; tone: 'ok' | 'warn' | 'error' } | undefined;
+  refreshStatus(): void;
 }
