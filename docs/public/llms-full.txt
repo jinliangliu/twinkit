@@ -455,7 +455,10 @@ hides the rail and the cube until it has a part.
 
 **There is always one document.** Deleting the last one leaves a fresh empty document behind rather
 than a blank screen, so `Delete document` is offered even when it is the only one — the confirmation
-says which of the two things will happen. That is also why an emptied document is not the same as a
+says which of the two things will happen. The bin beside the switcher deletes the open document from
+the list itself, so "why is this still in the list" has an answer where the question is asked.
+Confirmations are in the page, not `window.confirm`: a native dialog can be suppressed for the whole
+page, and a suppressed confirm returns `false` with nothing on screen — a delete that looks broken. That is also why an emptied document is not the same as a
 deleted one: the parts are gone, the id, version and undo history are not. The tree's clear button asks
 first, then removes every node in one undo step; a tree with no parts offers the two ways out —
 import an asset, or delete the document.

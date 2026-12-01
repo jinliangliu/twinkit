@@ -34,7 +34,10 @@ import type { MotionEasing, Vec3 } from '@twinkit/protocol';
 import type { StudioApp } from '../app';
 import type { StandardView, StudioViewport } from '../render/viewport';
 import { ToolRail, ViewCube } from '@twinkit/viewport';
+import { confirmPopover } from '../ui/confirm';
+import { deleteDocument } from '../ui/document-actions';
 import { badge, button, clear, el, field, numberInput, selectInput } from '../ui/dom';
+import { trashIcon } from '../ui/icons';
 
 const EASE_OPTIONS: readonly { value: MotionEasing; label: string }[] = [
   { value: 'linear', label: 'linear' },
@@ -360,7 +363,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   const clearNodesButton = el(
     'button',
     {
-      class: 'icon-btn tree-clear',
+      class: 'icon-btn tree-clear is-destructive',
       type: 'button',
       title: 'Remove every node in this document (Ctrl+Z restores them)',
       'aria-label': 'Remove every node in this document',
@@ -373,13 +376,19 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     if (total === 0) return;
     // One click away from an afternoon's layout: the count and the way back are
     // part of the question, not a toast that arrives after the damage.
-    const confirmed = window.confirm(
-      `Remove all ${total} ${total === 1 ? 'node' : 'nodes'} from "${store.state.draft.assemblyId}"? Ctrl+Z restores them.`,
-    );
-    if (!confirmed) return;
-    const removed = store.clearNodes();
-    if (!removed) return;
-    app.toast(`Cleared ${removed} ${removed === 1 ? 'node' : 'nodes'} — Ctrl+Z restores them`, 'info');
+    confirmPopover({
+      anchor: clearNodesButton,
+      title: 'Clear scene tree',
+      // The document survives, and undo is the way back: both belong in the
+      // question, because the next thing the operator asks is "can I get it".
+      message: `Remove all ${total} ${total === 1 ? 'node' : 'nodes'} from "${store.state.draft.assemblyId}"? The document stays; Ctrl+Z restores the nodes.`,
+      confirmLabel: 'Clear',
+      onConfirm: () => {
+        const removed = store.clearNodes();
+        if (!removed) return;
+        app.toast(`Cleared ${removed} ${removed === 1 ? 'node' : 'nodes'} — Ctrl+Z restores them`, 'info');
+      },
+    });
   });
 
   const foldAllButton = el(
@@ -1292,29 +1301,6 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     return rows;
   }
 
-  /**
-   * Delete the open document, from either place that offers it.
-   *
-   * The workspace always keeps one document: deleting the last leaves a fresh
-   * empty draft behind, so this is a legal action with one document too, and
-   * the confirmation says which of the two things will happen.
-   */
-  function deleteActiveDocument(): void {
-    const active = store.state.documents.find((item) => item.id === store.state.activeId);
-    const name = active?.name ?? 'this document';
-    const last = store.state.documents.length === 1;
-    const message = last
-      ? `Delete "${name}"? Its undo history goes with it, and a new empty document takes its place.`
-      : `Delete "${name}"? Its undo history goes with it.`;
-    if (!window.confirm(message)) return;
-    store.removeDocument(store.state.activeId);
-    // Confirms the deletion and replaces any stale "Cleared N nodes" line: the
-    // document those nodes belonged to no longer exists. After deleting the
-    // last one the screen looks the same as before — a fresh empty document —
-    // so the message is what tells the operator the click landed.
-    app.toast(last ? `Deleted ${name} — a new empty document replaced it` : `Deleted ${name}`, 'info');
-  }
-
   function renderTree(): void {
     clear(treeBody);
     const query = treeView.query.trim();
@@ -1355,7 +1341,13 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
             // the operator stop and compare them. The destructive one is red,
             // the same red as "Remove node": one language for "this deletes".
             button('Import assets', () => app.navigate('#/assets'), 'ghost'),
-            button('Delete document', deleteActiveDocument, 'danger', 'Delete this document and its undo history'),
+            (() => {
+              // Anchored to itself: the confirmation has to come from the
+              // control that asked, not from the middle of the window.
+              const remove = button('Delete document', () => deleteDocument(app, remove), 'danger',
+                'Delete this document and its undo history');
+              return remove;
+            })(),
           ),
         ),
       );
@@ -1518,7 +1510,11 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
           }
         }, 'ghost'),
         button('New document', () => app.beginDocument(), 'ghost'),
-        button('Delete document', deleteActiveDocument, 'danger', 'Delete this document and its undo history'),
+        (() => {
+          const remove = button('Delete document', () => deleteDocument(app, remove), 'danger',
+            'Delete this document and its undo history');
+          return remove;
+        })(),
       ),
     );
   }
@@ -2652,26 +2648,6 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   }
 
   /** A pencil, because a dashed underline alone was not read as "editable". */
-  /** A bin, for the action that empties the tree. */
-  function trashIcon(): SVGSVGElement {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 16 16');
-    svg.setAttribute('width', '14');
-    svg.setAttribute('height', '14');
-    svg.setAttribute('fill', 'none');
-    svg.setAttribute('stroke', 'currentColor');
-    svg.setAttribute('stroke-width', '1.2');
-    svg.setAttribute('stroke-linecap', 'round');
-    svg.setAttribute('stroke-linejoin', 'round');
-    svg.setAttribute('aria-hidden', 'true');
-    for (const d of ['M2.5 4h11', 'M6 4V2.6h4V4', 'M4 4l.7 9.1h6.6L12 4', 'M6.6 6.6v4.2M9.4 6.6v4.2']) {
-      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      path.setAttribute('d', d);
-      svg.append(path);
-    }
-    return svg;
-  }
-
   function pencilIcon(): SVGSVGElement {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', 'node-name-icon');

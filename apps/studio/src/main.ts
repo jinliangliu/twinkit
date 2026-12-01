@@ -11,7 +11,10 @@ import type { StudioApp } from './app';
 import { loadLibrary } from './library';
 import type { StudioViewport } from './render/viewport';
 import { StudioStore } from './store';
+import { dismissConfirm } from './ui/confirm';
+import { deleteDocument } from './ui/document-actions';
 import { el } from './ui/dom';
+import { documentMinusIcon } from './ui/icons';
 import { mountAssetLibrary } from './views/asset-library';
 import { mountCadImport } from './views/cad-import';
 import { mountAssemblyWorkspace } from './views/assembly-workspace';
@@ -90,6 +93,23 @@ async function main(): Promise<void> {
     title: 'New document',
   });
   newDocument.addEventListener('click', () => app.beginDocument());
+
+  // Next to the list it removes from: the question "why is this document still
+  // in the switcher" has one answer, and it belongs here rather than three
+  // panels away. A page with a minus, not the tree's bin: same place on screen,
+  // different scope, so they must not look the same.
+  const deleteDocumentButton = el(
+    'button',
+    {
+      class: 'icon-btn doc-delete is-destructive',
+      type: 'button',
+      title: 'Delete the open document',
+      'aria-label': 'Delete the open document',
+    },
+    documentMinusIcon(15),
+  );
+  deleteDocumentButton.addEventListener('click', () => deleteDocument(app, deleteDocumentButton));
+
   let pickerSignature = '';
 
   const undoButton = el('button', { class: 'btn btn-ghost', type: 'button', text: 'Undo' });
@@ -167,7 +187,7 @@ async function main(): Promise<void> {
       el('span', { class: 'brand-suffix', text: 'Studio' }),
     ),
     el('nav', { class: 'tabs' }),
-    el('div', { class: 'app-bar-meta' }, undoButton, redoButton, dirtyDot, newDocument, picker),
+    el('div', { class: 'app-bar-meta' }, undoButton, redoButton, dirtyDot, newDocument, picker, deleteDocumentButton),
   );
 
   const viewHost = el('main', { class: 'view-host' });
@@ -258,6 +278,10 @@ async function main(): Promise<void> {
   }
 
   store.subscribe(updateStatus);
+  // A question about the current document must not outlive it: switching or
+  // editing under an open confirmation makes the answer apply to something the
+  // operator is no longer looking at.
+  store.subscribe(() => dismissConfirm());
   window.addEventListener('hashchange', render);
   render();
 
