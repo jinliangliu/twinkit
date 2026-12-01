@@ -1572,7 +1572,11 @@ export class Stage {
       return;
     }
     const anchor = projected.reduce((best, point) => point.y < best.y ? point : best);
-    const labelWidth = Math.min(150, view.width - 24);
+    // Sized to the name: a fixed 150 px cut every renamed part down to an
+    // ellipsis while the viewport beside it was empty. 6.6 px per character is
+    // the 12 px system font's average advance, and 240 px keeps the card from
+    // covering the part it names.
+    const labelWidth = Math.min(Math.max(150, id.length * 6.6 + 26), 240, view.width - 24);
     const x = Math.max(12, Math.min(view.width - labelWidth - 12, anchor.x + 24));
     const y = Math.max(12, Math.min(view.height - 72, anchor.y - 64));
     this.selectionLeader.setAttribute('d', `M${anchor.x},${anchor.y}L${x},${y + 26}`);

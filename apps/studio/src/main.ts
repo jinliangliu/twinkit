@@ -57,10 +57,18 @@ async function main(): Promise<void> {
   const toastHost = el('div', { class: 'toasts' });
 
   function toast(message: string, tone: 'info' | 'warn' | 'error' = 'info'): void {
+    // Info toasts report a result, and a result is only true until the next one:
+    // two "renamed" lines stacked read as a log, and on this panel they also
+    // cover the registry form underneath. Warnings and errors can accumulate —
+    // they are separate problems, not superseded states.
+    if (tone === 'info') {
+      for (const stale of toastHost.querySelectorAll('.toast-info')) stale.remove();
+    }
     const item = el('div', { class: `toast toast-${tone}`, text: message });
     toastHost.append(item);
-    window.setTimeout(() => item.classList.add('is-out'), 3600);
-    window.setTimeout(() => item.remove(), 4200);
+    while (toastHost.children.length > 3) toastHost.firstElementChild?.remove();
+    window.setTimeout(() => item.classList.add('is-out'), 2800);
+    window.setTimeout(() => item.remove(), 3400);
   }
 
   const statusText = el('span', { class: 'status-text' });
@@ -88,11 +96,17 @@ async function main(): Promise<void> {
   const redoButton = el('button', { class: 'btn btn-ghost', type: 'button', text: 'Redo' });
 
   function undo(): void {
-    store.undo();
+    // The label is the only proof that something happened: after a rename the
+    // panel snaps back to a state that looks exactly like "nothing was ever
+    // changed", so an unchanged screen and a successful undo are the same
+    // picture. The toast also replaces the stale "Renamed …" line.
+    const label = store.undo();
+    if (label) toast(`Undid ${label}`, 'info');
   }
 
   function redo(): void {
-    store.redo();
+    const label = store.redo();
+    if (label) toast(`Redid ${label}`, 'info');
   }
 
   undoButton.addEventListener('click', undo);

@@ -361,6 +361,65 @@ export function removeNode(draft: AssemblyDraft, nodeId: string): { removed: Dra
   return { removed: node, adopted: children.map((child) => child.id) };
 }
 
+/**
+ * Turn an operator-typed name into a contract id, or explain why it cannot be one.
+ *
+ * `slugOf` is deliberately forgiving because it runs on CAD labels nobody chose,
+ * and a silently mangled label is the only option there. A rename is different:
+ * the operator typed a name and expects to find it back. Quietly slugging `球阀`
+ * to `n_node` would hand back an id they cannot search for, so anything that has
+ * to be discarded is reported instead.
+ */
+export function nodeIdFromName(value: string): string {
+  const typed = value.trim();
+  if (!typed) throw new Error('A node name cannot be empty.');
+  const dropped = typed.replace(/[A-Za-z0-9_\s-]/g, '');
+  if (dropped) {
+    // Short on purpose: this line renders under the field, in a 240 px panel.
+    throw new Error(`"${dropped}" is not allowed — ASCII letters, digits, spaces and underscores only.`);
+  }
+  const slug = typed.toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '');
+  if (!slug) throw new Error('A node name needs at least one letter or digit.');
+  if (!/^[a-z]/.test(slug)) throw new Error('A node id must start with a letter.');
+  return slug;
+}
+
+/**
+ * Rename a node, keeping every reference in step.
+ *
+ * The id is the contract's only handle on a node: parent links, the action
+ * sequence's tracks, signal bindings and the selection all point at it, so a
+ * rename is a document-wide edit rather than a label change. A half-applied one
+ * would leave a track driving a node that no longer exists — valid JSON that
+ * silently stops moving on site. `assetNodeId` is left alone on purpose: it is
+ * the occurrence in the CAD asset, and the way back to the source part.
+ */
+export function renameNode(draft: AssemblyDraft, nodeId: string, next: string): DraftNode {
+  const node = requireNode(draft, nodeId);
+  const id = nodeIdFromName(next);
+  if (id === node.id) return node;
+  const taken = draft.nodes.find((item) => item.id === id);
+  if (taken) {
+    // Adding a part may append `-2` without asking; a rename may not. The
+    // operator chose this word, and `valve-2` is not what they typed — so offer
+    // the free name instead of taking it. The suffix is `_2` rather than
+    // `uniqueNodeId`'s `-2` because a rename normalises `-` to `_`; suggesting a
+    // name that would come back changed is a worse answer than no suggestion.
+    let suffix = 2;
+    while (draft.nodes.some((item) => item.id === `${id}_${suffix}`)) suffix += 1;
+    throw new Error(`"${id}" is already used by another node. Try "${id}_${suffix}".`);
+  }
+
+  node.id = id;
+  for (const child of draft.nodes) {
+    if (child.parentId === nodeId) child.parentId = id;
+  }
+  for (const track of draft.motion?.tracks ?? []) {
+    if (track.nodeId === nodeId) track.nodeId = id;
+  }
+  return node;
+}
+
 /** Reparent a node without moving it in the world. */
 export function moveNode(draft: AssemblyDraft, nodeId: string, parentId: string | undefined): DraftNode {
   const node = requireNode(draft, nodeId);

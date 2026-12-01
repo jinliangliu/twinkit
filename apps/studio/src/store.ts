@@ -23,6 +23,7 @@ import {
   removeMotionKey as removeKeyFromDraft,
   removeMotionTrack as removeTrackFromDraft,
   removeNode,
+  renameNode,
   setConstraint,
   setMotionSettings as setMotionSettingsOnDraft,
   setPosition,
@@ -250,6 +251,27 @@ export class StudioStore {
       moveNode(draft, nodeId, parentId);
     });
     this.sync();
+  }
+
+  /**
+   * Rename a node and return the id it ended up with.
+   *
+   * The caller gets the id back because a rename can normalise what was typed
+   * (`DN80 Flange` → `dn80_flange`), and the selection, the tree's fold state
+   * and any preview keyed by the old id have to follow it.
+   */
+  rename(nodeId: string, next: string): string {
+    const wasSelected = this.workspace.active.selectedId === nodeId;
+    let id = nodeId;
+    this.workspace.edit(`Rename ${nodeId}`, (draft) => {
+      id = renameNode(draft, nodeId, next).id;
+    });
+    // `edit` clears a selection that no longer resolves, and the rename is what
+    // made it stop resolving. The operator was looking at this node — keep
+    // looking at it, or the inspector blanks out mid-rename.
+    if (wasSelected) this.workspace.select(id);
+    this.sync();
+    return id;
   }
 
   setPosition(nodeId: string, position: [number, number, number]): void {

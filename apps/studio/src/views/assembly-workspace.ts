@@ -1165,10 +1165,11 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         // `dn80_vana_flan_2_9f207f10` is a label with an occurrence code glued
         // to it. Split them: the label scans, the code is what distinguishes
         // the five identical valves, and it must not live inside the ellipsis.
-        const suffix = node.assetNodeId ? occurrenceCode(node.assetNodeId) : '';
-        const code = suffix && node.id.endsWith(`_${suffix}`) ? suffix : '';
-        const label = code ? node.id.slice(0, -(code.length + 1)) : node.id;
-        const title = node.assetNodeId ? `${node.id} · ${node.assetNodeId}` : node.id;
+        // A renamed node has no code in its id any more, but the part it came
+        // from still has an occurrence — keep showing it, or renaming would
+        // erase the only way to tell two parts apart.
+        const { label, code } = idParts(node);
+        const title = `${node.assetNodeId ? `${node.id} · ${node.assetNodeId}` : node.id} — double-click to rename`;
         // A query that matches the id must light up the id, not the label: the
         // label did not match, and a silent hit reads as "search is broken".
         const query = treeView.query.trim().toLowerCase();
@@ -1223,6 +1224,18 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         row.addEventListener('click', (event) => {
           if ((event.target as HTMLElement).closest('.tree-remove, .tree-fold')) return;
           selectManually();
+        });
+        // Double-click is what a CAD tree does, and it is the second way into
+        // the rename field for anyone who never looks at the identity bar.
+        row.addEventListener('dblclick', (event) => {
+          if ((event.target as HTMLElement).closest('.tree-remove, .tree-fold')) return;
+          event.preventDefault();
+          selectManually();
+          requestAnimationFrame(() => {
+            const field = inspector.querySelector<HTMLInputElement>('.node-identity .node-name');
+            field?.focus();
+            field?.select();
+          });
         });
         row.addEventListener('keydown', (event) => {
           if (event.key === 'Enter' || event.key === ' ') {
@@ -1996,10 +2009,26 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     });
 
     const world = worldPose(draft, node.id);
+    const { label: nodeLabel, code: nodeCode } = idParts(node);
     const sections = [
       section(
         'Node',
-        el('div', { class: 'node-title' }, el('code', { text: node.id }), badge(node.constraint, node.constraint === 'fixed' ? 'neutral' : 'accent')),
+        el(
+          'div',
+          { class: 'node-title' },
+          // Same split as the identity bar and the tree: the name an operator
+          // reads, then the occurrence tag. Showing the glued id here made the
+          // panel contradict the bar directly above it.
+          el('code', { text: nodeLabel, title: node.id }),
+          nodeCode
+            ? el('code', {
+                class: 'node-title-code',
+                text: nodeCode,
+                title: `Occurrence ${node.assetNodeId}`,
+              })
+            : null,
+          badge(node.constraint, node.constraint === 'fixed' ? 'neutral' : 'accent'),
+        ),
         el(
           'p',
           { class: 'muted note node-source' },
@@ -2386,6 +2415,193 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     return el('div', { class: 'kv' }, el('span', { class: 'kv-key', text: key }), el('span', { class: 'kv-value', text: value }));
   }
 
+  /**
+   * The two halves of a node id: the name an operator reads, and the occurrence
+   * code that tells five identical valves apart.
+   *
+   * Imports glue them together (`dn80_vana_flan_2_9f207f10`) because the id has
+   * to be unique on its own; the code is split back off here so it can render as
+   * a tag against the name instead of vanishing into an ellipsis. After a rename
+   * the glue is gone, but the code still comes from `assetNodeId` — the link back
+   * to the CAD part must survive the operator's naming.
+   */
+  function idParts(node: DraftNode): { label: string; code: string } {
+    const code = node.assetNodeId ? occurrenceCode(node.assetNodeId) : '';
+    const glued = code !== '' && node.id.endsWith(`_${code}`);
+    return { label: glued ? node.id.slice(0, -(code.length + 1)) : node.id, code };
+  }
+
+  /**
+   * The pinned identity bar doubles as the rename control.
+   *
+   * An id is written into `Assembly_Definition.json`, so it cannot carry CJK or
+   * punctuation; the input therefore names the rule rather than silently
+   * mangling what was typed. `size` tracks the content because a fixed-width
+   * field either clips a long name or floats far from a short one.
+   */
+  function nodeIdentity(node: DraftNode): HTMLElement {
+    const { label, code } = idParts(node);
+    const input = el('input', {
+      class: 'node-name',
+      type: 'text',
+      value: label,
+      size: Math.max(4, label.length),
+      spellcheck: 'false',
+      autocomplete: 'off',
+      'aria-label': 'Node name',
+      title: `Rename ${node.id} — Enter to save, Esc to cancel`,
+    });
+    // One note slot, two jobs: the key hints while the field has focus, the
+    // reason once a name is refused. Two stacked rows would push the whole
+    // inspector down for a message that is gone a second later.
+    const note = el('p', { class: 'node-identity-note', id: 'node-name-note' });
+    const showNote = (text: string, tone: 'muted' | 'error' | 'hint'): void => {
+      note.textContent = text;
+      note.dataset.tone = tone;
+    };
+    // No rule summary here: a hint that lists the wrong characters is worse than
+    // no hint. The rule is stated when a name is actually refused.
+    const HINT = 'Enter to save · Esc to cancel';
+    // The bar always says what it is for. A prompt that only appears on focus is
+    // a prompt nobody reads before deciding where to click.
+    const PROMPT = 'Click the name to rename it';
+    showNote(PROMPT, 'hint');
+    const fit = (): void => {
+      input.size = Math.max(4, input.value.length);
+    };
+    // `inFlight` only guards re-entry: a successful rename re-renders the
+    // inspector, and the detached input's blur must not start a second edit.
+    // It is cleared on failure, because a refused name is the one case where
+    // the operator has to be able to try again in the same field.
+    let inFlight = false;
+
+    const commit = (): void => {
+      if (inFlight || !input.isConnected) return;
+      const typed = input.value;
+      if (typed === label) return;
+      // Captured before the draft is touched: `renameNode` rewrites `node.id` in
+      // place, so comparing afterwards always says "nothing changed".
+      const previousId = node.id;
+      inFlight = true;
+      try {
+        const newId = store.rename(previousId, typed);
+        // Fold state, a posed preview and the import baseline are UI state keyed
+        // by id, so the rename cannot move them: an unfolded branch would snap
+        // shut and a previewed pose would forget it ever existed.
+        const preview = previews.get(previousId);
+        if (preview !== undefined && newId !== previousId) {
+          previews.delete(previousId);
+          previews.set(newId, preview);
+        }
+        if (folded.delete(previousId)) folded.add(newId);
+        if (knownNodeIds.delete(previousId)) knownNodeIds.add(newId);
+        // The name now appears in the tree, the inspector, the viewport card and
+        // the export, all of which repaint without saying anything. One line
+        // confirms the edit landed, and names the value it landed as.
+        // Display names, not a synthesised `label_code` that the panel never
+        // shows next to the name it replaced.
+        app.toast(
+          newId === previousId ? `Kept the name ${newId}` : `Renamed ${label} to ${newId}`,
+          'info',
+        );
+      } catch (error) {
+        // Inline, not a toast: the reason belongs against the field that was
+        // refused. The corner toast also lands on the assembly controls here.
+        input.classList.add('is-invalid');
+        input.value = typed;
+        fit();
+        // Caret to the end rather than select-all: a selection paints over the
+        // red field and hides exactly the state the operator needs to see.
+        input.setSelectionRange(typed.length, typed.length);
+        showNote((error as Error).message, 'error');
+        input.setAttribute('aria-invalid', 'true');
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    input.addEventListener('input', () => {
+      input.classList.remove('is-invalid');
+      input.removeAttribute('aria-invalid');
+      showNote(HINT, 'hint');
+      fit();
+    });
+    input.addEventListener('focus', () => {
+      input.select();
+      if (!input.classList.contains('is-invalid')) showNote(HINT, 'hint');
+    });
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        commit();
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        input.value = label;
+        fit();
+        input.classList.remove('is-invalid');
+        input.removeAttribute('aria-invalid');
+        input.blur();
+        // Cancelling used to be pixel-identical to never having typed, so
+        // "Escape worked" and "Escape was ignored" looked the same.
+        showNote(`Reverted to ${label}`, 'muted');
+        setTimeout(() => {
+          if (input.isConnected && !input.classList.contains('is-invalid')) showNote(PROMPT, 'hint');
+        }, 1400);
+      }
+    });
+    input.addEventListener('blur', () => {
+      commit();
+      // A successful rename re-renders the bar and this element goes with it;
+      // restoring the prompt here only matters for the refused case.
+      if (input.isConnected && !input.classList.contains('is-invalid')) showNote(PROMPT, 'hint');
+    });
+
+    return el(
+      'div',
+      { class: 'node-identity', 'data-node-id': node.id },
+      el(
+        'div',
+        { class: 'node-identity-row' },
+        // "Name", not "Editing": the bar is not a mode, it is the one place this
+        // part's id can be changed, and the field beside it already says so.
+        el('span', { class: 'node-identity-label', text: 'Name' }),
+        pencilIcon(),
+        input,
+        code
+          ? el('code', {
+              class: 'node-identity-code',
+              text: code,
+              title: `Occurrence ${node.assetNodeId} — kept from CAD, so the part stays traceable after a rename`,
+            })
+          : null,
+        badge(node.constraint, node.constraint === 'fixed' ? 'neutral' : 'accent'),
+      ),
+      note,
+    );
+  }
+
+  /** A pencil, because a dashed underline alone was not read as "editable". */
+  function pencilIcon(): SVGSVGElement {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'node-name-icon');
+    svg.setAttribute('viewBox', '0 0 12 12');
+    svg.setAttribute('width', '12');
+    svg.setAttribute('height', '12');
+    svg.setAttribute('aria-hidden', 'true');
+    const stroke = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    stroke.setAttribute('d', 'M2.2 9.8l.3-1.9 5.2-5.2 1.6 1.6-5.2 5.2-1.9.3z');
+    stroke.setAttribute('fill', 'none');
+    stroke.setAttribute('stroke', 'currentColor');
+    stroke.setAttribute('stroke-width', '1.2');
+    stroke.setAttribute('stroke-linejoin', 'round');
+    const tip = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    tip.setAttribute('d', 'M7 3.4l1.6 1.6');
+    tip.setAttribute('stroke', 'currentColor');
+    tip.setAttribute('stroke-width', '1.2');
+    svg.append(stroke, tip);
+    return svg;
+  }
+
   function renderInspector(): void {
     const scroll = inspector.scrollTop;
     // The old nodes are about to be discarded; a stale handle would write the
@@ -2398,18 +2614,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     clear(inspector);
     clear(previewDock);
     const selected = store.state.draft.nodes.find((node) => node.id === store.state.selectedId);
-    const identity = selected
-      ? el(
-          'div',
-          { class: 'node-identity', 'data-node-id': selected.id },
-          el('span', { class: 'node-identity-label', text: 'Editing' }),
-          el('code', {
-            text: selected.id.replace(/_[a-f0-9]{8}$/, ''),
-            title: selected.id,
-          }),
-          badge(selected.constraint, selected.constraint === 'fixed' ? 'neutral' : 'accent'),
-        )
-      : undefined;
+    const identity = selected ? nodeIdentity(selected) : undefined;
     // The joint is what the operator came here to edit; document metadata is
     // still present, but it no longer owns the first screen.
     const blocks = [

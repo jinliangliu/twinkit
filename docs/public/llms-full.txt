@@ -417,6 +417,17 @@ the two buttons in the header do the same; hovering one names the edit it would 
 valve_body_01"). While the caret is in a text field the shortcut belongs to the browser, so typing
 keeps its own undo. History is per session: the draft itself survives a reload, the stack does not.
 
+**Node names.** The name at the top of the inspector is the node's id in `Assembly_Definition.json`,
+and it is editable in place: click it, type, `Enter` saves, `Esc` cancels. The id stays ASCII —
+letters, digits, spaces and underscores — because it is a contract field that also appears in exports,
+the tree and any script driving the document; spaces and hyphens become underscores, and a name that
+had to lose characters is refused with the reason rather than quietly converted. Renaming is a
+document edit, not a label change: children follow their parent, the action sequence's tracks follow
+their node, and the selection stays on the part you were looking at. Imported parts also carry an
+**occurrence tag** (`62503693`) split off the name — that is the part's identity in the CAD asset, so
+it survives a rename and keeps two identical valves distinguishable. A name another node already owns
+is refused with a free alternative; `Ctrl+Z` puts the old id back.
+
 **Documents.** One Studio tab holds several assemblies. The header switcher lists them; `+` adds an
 empty one, and the inspector's **New document** / **Delete document** do the same from the other
 side. A document is an assembly definition, so its name is its `assembly id` — rename it in the

@@ -1084,7 +1084,10 @@ h4 {
 /* --------------------------------------------------------------- inspector */
 
 .inspector {
-  overflow-y: auto;
+  /* Always, with the gutter reserved: an inspector whose scroll range appears
+     and disappears changes its own width, and the panels either side jump. */
+  overflow-y: scroll;
+  scrollbar-gutter: stable;
   min-height: 0;
   padding-bottom: 46px;
   /* Keep a focused control below the sticky "Editing …" bar: WCAG 2.4.11. */
@@ -1118,11 +1121,37 @@ h4 {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
+/* A renamed node can be arbitrary long; without the ellipsis it runs under the
+   constraint badge and gets clipped by the panel edge instead. `flex: 1 1 auto`
+   is what gives the ellipsis a width to work inside. */
 .node-title code {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12.5px;
   color: var(--text);
+}
+
+.node-title .badge {
+  flex: 0 0 auto;
+}
+
+/* The occurrence tag, matching the identity bar's: it is provenance, not part
+   of the name, and it must not stretch or take the ellipsis. */
+.node-title code.node-title-code {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 10.5px;
+  letter-spacing: 0.3px;
 }
 
 .field {
@@ -1460,9 +1489,12 @@ input[type="number"].input {
 /* ------------------------------------------------------------------ toasts */
 
 .toasts {
+  /* Centred over the viewport, not stacked on the inspector: at the bottom
+     right every result message landed on the registry form underneath. */
   position: fixed;
-  right: 16px;
-  bottom: 40px;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 44px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1925,13 +1957,20 @@ input[type="number"].input {
   top: 0;
   z-index: 5;
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  gap: 4px;
   min-width: 0;
   padding: 7px 14px;
   border-bottom: 1px solid var(--line-soft);
   background: var(--panel);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+}
+
+.node-identity-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
 /* A soft edge under the pinned identity makes the content slide under it
@@ -1961,6 +2000,110 @@ input[type="number"].input {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 11.5px;
+}
+
+/* The identity bar is the rename control, so the name must look editable while
+   it is at rest — a field that only shows itself on hover is a field nobody
+   finds, and this was reported as "the name cannot be changed" before. A dashed
+   underline says "text you can type into" without turning the header into a
+   form; the pointer and focus states then confirm it. */
+.node-identity .node-name {
+  flex: 0 1 auto;
+  min-width: 4ch;
+  max-width: 100%;
+  padding: 2px 6px;
+  /* A field at rest, not text with a hint: "the name cannot be changed" was a
+     real report against the previous version, which only revealed the input on
+     hover. A visible border and fill cost nothing and are read without a
+     second glance. */
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel-raised);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+}
+
+.node-identity .node-name:hover {
+  border-color: rgba(122, 162, 255, 0.55);
+  border-bottom-style: solid;
+  background: rgba(122, 162, 255, 0.1);
+}
+
+.node-identity .node-name:focus {
+  outline: none;
+  border-color: var(--indigo);
+  border-bottom-style: solid;
+  background: rgba(122, 162, 255, 0.14);
+  box-shadow: 0 0 0 2px rgba(122, 162, 255, 0.16);
+  text-overflow: clip;
+  /* Editing takes the row: while the field has focus the id tag and the badge
+     no longer need the space, and a name that cannot be read while being typed
+     is the wrong trade. */
+  flex: 1 1 auto;
+}
+
+.node-identity .node-name.is-invalid {
+  border-color: var(--error);
+  border-bottom-style: solid;
+  background: rgba(255, 115, 115, 0.14);
+  box-shadow: 0 0 0 2px rgba(255, 115, 115, 0.16);
+}
+
+/* The reason has to sit against the field that was refused: a toast in the far
+   corner is read half a second too late, and in this panel it lands on top of
+   the assembly and registry controls. It floats instead of taking a row: a
+   message that pushes every field below it down and then snaps them back is a
+   layout shift the operator pays for twice. */
+/* A permanent second line, not a pop-over: the reason has to sit against the
+   field that was refused, but a block that appears and disappears pushes every
+   control below it down and back, and the operator pays for that twice. The
+   line also carries the prompt, so the bar says what it is for before anyone
+   hovers it. */
+.node-identity-note {
+  margin: 0;
+  /* Two lines reserved even when the message is one: a refusal that grows the
+     bar pushes every control below it down, and the operator pays for the jump
+     on the way in and again on the way out. */
+  min-height: 31px;
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.node-identity-note[data-tone='hint'] {
+  color: var(--muted);
+}
+
+.node-identity-note[data-tone='error'] {
+  color: var(--error);
+}
+
+/* A 11 px pencil in the muted colour: present at rest, because the dashed
+   underline on its own was still read as decoration, not as "type here". */
+.node-name-icon {
+  flex: 0 0 auto;
+  color: var(--text-dim);
+  margin-right: -3px;
+}
+
+.node-identity:hover .node-name-icon,
+.node-identity:focus-within .node-name-icon {
+  color: var(--indigo);
+}
+
+/* The occurrence code is a tag against the name, not the name's tail: it must
+   stay put while the field grows, or a long rename pushes it out of sight. */
+.node-identity .node-identity-code {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 10.5px;
+  letter-spacing: 0.3px;
 }
 
 /* Pick mode must be unmistakable: the button is armed and the viewport cursor

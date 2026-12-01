@@ -6,13 +6,16 @@ import { fileURLToPath } from 'node:url';
 
 import {
   addAssetInstance,
+  addMotionKey,
   authoredAxisAngle,
   buildCatalog,
   createDraft,
   draftStats,
   fromDefinition,
   moveNode,
+  nodeIdFromName,
   removeNode,
+  renameNode,
   setConstraint,
   setRotation,
   toDefinition,
@@ -302,4 +305,64 @@ test('rejects a pivot that is not a finite point', () => {
   const draft = createDraft({ assemblyId: 'station' });
   const node = addAssetInstance(draft, bakedCatalog.entries[0]);
   assert.throws(() => setConstraint(draft, node.id, { pivot: [0, Number.NaN, 0] }), /finite/);
+});
+
+test('renaming carries the children, the track and the link back to CAD', () => {
+  const draft = createDraft({ assemblyId: 'station' });
+  const body = addAssetInstance(draft, valve, { partId: 'valve_body_01' });
+  const filter = addAssetInstance(draft, bakedCatalog.entries[0], {
+    parentId: body.id,
+    constraint: 'revolute',
+  });
+  addMotionKey(draft, filter.id, { time: 0, value: 0 });
+  const occurrence = filter.assetNodeId;
+
+  renameNode(draft, body.id, 'DN80  Body');
+  assert.equal(body.id, 'dn80_body');
+  assert.equal(filter.parentId, 'dn80_body', 'the child follows its parent');
+
+  renameNode(draft, filter.id, 'filter_cartridge');
+  assert.equal(filter.id, 'filter_cartridge');
+  // A track left on the old id is valid JSON that drives nothing: the action
+  // sequence would play on site without moving the part.
+  assert.equal(draft.motion.tracks[0].nodeId, 'filter_cartridge');
+  assert.equal(toDefinition(draft).motion.tracks[0].nodeId, 'filter_cartridge');
+  // The occurrence is the part's identity in the asset, not a name.
+  assert.equal(filter.assetNodeId, occurrence);
+});
+
+test('a rename cannot take an id another node already uses', () => {
+  const draft = createDraft({ assemblyId: 'station' });
+  const first = addAssetInstance(draft, valve, { partId: 'valve_body_01' });
+  // The second instance is `valve_body_01-2`: uniqueNodeId appends a counter
+  // rather than asking, which is fine on import and wrong on a rename.
+  const second = addAssetInstance(draft, valve, { partId: 'valve_body_01' });
+
+  assert.throws(() => renameNode(draft, second.id, first.id), /already used/);
+  // A failed rename must leave the draft exactly as it was, or the operator is
+  // left with a node they cannot address.
+  assert.equal(first.id, 'valve_body_01');
+  assert.equal(draft.nodes.length, 2);
+  assert.notEqual(first.id, second.id);
+});
+
+test('a name that cannot be an id is refused instead of mangled', () => {
+  assert.throws(() => nodeIdFromName('   '), /cannot be empty/);
+  assert.throws(() => nodeIdFromName('球阀'), /not allowed/);
+  assert.throws(() => nodeIdFromName('80_valve'), /start with a letter/);
+  assert.equal(nodeIdFromName('  DN80  Flange-2 '), 'dn80_flange_2');
+
+  const draft = createDraft({ assemblyId: 'station' });
+  const node = addAssetInstance(draft, bakedCatalog.entries[0]);
+  const before = node.id;
+  assert.throws(() => renameNode(draft, before, '阀门'), /not allowed/);
+  assert.equal(node.id, before, 'a refused rename leaves the node untouched');
+});
+
+test('renaming a node to the name it already has is a no-op', () => {
+  const draft = createDraft({ assemblyId: 'station' });
+  const node = addAssetInstance(draft, bakedCatalog.entries[0]);
+  const before = toDefinition(draft);
+  renameNode(draft, node.id, node.id.toUpperCase());
+  assert.deepEqual(toDefinition(draft), before);
 });
