@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-import { defaultAssetId, toAssetManifest } from '../convert.js';
+import { defaultAssetId, explainStep2glbFailure, toAssetManifest } from '../convert.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -86,4 +86,27 @@ test('convert CLI exposes help without a STEP source', () => {
   });
   assert.match(output, /Usage: node scripts\/convert\.js/);
   assert.match(output, /--asset-id/);
+});
+
+test('a step2glb limit breach is explained in terms an operator can act on', () => {
+  const stderr = 'occurrence limit exceeded\n    at buildAssembly (step2glb.mjs:178:38)';
+  const message = explainStep2glbFailure(stderr, 'inspect');
+  assert.match(message, /512 occurrences/);
+  assert.match(message, /sub-assemblies/);
+  // The phase is part of the sentence: "inspect" and "build" fail for different
+  // reasons and the operator needs to know which half of the run stopped.
+  assert.match(message, /inspect/);
+
+  assert.match(explainStep2glbFailure('triangle limit exceeded', 'build'), /2,000,000 triangles/);
+  assert.match(explainStep2glbFailure('aggregate vertex limit exceeded', 'build'), /2,000,000 vertices/);
+  assert.match(explainStep2glbFailure('assembly depth limit exceeded', 'build'), /32 levels/);
+  assert.match(explainStep2glbFailure('STEP import failed', 'inspect'), /ISO 10303-21/);
+});
+
+test('an unrecognised converter failure keeps its own words', () => {
+  // Inventing an explanation for a failure nobody has classified is worse than
+  // showing it raw: the next step depends on what actually went wrong.
+  assert.equal(explainStep2glbFailure('unknown preset: huge', 'build'), undefined);
+  assert.equal(explainStep2glbFailure('', 'inspect'), undefined);
+  assert.equal(explainStep2glbFailure(undefined, 'inspect'), undefined);
 });

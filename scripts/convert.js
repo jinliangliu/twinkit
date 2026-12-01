@@ -144,6 +144,55 @@ export function resolveStep2glbCli() {
 }
 
 /**
+ * The limits step2glb can hit, in the words an operator can act on.
+ *
+ * It reports a breach as `occurrence limit exceeded` and nothing else: no
+ * count, no limit, no hint. In the import panel that reads like a corrupt file,
+ * when the real answer is "this assembly is too large for this converter" — and
+ * the number is not something anyone should have to look up in node_modules.
+ * Only the known breaches are translated; an unfamiliar failure keeps its own
+ * message, because inventing an explanation is worse than showing a raw one.
+ */
+const STEP2GLB_LIMITS = [
+  {
+    pattern: /occurrence limit exceeded/i,
+    explain:
+      'the assembly has more than 512 occurrences, the limit in step2glb 0.2.0 — split it into sub-assemblies, or raise LIMITS.maxOccurrences in the converter',
+  },
+  {
+    pattern: /triangle limit exceeded/i,
+    explain:
+      'the mesh exceeds 2,000,000 triangles, the limit in step2glb 0.2.0 — convert with a coarser tessellation, or split the assembly',
+  },
+  {
+    pattern: /(aggregate )?vertex limit exceeded/i,
+    explain:
+      'the mesh exceeds 2,000,000 vertices, the limit in step2glb 0.2.0 — convert with a coarser tessellation, or split the assembly',
+  },
+  {
+    pattern: /assembly depth limit exceeded/i,
+    explain:
+      'the assembly is nested deeper than 32 levels, the limit in step2glb 0.2.0 — flatten the sub-assembly tree before converting',
+  },
+  {
+    pattern: /STEP import failed/i,
+    explain:
+      'step2glb could not read the STEP file — check that it is ISO 10303-21 text and that its parts carry geometry',
+  },
+];
+
+/**
+ * Turn a step2glb failure into a sentence, or `undefined` when it is not one of
+ * the limits. `phase` is the subcommand (`inspect` or `build`), because the same
+ * breach means different work depending on where it stopped.
+ */
+export function explainStep2glbFailure(stderr, phase) {
+  const text = String(stderr ?? '');
+  const hit = STEP2GLB_LIMITS.find((item) => item.pattern.test(text));
+  return hit ? `Conversion stopped in ${phase}: ${hit.explain}.` : undefined;
+}
+
+/**
  * Run the step2glb CLI and return its stdout. `args[0]` is the subcommand.
  *
  * `signal` lets a queue cancel a running conversion: execFile kills the child
@@ -164,6 +213,10 @@ export async function runStep2glb(args, signal) {
       abort.name = 'AbortError';
       throw abort;
     }
+    // The raw output stays reachable through `cause`: the panel shows the
+    // sentence, the CLI still prints what step2glb actually said.
+    const explained = explainStep2glbFailure(error.stderr ?? error.message, args[0]);
+    if (explained) throw new Error(explained, { cause: error });
     const detail = error.stderr ? `\n${error.stderr}` : '';
     throw new Error(`step2glb ${args[0]} failed: ${error.message}${detail}`);
   }
@@ -310,6 +363,10 @@ function main() {
     })
     .catch((error) => {
       process.stderr.write(`${error.message}\n`);
+      // The panel shows the sentence; whoever ran the CLI still gets the
+      // converter's own output, which is what a bug report needs.
+      const stderr = error.cause?.stderr;
+      if (stderr) process.stderr.write(`${stderr}\n`);
       process.exitCode = 1;
     });
 }

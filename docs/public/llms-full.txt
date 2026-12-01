@@ -588,6 +588,23 @@ source. The per-file ceiling is 64 MB (`CONVERT_MAX_BYTES`), and `step2glb@
 0.2.0` has a hard 512-occurrence limit — files above it fail with an explicit
 message rather than a silent empty GLB.
 
+That message says what the limit is and what can be done about it: the assembly
+has more occurrences than the converter accepts, so either split it into
+sub-assemblies or raise `LIMITS.maxOccurrences` in the converter itself. The
+ceiling is step2glb's, not TwinKit's — `0.2.0` is the latest release and its CLI
+exposes no flag for it — so `convert.js` reports the breach instead of hiding
+it. The same applies to its 2,000,000 triangle / vertex ceilings and 32-level
+nesting depth.
+
+Re-importing a file that is already in the library updates it in place: the
+output directory is derived from the file name (`libraryFolderName`, which
+normalises to `prms-g160`), so the existing manifest is found and its version
+bumped to the next patch. The asset id is derived separately (`defaultAssetId`,
+which normalises to `lib_prms_g160_v1`) and is kept across re-imports. Those two
+normalisations differ — hyphens for the folder, underscores for the id — and a
+folder named by the other rule looks like a second asset, which fails as an
+`assetId already belongs to …` conflict rather than as a duplicate.
+
 Each job shows three real phases: **Inspect** (step2glb reads the assembly
 tree), **Build** (tessellation + Draco), **Verify** (manifest, GLB bytes,
 sha256, units, then library rebuild). Uploads are queued one at a time because
