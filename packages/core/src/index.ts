@@ -36,10 +36,11 @@ export function buildSceneGraph(definition: AssemblyDefinition): SceneNode[] {
     ...(node.parentId ? { parentId: node.parentId } : {}),
     position: [...node.transform.position] as Vec3,
     rotation: [...node.transform.rotation] as Quat,
-    constraints: node.constraints
+        constraints: node.constraints
       ? node.constraints.map((constraint) => ({
           ...constraint,
           axis: [...constraint.axis] as Vec3,
+          ...(constraint.pivot ? { pivot: [...constraint.pivot] as Vec3 } : {}),
           limits: constraint.limits ? ([...constraint.limits] as [number, number]) : undefined,
         }))
       : [],

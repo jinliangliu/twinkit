@@ -57,6 +57,10 @@
           "minItems": 2,
           "maxItems": 2
         },
+        "pivot": {
+          "description": "Rotation centre in the node's own geometry frame. Omitted means the node origin.",
+          "$ref": "#/$defs/vec3"
+        },
         "dataBinding": {
           "type": "string",
           "minLength": 1

@@ -361,6 +361,16 @@ function validateConstraints(constraints: unknown[], basePath: string, out: Issu
       }
     }
 
+    const pivot = constraint['pivot'];
+    if (pivot !== undefined && !isVec3(pivot)) {
+      out.add(
+        `${path}.pivot`,
+        'invalid-vector',
+        'pivot must be a point in the part\'s own geometry frame, e.g. [0, 0.4, 0].',
+      );
+      ok = false;
+    }
+
     const binding = constraint['dataBinding'];
     if (binding !== undefined && !isNonEmptyString(binding)) {
       out.add(
@@ -478,6 +488,10 @@ export function validateAssetManifest(value: unknown): ValidationReport {
     }
     if (node['meshIndex'] !== null && !Number.isInteger(node['meshIndex'])) {
       out.add(`${path}.meshIndex`, 'invalid-mesh-index', 'meshIndex must be an integer or null.');
+      structural = false;
+    }
+    if (node['pivot'] !== undefined && !isVec3(node['pivot'])) {
+      out.add(`${path}.pivot`, 'invalid-vector', 'pivot must be a point in the node\'s geometry frame.');
       structural = false;
     }
     const transform = node['transform'];

@@ -18,6 +18,11 @@ export interface CatalogPart {
   meshIndex: number | null;
   /** Authored translation of the part inside the asset, in metres. */
   offset: Vec3;
+  /**
+   * Centre of the part's own geometry, in the frame its vertices live in —
+   * the default rotation centre for a joint on a baked export.
+   */
+  pivot?: Vec3;
 }
 
 export interface CatalogEntry {
@@ -68,6 +73,7 @@ export function catalogEntry(manifest: AssetManifest): CatalogEntry {
       kind: node.kind,
       meshIndex: node.meshIndex,
       offset: offsetOf(node),
+      ...(node.pivot ? { pivot: [...node.pivot] as Vec3 } : {}),
     })),
     manifest,
   };

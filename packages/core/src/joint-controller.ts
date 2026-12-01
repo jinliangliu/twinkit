@@ -54,6 +54,22 @@ export function conjugateQuaternion(quaternion: Quat): Quat {
   return [-x, -y, -z, w];
 }
 
+/**
+ * Column-major 4x4 multiply: `a * b`, i.e. `b` applied first. Used to put a
+ * rotation about a pivot after the authored placement.
+ */
+export function multiplyMat4(a: readonly number[], b: readonly number[]): number[] {
+  const out = new Array<number>(16);
+  for (let column = 0; column < 4; column += 1) {
+    for (let row = 0; row < 4; row += 1) {
+      let sum = 0;
+      for (let k = 0; k < 4; k += 1) sum += (a[k * 4 + row] ?? 0) * (b[column * 4 + k] ?? 0);
+      out[column * 4 + row] = sum;
+    }
+  }
+  return out;
+}
+
 /** Rotate a vector by a unit quaternion. */
 export function rotateVectorByQuaternion(quaternion: Quat, vector: Vec3): Vec3 {
   const [x, y, z, w] = quaternion;
@@ -145,6 +161,45 @@ export interface JointControllerOptions {
   axis: Vec3;
   /** Falls back to the child's first constrained limit when omitted. */
   limits?: [number, number];
+  /** Rotation centre in the child's geometry frame; omitted means its origin. */
+  pivot?: Vec3;
+}
+
+/**
+ * True when the pivot actually moves the rotation centre. A zero pivot means
+ * "the node origin", and composes to the same matrix as no pivot at all — but
+ * through a different arithmetic path, so callers take the plain path to keep
+ * published documents byte-identical.
+ */
+export function isUsablePivot(pivot: Vec3 | undefined): pivot is Vec3 {
+  return pivot !== undefined && (pivot[0] !== 0 || pivot[1] !== 0 || pivot[2] !== 0);
+}
+
+/**
+ * Local matrix for a revolute joint rotation about `pivot`.
+ *
+ * A glTF node rotates about its own origin, which for a baked STEP export is
+ * the machine base: every part would orbit the whole skid. Rotating about a
+ * point instead composes `T(position) · R(authored) · T(p) · R(joint) · T(-p)`,
+ * so the pivot itself does not move and the part turns in place. `pivot` is
+ * expressed in the same frame as the node's vertices, which is why reparenting
+ * — which only changes position and rotation — leaves it valid.
+ *
+ * `rotation` must be the *authored* rotation; the joint angle is supplied by
+ * `localRotation` and applied after the pivot shift.
+ */
+export function composePivotedMatrix(
+  position: Vec3,
+  rotation: Quat,
+  pivot: Vec3,
+  localRotation: Quat,
+): number[] {
+  const [px, py, pz] = pivot;
+  const spin = multiplyMat4(
+    composeLocalMatrix([px, py, pz], localRotation),
+    composeLocalMatrix([-px, -py, -pz], IDENTITY_ROTATION),
+  );
+  return multiplyMat4(composeLocalMatrix(position, rotation), spin);
 }
 
 /**
@@ -157,6 +212,7 @@ export class JointController {
   readonly child: SceneNode;
   readonly axis: Vec3;
   readonly limits?: [number, number];
+  readonly pivot?: Vec3;
 
   private readonly baseRotation: Quat;
   private currentAngle = 0;
@@ -165,6 +221,7 @@ export class JointController {
     this.parent = options.parent;
     this.child = options.child;
     this.axis = normalizeAxis(options.axis);
+    if (options.pivot) this.pivot = [...options.pivot] as Vec3;
 
     if (options.child.parentId === undefined) {
       options.child.parentId = options.parent.id;
@@ -198,7 +255,9 @@ export class JointController {
     const localRotation = axisAngleToQuaternion(this.axis, effective);
     this.child.rotation = multiplyQuaternion(this.baseRotation, localRotation);
     this.child.jointValue = effective;
-    this.child.localMatrix = composeLocalMatrix(this.child.position, this.child.rotation);
+    this.child.localMatrix = isUsablePivot(this.pivot)
+      ? composePivotedMatrix(this.child.position, this.baseRotation, this.pivot, localRotation)
+      : composeLocalMatrix(this.child.position, this.child.rotation);
     return localRotation;
   }
 

@@ -106,3 +106,67 @@ test('a fixed constraint records the value but keeps the authored placement', ()
   assert.equal(pose.jointValue, 42);
   assert.deepEqual(pose.position, [0, 0.4, 0]);
 });
+
+// ---------------------------------------------------------------- pivot
+
+/** A part 3 m down the skid whose geometry origin is the machine base. */
+const farPart = () => ({
+  type: 'revolute',
+  axis: [0, 1, 0],
+  limits: [-180, 180],
+  pivot: [0.36, 0.21, 3.76],
+});
+
+/** Apply the pose to a point, the way a renderer applies it to a vertex. */
+const apply = (matrix, point) => [
+  matrix[0] * point[0] + matrix[4] * point[1] + matrix[8] * point[2] + matrix[12],
+  matrix[1] * point[0] + matrix[5] * point[1] + matrix[9] * point[2] + matrix[13],
+  matrix[2] * point[0] + matrix[6] * point[1] + matrix[10] * point[2] + matrix[14],
+];
+
+test('a revolute pivot keeps the part in place while it turns', () => {
+  const constraint = farPart();
+  const target = node({ position: [0, 0, 0], constraints: [constraint] });
+  const pose = poseJointWithConstraint(target, authored([0, 0, 0]), constraint, 90);
+
+  assert.deepEqual(pose.pivot, constraint.pivot);
+  // The pivot itself is the fixed point of the rotation.
+  const centre = apply(pose.localMatrix, constraint.pivot);
+  assert.ok(close(centre[0], 0.36));
+  assert.ok(close(centre[1], 0.21));
+  assert.ok(close(centre[2], 3.76));
+
+  // A point 0.1 m out along +X from the pivot ends up 0.1 m along -Z from it.
+  const edge = apply(pose.localMatrix, [0.46, 0.21, 3.76]);
+  assert.ok(close(edge[0], 0.36));
+  assert.ok(close(edge[2], 3.66));
+});
+
+test('without a pivot the same part orbits the node origin', () => {
+  const constraint = { type: 'revolute', axis: [0, 1, 0], limits: [-180, 180] };
+  const target = node({ position: [0, 0, 0], constraints: [constraint] });
+  const pose = poseJointWithConstraint(target, authored([0, 0, 0]), constraint, 90);
+
+  assert.equal(pose.pivot, undefined);
+  // 90 degrees about Y maps +Z onto +X: the part swings 3.76 m to the side.
+  const centre = apply(pose.localMatrix, [0.36, 0.21, 3.76]);
+  assert.ok(close(centre[0], 3.76));
+  assert.ok(close(centre[1], 0.21));
+  assert.ok(close(centre[2], -0.36));
+});
+
+test('a zero pivot is treated as no pivot, so documents stay byte-identical', () => {
+  const plain = { type: 'revolute', axis: [0, 1, 0], limits: [0, 90] };
+  const withZero = { ...plain, pivot: [0, 0, 0] };
+
+  const a = poseJointWithConstraint(node({ constraints: [plain] }), authored(), plain, 30);
+  const b = poseJointWithConstraint(node({ constraints: [withZero] }), authored(), withZero, 30);
+  assert.deepEqual(b.localMatrix, a.localMatrix);
+});
+
+test('a prismatic joint ignores the pivot: sliding does not orbit', () => {
+  const constraint = prismatic({ pivot: [0.36, 0.21, 3.76] });
+  const target = node({ constraints: [constraint] });
+  const pose = poseJointWithConstraint(target, authored(), constraint, 0.1);
+  assert.deepEqual(pose.localMatrix.slice(12, 15), [0, 0.5, 0]);
+});

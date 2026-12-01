@@ -113,6 +113,10 @@
           "items": { "type": "number" },
           "minItems": 16,
           "maxItems": 16
+        },
+        "pivot": {
+          "description": "Centre of this node's own geometry, in the frame its vertices are stored in.",
+          "$ref": "#/$defs/vec3"
         }
       }
     }

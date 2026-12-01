@@ -42,6 +42,12 @@ export interface DraftNode {
   rotation: Quat;
   constraint: ConstraintKind;
   axis: Vec3;
+  /**
+   * Rotation centre for a revolute joint, in the part's own geometry frame.
+   * Absent means "about the node origin", which is the machine base for a baked
+   * STEP export — the joint would swing the part across the whole skid.
+   */
+  pivot?: Vec3;
   limits?: [number, number];
   dataBinding?: string;
 }
@@ -315,6 +321,9 @@ export function addAssetInstance(
     rotation: [...IDENTITY_ROTATION] as Quat,
     constraint: options.constraint ?? 'fixed',
     axis: [...DEFAULT_AXIS] as Vec3,
+    // Seeded from the asset, so the first revolute joint a designer makes
+    // turns the part in place instead of orbiting the machine.
+    ...(part.pivot ? { pivot: roundVec(part.pivot) } : {}),
   };
 
   // An asset with a single part needs no `assetNodeId`; keeping it out of the
@@ -395,13 +404,29 @@ export function authoredAxisAngle(draft: AssemblyDraft, nodeId: string): { axis:
 export function setConstraint(
   draft: AssemblyDraft,
   nodeId: string,
-  patch: Partial<Pick<DraftNode, 'constraint' | 'axis' | 'limits' | 'dataBinding'>>,
+  patch: Partial<Pick<DraftNode, 'constraint' | 'axis' | 'limits' | 'pivot' | 'dataBinding'>>,
 ): DraftNode {
   const node = requireNode(draft, nodeId);
   const previousType = node.constraint;
 
   if (patch.constraint) node.constraint = patch.constraint;
   if (patch.axis) node.axis = normalizeAxis(asVec3(patch.axis, node.axis));
+
+  if ('pivot' in patch) {
+    if (patch.pivot) {
+      const [x, y, z] = patch.pivot;
+      if (![x, y, z].every((value) => Number.isFinite(value))) {
+        throw new TypeError('Pivot must be three finite numbers.');
+      }
+      const rounded = roundVec([x, y, z]);
+      // The origin is the default; writing three zeros into every published
+      // document would add noise to a diff and say nothing.
+      if (rounded[0] !== 0 || rounded[1] !== 0 || rounded[2] !== 0) node.pivot = rounded;
+      else delete node.pivot;
+    } else {
+      delete node.pivot;
+    }
+  }
 
   if ('limits' in patch) {
     if (patch.limits) {
@@ -480,6 +505,7 @@ export function toDefinition(draft: AssemblyDraft): AssemblyDefinition {
         axis: [...node.axis] as Vec3,
         // Whatever the draft holds is published: silently dropping a binding
         // because the joint type changed would lose an operator's work.
+        ...(node.pivot ? { pivot: [...node.pivot] as Vec3 } : {}),
         ...(node.limits ? { limits: [...node.limits] as [number, number] } : {}),
         ...(node.dataBinding ? { dataBinding: node.dataBinding } : {}),
       };
@@ -520,6 +546,7 @@ export function fromDefinition(definition: AssemblyDefinition): AssemblyDraft {
         rotation: roundQuat(asQuat(node.transform.rotation, IDENTITY_ROTATION)),
         constraint: constraint?.type ?? 'fixed',
         axis: safeAxis(constraint?.axis),
+        ...(constraint?.pivot ? { pivot: roundVec(asVec3(constraint.pivot, [0, 0, 0])) } : {}),
         ...(constraint?.limits ? { limits: [...constraint.limits] as [number, number] } : {}),
         ...(constraint?.dataBinding ? { dataBinding: constraint.dataBinding } : {}),
       };

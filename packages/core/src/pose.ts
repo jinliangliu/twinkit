@@ -16,6 +16,8 @@ import type { Constraint, Quat, Vec3 } from '@twinkit/protocol';
 import {
   axisAngleToQuaternion,
   composeLocalMatrix,
+  composePivotedMatrix,
+  isUsablePivot,
   multiplyQuaternion,
   normalizeAxis,
   rotateVectorByQuaternion,
@@ -88,6 +90,8 @@ export interface JointPose {
   motion?: JointMotion;
   axis?: Vec3;
   limits?: [number, number];
+  /** Rotation centre used, when the constraint declared one. */
+  pivot?: Vec3;
 }
 
 /**
@@ -99,6 +103,11 @@ export interface JointPose {
  * becomes `rotate(authored.rotation, axis)` in the parent's frame — which
  * keeps "rotate about the axis" and "slide along the axis" describing the same
  * line for the same authored transform.
+ *
+ * A revolute joint may also declare a `pivot`: the point it turns about, in
+ * the node's geometry frame. Without one the origin is the centre, and a part
+ * whose origin sits at the machine base — every part of a baked STEP export —
+ * swings across the assembly instead of turning in place.
  */
 function applyPose(
   target: JointTarget,
@@ -107,6 +116,7 @@ function applyPose(
   axis: Vec3 | undefined,
   requested: number,
   limits: [number, number] | undefined,
+  pivot?: Vec3,
 ): JointPose {
   if (!Number.isFinite(requested)) {
     throw new TypeError('Joint value must be a finite number.');
@@ -117,10 +127,12 @@ function applyPose(
 
   const position: Vec3 = [...authored.position] as Vec3;
   let rotation: Quat = [...authored.rotation] as Quat;
+  let localRotation: Quat | undefined;
 
   if (motion && effectiveAxis) {
     if (motion === 'revolute') {
-      rotation = multiplyQuaternion(authored.rotation, axisAngleToQuaternion(effectiveAxis, jointValue));
+      localRotation = axisAngleToQuaternion(effectiveAxis, jointValue);
+      rotation = multiplyQuaternion(authored.rotation, localRotation);
     } else {
       const direction = rotateVectorByQuaternion(authored.rotation, effectiveAxis);
       position[0] += direction[0] * jointValue;
@@ -129,7 +141,15 @@ function applyPose(
     }
   }
 
-  const localMatrix = composeLocalMatrix(position, rotation);
+  // A revolute joint about a declared pivot turns the part in place. The
+  // authored placement is unchanged, so `position`/`rotation` still describe
+  // where the designer put it; only the render matrix carries the offset. The
+  // base is the *authored* rotation: the spin matrix supplies the joint angle,
+  // and passing the already-rotated quaternion would apply it twice.
+  const localMatrix =
+    motion === 'revolute' && localRotation && isUsablePivot(pivot)
+      ? composePivotedMatrix(position, authored.rotation, pivot, localRotation)
+      : composeLocalMatrix(position, rotation);
 
   target.position = position;
   target.rotation = rotation;
@@ -146,6 +166,7 @@ function applyPose(
     ...(motion && effectiveAxis ? { motion } : {}),
     ...(effectiveAxis ? { axis: effectiveAxis } : {}),
     ...(limits ? { limits } : {}),
+    ...(pivot ? { pivot: [...pivot] as Vec3 } : {}),
   };
 }
 
@@ -191,5 +212,13 @@ export function poseJointWithConstraint(
   if (!constraint || constraint.type === 'fixed') {
     return applyPose(target, authored, undefined, undefined, value, undefined);
   }
-  return applyPose(target, authored, constraint.type, constraint.axis, value, constraint.limits);
+  return applyPose(
+    target,
+    authored,
+    constraint.type,
+    constraint.axis,
+    value,
+    constraint.limits,
+    constraint.pivot,
+  );
 }

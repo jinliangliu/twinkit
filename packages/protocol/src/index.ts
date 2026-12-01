@@ -27,6 +27,13 @@ export interface Constraint {
   type: ConstraintType;
   axis: Vec3;
   limits?: [number, number];
+  /**
+   * Rotation centre, in the node's own geometry frame (the frame its vertices
+   * are stored in). Omitted means "about the node origin", which is only right
+   * when the origin sits on the part — a baked STEP export puts every part's
+   * origin at the machine base, so a valve would orbit the whole skid.
+   */
+  pivot?: Vec3;
   dataBinding?: string;
 }
 
@@ -128,6 +135,12 @@ export interface AssetManifestNode {
   meshIndex: number | null;
   /** Column-major local transform, 16 numbers. */
   transform: number[];
+  /**
+   * Centre of this node's own geometry, in the same frame as its vertices.
+   * The conversion pipeline derives it so a joint on a baked export has a
+   * sensible rotation centre by default; it is a guess, not a datum.
+   */
+  pivot?: Vec3;
 }
 
 /**

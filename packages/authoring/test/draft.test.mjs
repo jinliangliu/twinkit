@@ -232,3 +232,74 @@ test('publishing a reference assembly is stable and complete', () => {
     signals: ['PLC.valve_01_status'],
   });
 });
+
+// ------------------------------------------------------------------- pivot
+
+/** A one-part asset whose geometry centre is far from its origin. */
+const bakedPart = {
+  schemaVersion: 1,
+  assetId: 'lib_baked_part_v1',
+  version: '1.0.0',
+  displayName: 'Baked part',
+  units: 'm',
+  rootId: 'occ_baked_root',
+  triangleCount: 12,
+  glb: { uri: 'model.glb', bytes: 100, sha256: 'a'.repeat(64) },
+  source: { type: 'step', name: 'baked.step' },
+  bounds: { min: [0, 0, 3.6], max: [0.7, 0.4, 3.9] },
+  nodes: [
+    {
+      id: 'occ_baked_root',
+      name: 'filter',
+      kind: 'part',
+      meshIndex: 0,
+      transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+      pivot: [0.35, 0.2, 3.75],
+    },
+  ],
+};
+const bakedCatalog = buildCatalog([bakedPart]);
+
+test('a part added from the library carries the asset geometry centre', () => {
+  const draft = createDraft({ assemblyId: 'station' });
+  const node = addAssetInstance(draft, bakedCatalog.entries[0]);
+
+  assert.deepEqual(node.pivot, [0.35, 0.2, 3.75]);
+  assert.deepEqual(toDefinition(draft).nodes[0].constraints[0].pivot, [0.35, 0.2, 3.75]);
+});
+
+test('the pivot survives publish and re-open', () => {
+  const draft = createDraft({ assemblyId: 'station' });
+  addAssetInstance(draft, bakedCatalog.entries[0], { constraint: 'revolute' });
+
+  const reopened = fromDefinition(toDefinition(draft));
+  assert.deepEqual(reopened.nodes[0].pivot, [0.35, 0.2, 3.75]);
+  assert.equal(reopened.nodes[0].constraint, 'revolute');
+});
+
+test('a pivot at the origin is dropped instead of published as three zeros', () => {
+  const draft = createDraft({ assemblyId: 'station' });
+  const node = addAssetInstance(draft, bakedCatalog.entries[0], { constraint: 'revolute' });
+
+  setConstraint(draft, node.id, { pivot: [0, 0, 0] });
+  assert.equal(node.pivot, undefined);
+  assert.equal(toDefinition(draft).nodes[0].constraints[0].pivot, undefined);
+
+  setConstraint(draft, node.id, { pivot: [0, 0.2, 3.75] });
+  assert.deepEqual(node.pivot, [0, 0.2, 3.75]);
+});
+
+test('a pivot is local to the part, so reparenting does not invalidate it', () => {
+  const draft = createDraft({ assemblyId: 'station' });
+  const body = addAssetInstance(draft, valve, { partId: 'valve_body_01' });
+  const filter = addAssetInstance(draft, bakedCatalog.entries[0], { constraint: 'revolute' });
+
+  moveNode(draft, filter.id, body.id);
+  assert.deepEqual(filter.pivot, [0.35, 0.2, 3.75]);
+});
+
+test('rejects a pivot that is not a finite point', () => {
+  const draft = createDraft({ assemblyId: 'station' });
+  const node = addAssetInstance(draft, bakedCatalog.entries[0]);
+  assert.throws(() => setConstraint(draft, node.id, { pivot: [0, Number.NaN, 0] }), /finite/);
+});
