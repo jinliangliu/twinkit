@@ -218,7 +218,7 @@ h4 {
 .panel-head-actions {
   margin-left: auto;
   display: flex;
-  gap: 10px;
+  gap: 8px;
   align-items: center;
 }
 
@@ -240,6 +240,18 @@ h4 {
   color: var(--accent);
   background: rgba(79, 209, 197, 0.18);
   box-shadow: inset 0 0 0 1px rgba(79, 209, 197, 0.5);
+}
+
+/* The only destructive control in the tree header, and it keeps its distance
+   from the two navigation buttons beside it. */
+.panel-head-actions .tree-clear {
+  margin-left: 4px;
+}
+
+.icon-btn.tree-clear:hover:not(:disabled) {
+  color: var(--error);
+  background: rgba(255, 115, 115, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(255, 115, 115, 0.45);
 }
 
 .icon-btn:focus-visible {
@@ -855,6 +867,15 @@ h4 {
 .empty-state.small {
   padding: 18px 12px;
   align-items: flex-start;
+}
+
+/* Two ways out of an empty document, under the sentence that explains it.
+   Wrapped, because the tree panel is 300 px wide and the pair must not clip. */
+.tree-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
 }
 
 .empty-state pre {

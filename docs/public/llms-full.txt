@@ -453,6 +453,13 @@ Switching documents clears the cut and the explosion: they are view state, and c
 different assembly is never what the operator meant. An empty document shows a centred invitation and
 hides the rail and the cube until it has a part.
 
+**There is always one document.** Deleting the last one leaves a fresh empty document behind rather
+than a blank screen, so `Delete document` is offered even when it is the only one — the confirmation
+says which of the two things will happen. That is also why an emptied document is not the same as a
+deleted one: the parts are gone, the id, version and undo history are not. The tree's clear button asks
+first, then removes every node in one undo step; a tree with no parts offers the two ways out —
+import an asset, or delete the document.
+
 The dot in the header is derived, not set: it compares the current definition with the one last
 loaded or exported. Undo back to that point and it goes out; export the file and it goes out too,
 without disturbing the undo stack. The switcher shows the same state per document as a bullet.

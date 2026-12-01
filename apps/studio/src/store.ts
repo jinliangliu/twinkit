@@ -15,6 +15,7 @@ import {
   clampKeyValue,
   createDraft,
   draftStats,
+  clearNodes,
   ensureMotion,
   fromDefinition,
   moveNode,
@@ -244,6 +245,20 @@ export class StudioStore {
       removeNode(draft, nodeId);
     });
     this.sync();
+  }
+
+  /**
+   * Remove every node and return how many left. One undo step, and the document
+   * itself survives: its id, version and history are not the parts' business.
+   */
+  clearNodes(): number {
+    const before = this.workspace.active.draft.nodes.length;
+    if (before === 0) return 0;
+    this.workspace.edit('Clear assembly', (draft) => {
+      clearNodes(draft);
+    });
+    this.sync();
+    return before;
   }
 
   move(nodeId: string, parentId: string | undefined): void {

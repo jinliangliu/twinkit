@@ -9,6 +9,7 @@ import {
   addMotionKey,
   authoredAxisAngle,
   buildCatalog,
+  clearNodes,
   createDraft,
   draftStats,
   fromDefinition,
@@ -299,6 +300,31 @@ test('a pivot is local to the part, so reparenting does not invalidate it', () =
 
   moveNode(draft, filter.id, body.id);
   assert.deepEqual(filter.pivot, [0.35, 0.2, 3.75]);
+});
+
+test('clearing empties the document without emptying the document', () => {
+  const draft = createDraft({ assemblyId: 'station', version: '2.1.0' });
+  const body = addAssetInstance(draft, valve, { partId: 'valve_body_01' });
+  const filter = addAssetInstance(draft, bakedCatalog.entries[0], {
+    parentId: body.id,
+    constraint: 'revolute',
+  });
+  addMotionKey(draft, filter.id, { time: 0, value: 0 });
+  assert.equal(draft.motion.tracks.length, 1, 'the fixture needs a track to prove it goes');
+
+  const removed = clearNodes(draft);
+  assert.equal(removed, 2);
+  assert.equal(draft.nodes.length, 0);
+  // A track on a node that no longer exists fails protocol validation on
+  // publish: the clip survives, its tracks cannot.
+  assert.equal(draft.motion?.tracks.length, 0);
+  assert.equal(toDefinition(draft).motion, undefined, 'an empty clip is not written out');
+  // Identity belongs to the document, not to the parts that left it.
+  assert.equal(draft.assemblyId, 'station');
+  assert.equal(draft.version, '2.1.0');
+
+  // Clearing an empty document is a no-op, not a second undo step.
+  assert.equal(clearNodes(draft), 0);
 });
 
 test('rejects a pivot that is not a finite point', () => {

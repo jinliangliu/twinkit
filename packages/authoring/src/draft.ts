@@ -362,6 +362,28 @@ export function removeNode(draft: AssemblyDraft, nodeId: string): { removed: Dra
 }
 
 /**
+ * Remove every node, and keep the document.
+ *
+ * `removeNode` is the wrong tool for this: it adopts children at the
+ * grandparent — which is what makes deleting a valve leave its flanges where
+ * they were — so deleting the root of an imported assembly flattens it into
+ * five hundred rows instead of emptying it. Clearing is a document-level
+ * operation: every node, every track that drives one, and one undo step rather
+ * than five hundred.
+ *
+ * The assembly id, the version and the clip itself stay. They describe the
+ * document, not the parts that just left it, and `toDefinition` already drops a
+ * clip whose tracks are all gone.
+ */
+export function clearNodes(draft: AssemblyDraft): number {
+  const removed = draft.nodes.length;
+  if (removed === 0) return 0;
+  draft.nodes = [];
+  if (draft.motion) draft.motion.tracks = [];
+  return removed;
+}
+
+/**
  * Turn an operator-typed name into a contract id, or explain why it cannot be one.
  *
  * `slugOf` is deliberately forgiving because it runs on CAD labels nobody chose,

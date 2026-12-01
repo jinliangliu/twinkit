@@ -352,6 +352,36 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   /** Bulk fold/unfold with a text label so the action is explicit, not a
    * bare chevron the user must decode against the per-node arrows. */
   const foldAllLabel = el('span', { class: 'fold-all-label', text: 'Collapse' });
+  // Clearing is the one action that can undo an afternoon's work in a click, so
+  // it says what it did when it did it, and the toast names the way back. It is
+  // an icon: a third text button does not fit the 270 px header, and a
+  // destructive verb in the title row invites the mis-click its neighbours do
+  // not.
+  const clearNodesButton = el(
+    'button',
+    {
+      class: 'icon-btn tree-clear',
+      type: 'button',
+      title: 'Remove every node in this document (Ctrl+Z restores them)',
+      'aria-label': 'Remove every node in this document',
+    },
+    trashIcon(),
+  );
+  clearNodesButton.disabled = true;
+  clearNodesButton.addEventListener('click', () => {
+    const total = store.state.draft.nodes.length;
+    if (total === 0) return;
+    // One click away from an afternoon's layout: the count and the way back are
+    // part of the question, not a toast that arrives after the damage.
+    const confirmed = window.confirm(
+      `Remove all ${total} ${total === 1 ? 'node' : 'nodes'} from "${store.state.draft.assemblyId}"? Ctrl+Z restores them.`,
+    );
+    if (!confirmed) return;
+    const removed = store.clearNodes();
+    if (!removed) return;
+    app.toast(`Cleared ${removed} ${removed === 1 ? 'node' : 'nodes'} — Ctrl+Z restores them`, 'info');
+  });
+
   const foldAllButton = el(
     'button',
     {
@@ -375,7 +405,8 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
           'header',
           { class: 'panel-head' },
           el('h2', { text: 'Scene tree' }),
-          el('div', { class: 'panel-head-actions' }, foldAllButton, browseButton),
+          // Destructive last: away from the title, where the eye lands first.
+          el('div', { class: 'panel-head-actions' }, foldAllButton, browseButton, clearNodesButton),
         ),
         treeSearchBar,
         treeBody,
@@ -1261,11 +1292,40 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     return rows;
   }
 
+  /**
+   * Delete the open document, from either place that offers it.
+   *
+   * The workspace always keeps one document: deleting the last leaves a fresh
+   * empty draft behind, so this is a legal action with one document too, and
+   * the confirmation says which of the two things will happen.
+   */
+  function deleteActiveDocument(): void {
+    const active = store.state.documents.find((item) => item.id === store.state.activeId);
+    const name = active?.name ?? 'this document';
+    const last = store.state.documents.length === 1;
+    const message = last
+      ? `Delete "${name}"? Its undo history goes with it, and a new empty document takes its place.`
+      : `Delete "${name}"? Its undo history goes with it.`;
+    if (!window.confirm(message)) return;
+    store.removeDocument(store.state.activeId);
+    // Confirms the deletion and replaces any stale "Cleared N nodes" line: the
+    // document those nodes belonged to no longer exists. After deleting the
+    // last one the screen looks the same as before — a fresh empty document —
+    // so the message is what tells the operator the click landed.
+    app.toast(last ? `Deleted ${name} — a new empty document replaced it` : `Deleted ${name}`, 'info');
+  }
+
   function renderTree(): void {
     clear(treeBody);
     const query = treeView.query.trim();
     const filter = matchingNodeIds(treeView.query);
     const total = store.state.draft.nodes.length;
+    // Nothing to clear is the one state where the button must not be offered;
+    // set here, before the early return for the empty document. Folding an
+    // empty tree is equally pointless. Disabled rather than hidden: the header
+    // keeps its width, so the two remaining buttons do not shift between states.
+    clearNodesButton.disabled = total === 0;
+    foldAllButton.disabled = total === 0;
 
     // Filter status lives in the bar, above the scrollable tree.
     if (filter) {
@@ -1278,8 +1338,26 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     treeSearchBar.classList.toggle('is-filtering', Boolean(filter));
 
     if (total === 0) {
+      // An empty document is a state an operator arrives at on purpose (they
+      // cleared it) or by accident (they deleted the last part). Both need a
+      // way out, and the document itself is one of them.
       treeBody.append(
-        el('div', { class: 'empty-state small' }, el('p', { text: 'The assembly is empty.' })),
+        el(
+          'div',
+          { class: 'empty-state small tree-empty' },
+          el('p', { text: 'This document has no parts.' }),
+          el('p', { class: 'muted', text: 'Import an asset to fill it, or delete the document and start over.' }),
+          el(
+            'div',
+            { class: 'tree-empty-actions' },
+            // Secondary on purpose: the empty viewport already shows the
+            // primary "Browse assets", and two solid buttons for one action make
+            // the operator stop and compare them. The destructive one is red,
+            // the same red as "Remove node": one language for "this deletes".
+            button('Import assets', () => app.navigate('#/assets'), 'ghost'),
+            button('Delete document', deleteActiveDocument, 'danger', 'Delete this document and its undo history'),
+          ),
+        ),
       );
       return;
     }
@@ -1440,14 +1518,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
           }
         }, 'ghost'),
         button('New document', () => app.beginDocument(), 'ghost'),
-        store.state.documents.length > 1
-          ? button('Delete document', () => {
-              const active = store.state.documents.find((item) => item.id === store.state.activeId);
-              if (window.confirm(`Delete "${active?.name ?? 'this document'}"? Its undo history goes with it.`)) {
-                store.removeDocument(store.state.activeId);
-              }
-            }, 'ghost', 'Delete this document and its undo history')
-          : el('span'),
+        button('Delete document', deleteActiveDocument, 'danger', 'Delete this document and its undo history'),
       ),
     );
   }
@@ -2581,6 +2652,26 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   }
 
   /** A pencil, because a dashed underline alone was not read as "editable". */
+  /** A bin, for the action that empties the tree. */
+  function trashIcon(): SVGSVGElement {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    for (const d of ['M2.5 4h11', 'M6 4V2.6h4V4', 'M4 4l.7 9.1h6.6L12 4', 'M6.6 6.6v4.2M9.4 6.6v4.2']) {
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', d);
+      svg.append(path);
+    }
+    return svg;
+  }
+
   function pencilIcon(): SVGSVGElement {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', 'node-name-icon');
