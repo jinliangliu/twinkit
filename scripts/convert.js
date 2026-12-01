@@ -20,7 +20,14 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { deriveAnchorsForNodes, mergeAnchors, normalizeAnchors } from './lib/anchors.js';
-import { computeGlbBounds, computeNodeBounds, countGlbTriangles, readGlbJson, roundBounds } from './lib/glb.js';
+import {
+  centerOfBounds,
+  computeGlbBounds,
+  computeNodeBounds,
+  countGlbTriangles,
+  readGlbJson,
+  roundBounds,
+} from './lib/glb.js';
 
 const execFileAsync = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -207,9 +214,22 @@ export async function convert({
     triangleCount,
   });
 
+  const nodeBounds = computeNodeBounds(glbJson);
+  // A baked STEP export writes identity transforms for every occurrence and
+  // leaves the geometry in machine coordinates, so "rotate the node" means
+  // "orbit the whole machine". Record each part's own geometry centre as the
+  // default pivot; Studio can override it, and a joint that needs a real shaft
+  // line gets one from a human, not from a bounding box.
+  for (const node of document.nodes) {
+    if (node.meshIndex === null) continue;
+    const box = nodeBounds.get(node.id) ?? (node.name ? nodeBounds.get(node.name) : undefined);
+    const pivot = centerOfBounds(box);
+    if (pivot) node.pivot = pivot;
+  }
+
   // Anchors are derived from each part's own bounds, in the same root frame the
   // draft uses; authored ones replace a derived anchor with the same id.
-  const anchors = mergeAnchors(deriveAnchorsForNodes(computeNodeBounds(glbJson), document.nodes), authored);
+  const anchors = mergeAnchors(deriveAnchorsForNodes(nodeBounds, document.nodes), authored);
   if (anchors.length > 0) document.anchors = anchors;
 
   await writeFile(

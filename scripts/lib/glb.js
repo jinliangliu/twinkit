@@ -155,6 +155,17 @@ export function roundBounds(bounds, digits = 4) {
   return { min: bounds.min.map(round), max: bounds.max.map(round) };
 }
 
+/** Centre of one box, rounded like the rest of the sidecar. */
+export function centerOfBounds(bounds, digits = 6) {
+  if (!bounds) return undefined;
+  const round = (value) => {
+    const rounded = Number(value.toFixed(digits));
+    // `-0` is noise in a diff and in a JSON file.
+    return Object.is(rounded, -0) ? 0 : rounded;
+  };
+  return [0, 1, 2].map((axis) => round(((bounds.min[axis] ?? 0) + (bounds.max[axis] ?? 0)) / 2));
+}
+
 /**
  * Bounds of every glTF node's **own** mesh, in its local frame. STEP exports
  * carry occurrence IDs; older assets fall back to names or `node_<index>`.

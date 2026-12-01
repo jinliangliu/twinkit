@@ -16,6 +16,7 @@
     "convert": "node scripts/convert.js",
     "asset": "node scripts/asset.js",
     "cad": "node scripts/import-cad.mjs",
+    "pivots": "node scripts/backfill-pivots.js",
     "mcp": "node packages/mcp/dist/cli.js --workspace .",
     "studio": "pnpm --filter @twinkit/studio dev",
     "gateway": "node scripts/mock-gateway.js --port 8787",

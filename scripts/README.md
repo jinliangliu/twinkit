@@ -87,6 +87,20 @@ folder exists. After the build the manifest is checked against the GLB on disk �
 sha256, node count, measured triangles, bounds — and the bindable occurrence ids are printed.
 `--no-build` skips the library rebuild; everything else matches `pnpm asset`.
 
+### Backfill pivots on assets converted before the field existed
+
+Each part's geometry centre is written into the manifest as `nodes[].pivot`, the default rotation
+centre for a joint. Assets converted earlier lack it, and their STEP is usually gone:
+
+```bash
+pnpm pivots                    # every folder in assets/, from the GLB on disk
+pnpm pivots assets/gantry-s1   # one asset
+pnpm pivots --check            # report drift only; exits 1 if anything would be rewritten
+```
+
+It is idempotent — a manifest whose pivots already match its GLB is left byte-identical — so it is
+safe to run before a library rebuild.
+
 ## Studio asset library
 
 ```bash
