@@ -615,6 +615,9 @@ and searchable in both the parts table and the scene tree.
 - **Hashes.** `source.sha256` and `glb.sha256` make a stale asset detectable.
 - **Triangle budget, measured.** `triangleCount` is counted from the produced GLB's index accessors, not from the STEP header and not from the `inspect` pass — `build` tessellates at the preset's deflection while `inspect` uses the reader's default, so only the GLB number describes the mesh that will actually be drawn.
 - **Anchors, with provenance.** Each part gets seven anchors — six face centres and the centre — derived from that part's own local bounds and marked `derived: true`. Snapping uses them; Studio shows the marker, because a derived face is a guess. Pass `--anchors anchors.json` to supply real mating faces instead; authored anchors replace derived ones with the same id.
+- **A pivot per part.** `nodes[].pivot` is the centre of that part's own geometry, in the same frame as its vertices. A baked STEP export writes identity transforms for every occurrence and leaves the triangles in machine coordinates, so a node's origin is the machine base — a 90° joint on a valve would swing it three metres across the skid. The pipeline records the centre as the default rotation centre; Studio can override it per joint, because a shaft line is a design decision, not a bounding-box fact.
+
+Assets converted before `pivot` existed carry manifests without it. `pnpm pivots` recomputes it from the GLB already on disk (idempotent; `--check` reports drift without writing), which is the only option once the source STEP is gone. Re-running `pnpm cad` writes it too.
 
 The runtime validates the manifest with `parseAssetManifest()` before touching any node name, and `resolveAssets()` reports `missing-asset` / `missing-asset-node` bindings instead of rendering an empty scene.
 

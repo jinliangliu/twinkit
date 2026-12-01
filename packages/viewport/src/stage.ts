@@ -157,6 +157,15 @@ export class Stage {
   private readonly selectionBox: SVGPathElement;
   private readonly selectionLeader: SVGPathElement;
   private readonly selectionLabel: HTMLDivElement;
+  /**
+   * The rotation centre of the selected joint, projected every frame.
+   *
+   * A pivot is a point in space and numbers in a panel do not show where it is;
+   * without this marker "the part turns in place" and "the part turns about a
+   * point 4 m away" look the same until something disappears.
+   */
+  private readonly pivotMarker: HTMLDivElement;
+  private pivotPoint?: Vec3;
   private hoverId: string | undefined;
   private reportedView: StandardView | undefined;
   private section: SectionState = { enabled: false, axis: 'y', offset: 0 };
@@ -218,7 +227,20 @@ export class Stage {
     this.selectionLabel = document.createElement('div');
     this.selectionLabel.className = 'selection-locator-label';
     this.selectionLabel.style.cssText = 'position:absolute;pointer-events:none;z-index:3;box-sizing:border-box;width:210px;padding:8px 10px;border:1px solid #007f87;border-radius:6px;background:#f0ffff;color:#123c40;font:12px/1.5 system-ui,sans-serif;box-shadow:0 2px 8px #123c4020;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:none';
-    this.element.append(this.selectionLayer, this.selectionLabel);
+    this.pivotMarker = document.createElement('div');
+    this.pivotMarker.className = 'pivot-locator';
+    this.pivotMarker.style.cssText = 'position:absolute;width:0;height:0;pointer-events:none;z-index:4;display:none';
+    const ring = document.createElement('div');
+    ring.style.cssText = 'position:absolute;left:-11px;top:-11px;width:22px;height:22px;border:2px solid #ffb454;border-radius:50%;background:rgba(255,180,84,.22);box-shadow:0 0 0 1px rgba(0,0,0,.55),0 0 10px rgba(255,180,84,.55)';
+    const crossH = document.createElement('div');
+    crossH.style.cssText = 'position:absolute;left:-19px;top:-1px;width:38px;height:2px;background:#ffb454;box-shadow:0 0 0 1px rgba(0,0,0,.45)';
+    const crossV = document.createElement('div');
+    crossV.style.cssText = 'position:absolute;left:-1px;top:-19px;width:2px;height:38px;background:#ffb454;box-shadow:0 0 0 1px rgba(0,0,0,.45)';
+    const tag = document.createElement('div');
+    tag.textContent = 'pivot';
+    tag.style.cssText = 'position:absolute;left:16px;top:10px;padding:2px 5px;border-radius:3px;background:rgba(12,16,20,.85);font:10px/1.2 var(--mono,monospace);letter-spacing:.4px;color:#ffb454';
+    this.pivotMarker.append(ring, crossH, crossV, tag);
+    this.element.append(this.selectionLayer, this.selectionLabel, this.pivotMarker);
     this.attachInput();
 
     this.loop = new AnimationLoop({
@@ -442,6 +464,35 @@ export class Stage {
     if (next === this.selection) return;
     this.selection = next;
     this.rebuildOutline();
+  }
+
+  /**
+   * Place the rotation-centre marker at a world point, or hide it with
+   * `undefined`. The point is reprojected every frame, so orbiting the camera
+   * keeps it on the geometry it describes.
+   */
+  setPivotMarker(point: Vec3 | undefined): void {
+    this.pivotPoint = point ? ([point[0], point[1], point[2]] as Vec3) : undefined;
+    if (!this.pivotPoint) this.pivotMarker.style.display = 'none';
+  }
+
+  /** Bring the pivot marker up to date for this frame. */
+  private updatePivotMarker(): void {
+    const point = this.pivotPoint;
+    const view = point ? this.overlayView() : undefined;
+    if (!point || !view) {
+      this.pivotMarker.style.display = 'none';
+      return;
+    }
+    const screen = this.project(view, point);
+    if (!screen || !Number.isFinite(screen.x) || !Number.isFinite(screen.y) ||
+        screen.x < -8 || screen.y < -8 || screen.x > view.width + 8 || screen.y > view.height + 8) {
+      this.pivotMarker.style.display = 'none';
+      return;
+    }
+    this.pivotMarker.style.display = '';
+    this.pivotMarker.style.left = `${screen.x}px`;
+    this.pivotMarker.style.top = `${screen.y}px`;
   }
 
   /** True when the GPU silhouette is being drawn for the selection. */
@@ -669,6 +720,7 @@ export class Stage {
     this.sectionPlane.destroy();
     this.selectionLayer.remove();
     this.selectionLabel.remove();
+    this.pivotMarker.remove();
     for (const asset of this.assets.values()) asset.destroy();
     this.assets.clear();
   }
@@ -1059,6 +1111,7 @@ export class Stage {
     renderPass.end();
 
     this.updateSelectionLocator();
+    this.updatePivotMarker();
     this.afterRender({ width, height });
   }
 

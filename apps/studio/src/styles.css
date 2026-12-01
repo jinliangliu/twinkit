@@ -1842,3 +1842,80 @@ input[type="number"].input {
   background: var(--panel-raised);
   border-color: var(--line);
 }
+
+/* ------------------------------------------------------------ pivot control */
+
+/* The source chip answers "asset, mine, or unset?" at the end of the button
+   row, where it cannot push the label column out of its 92 px. */
+.pivot-actions {
+  justify-content: flex-start;
+}
+
+.pivot-source {
+  margin-left: auto;
+  display: inline-flex;
+}
+
+/* A source chip is a label, not a control: strip the badge's button-like
+   border so it cannot be mistaken for one more thing to click. */
+.pivot-source .badge {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  letter-spacing: 0.2px;
+}
+
+.pivot-source.is-error {
+  color: var(--warn-fg, #f3807a);
+}
+
+.pivot-source.is-error .badge {
+  color: #f3807a;
+}
+
+/* Keyboard focus has to survive a dark panel and a 1 px border. */
+.pivot-triplet .axis-input .input:focus {
+  border-color: #4fd1c5;
+  box-shadow: 0 0 0 2px rgba(79, 209, 197, 0.55);
+}
+
+/* A disabled control that looks clickable and gives no cursor hint is a trap. */
+.btn:disabled {
+  cursor: not-allowed;
+}
+
+/* A pivot far from its part is a mistake made in a number box; the warning
+   belongs under that box, not in a corner toast. */
+.note.is-warn {
+  color: var(--warn);
+}
+
+/* Pivot needs room for three signed decimals; the label column takes its own
+   row so the inputs can use the panel width. */
+.pivot-triplet {
+  grid-column: 1 / -1;
+  width: 100%;
+}
+
+.pivot-triplet .axis-input {
+  flex: 1 1 0;
+}
+
+.pivot-triplet .axis-input .input {
+  padding: 5px 5px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  /* Readable as an editable field at rest, not only once focused. */
+  border-color: #2b3a47;
+  background: #0d141a;
+}
+
+.pivot-triplet .axis-input .input:hover {
+  border-color: #3c5265;
+}
+
+/* A coordinate far outside its part is the mistake, so the box says so. */
+.pivot-triplet.is-stray .axis-input .input {
+  border-color: rgba(243, 128, 122, 0.7);
+  background: rgba(243, 128, 122, 0.06);
+}

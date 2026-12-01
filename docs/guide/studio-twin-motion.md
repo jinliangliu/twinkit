@@ -129,6 +129,7 @@ STUDIO_PUBLIC_DIR=.workbuddy/viewer-qa/cascade-studio-public node scripts/dev-st
 3. 检查器 **Joint** 区设置：
    - **Type**：`revolute`（按角度转）或 `prismatic`（按米滑）。`fixed` 零件没有关节，不能打关键帧。
    - **Axis**：旋转轴或滑移方向。
+   - **Pivot**：旋转中心，在零件自己的坐标系里。默认取该零件几何中心（转换管线写进 manifest）；没记录时输入框留空并标 `unset · origin`，含义是绕机器原点转——对烘焙过的 STEP 零件，那等于让阀门绕过整机的支点甩出去。选中件上会画一个橙色 `pivot` 十字，转到哪儿它就在哪儿；改 pivot 时它会跟着走，这就是"原地转"的证据。**Use part centre** 一键回到资产记录的几何中心。
    - **Travel**：行程上下限。关键帧值会被夹到这个区间，预检会提示越界。
    - **Telemetry signal**：如果实际设备会推这个关节，填信号名；这是遥测联动用的，和动作序列是两套来源。
 

@@ -268,7 +268,13 @@ export class StudioStore {
 
   setConstraint(
     nodeId: string,
-    patch: { constraint?: ConstraintKind; limits?: [number, number]; dataBinding?: string; axis?: [number, number, number] },
+    patch: {
+      constraint?: ConstraintKind;
+      limits?: [number, number];
+      dataBinding?: string;
+      axis?: [number, number, number];
+      pivot?: [number, number, number];
+    },
   ): void {
     this.workspace.edit(`${describeConstraintPatch(patch)} ${nodeId}`, (draft) => {
       setConstraint(draft, nodeId, patch);
@@ -448,9 +454,11 @@ function describeConstraintPatch(patch: {
   limits?: [number, number];
   dataBinding?: string;
   axis?: [number, number, number];
+  pivot?: [number, number, number];
 }): string {
   if (patch.constraint) return `Joint ${patch.constraint} on`;
   if (patch.limits) return 'Travel of';
   if (patch.dataBinding !== undefined) return 'Signal of';
+  if (patch.pivot !== undefined) return 'Pivot of';
   return 'Axis of';
 }

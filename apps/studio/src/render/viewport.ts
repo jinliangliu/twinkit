@@ -183,6 +183,7 @@ function posedMatrix(node: DraftNode, value: number): number[] {
           {
             type: node.constraint,
             axis: node.axis,
+            ...(node.pivot ? { pivot: [...node.pivot] as Vec3 } : {}),
             ...(node.limits ? { limits: [...node.limits] as [number, number] } : {}),
           },
         ];

@@ -20,7 +20,7 @@ import {
   worldPose,
 } from '@twinkit/authoring';
 import type { ConstraintKind, DraftNode } from '@twinkit/authoring';
-import { sampleMotionClip } from '@twinkit/core';
+import { rotateVectorByQuaternion, sampleMotionClip } from '@twinkit/core';
 import { parseAssemblyDefinition } from '@twinkit/protocol';
 import type { MotionEasing, Vec3 } from '@twinkit/protocol';
 
@@ -170,6 +170,8 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
    */
   let previewSlider: HTMLInputElement | undefined;
   let previewReadout: HTMLElement | undefined;
+  /** The Joint section's own value readout, kept in step with the slider. */
+  let jointReadout: { nodeId: string; element: HTMLElement } | undefined;
 
   /** Anchor pair chosen in the inspector, as `nodeId|anchorId`. Not saved. */
   const measureChoice = { a: '', b: '', visible: false };
@@ -377,6 +379,14 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     // Every rebuild recreates the geometry the shell borrows, so the selection
     // is re-applied rather than assumed to survive.
     viewport?.setSelection(store.state.selectedId);
+    // The marker is the only place the pivot becomes visible geometry; it is
+    // meaningless for a fixed or prismatic node, so it is not shown for them.
+    const selected = store.state.draft.nodes.find((node) => node.id === store.state.selectedId);
+    viewport?.setPivotMarker(
+      selected && selected.pivot && selected.constraint === 'revolute'
+        ? focusPointOf(selected)
+        : undefined,
+    );
     // Anchors live on the draft, so the measurement follows an edit like any
     // other view of it.
     refreshMeasure();
@@ -425,7 +435,10 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
   /** One unit rule for every readout: millimetres for travel, degrees for rotation. */
   function formatPreviewValue(node: DraftNode | undefined, value: number): string {
-    return node?.constraint === 'prismatic' ? `${(value * 1000).toFixed(1)} mm` : `${value.toFixed(1)}°`;
+    // Metres, not millimetres: the Travel field right above is in metres, and a
+    // joint that reports a different unit from the one it is set in invites a
+    // factor-of-1000 misread.
+    return node?.constraint === 'prismatic' ? `${value.toFixed(3)} m` : `${value.toFixed(1)}°`;
   }
 
   /**
@@ -464,6 +477,9 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       const node = store.state.draft.nodes.find((item) => item.id === selected);
       if (previewSlider) previewSlider.value = String(value);
       if (previewReadout) previewReadout.textContent = formatPreviewValue(node, value);
+      if (jointReadout?.nodeId === selected) {
+        jointReadout.element.textContent = formatPreviewValue(node, value);
+      }
     }
   }
 
@@ -1394,8 +1410,157 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     );
   }
 
-  function constraintEditor(node: DraftNode): HTMLElement {
-    const typeSelect = selectInput(CONSTRAINT_LABELS, node.constraint, (next) => {
+  /**
+   * Where a revolute joint turns.
+   *
+   * A baked STEP export gives every part the machine origin, so rotating one
+   * about its own origin swings it across the skid. The pivot is the point the
+   * joint actually turns about, expressed in the part's own frame. Three states
+   * have to be distinguishable at a glance, because they all print numbers:
+   * taken from the asset, typed by hand, and "never set" (which is the origin).
+   */
+  /**
+   * Where this part actually is.
+   *
+   * A baked STEP export gives every part `position: [0, 0, 0]`, so framing the
+   * node frame puts the camera on the machine origin with the part off-screen.
+   * The recorded pivot is the part's own geometry centre: rotate it into world
+   * space and that is the point on the model worth looking at.
+   */
+  function focusPointOf(node: DraftNode): Vec3 {
+    const world = worldPose(store.state.draft, node.id);
+    if (!node.pivot) return world.position;
+    const offset = rotateVectorByQuaternion(world.rotation, node.pivot);
+    return [
+      world.position[0] + offset[0],
+      world.position[1] + offset[1],
+      world.position[2] + offset[2],
+    ];
+  }
+
+  function pivotEditor(node: DraftNode): HTMLElement {
+    const entry = store.state.catalog.find((item) => item.assetId === node.assetId);
+    const part =
+      entry?.parts.find((item) => item.id === node.assetNodeId) ??
+      entry?.parts.find((item) => item.meshIndex !== null);
+    const centre = part?.pivot;
+    const pivot: Vec3 = node.pivot ? ([...node.pivot] as Vec3) : [0, 0, 0];
+    const isOrigin = !node.pivot || (pivot[0] === 0 && pivot[1] === 0 && pivot[2] === 0);
+
+    const isAsset = Boolean(
+      centre &&
+        node.pivot &&
+        Math.abs(pivot[0] - centre[0]) < 1e-6 &&
+        Math.abs(pivot[1] - centre[1]) < 1e-6 &&
+        Math.abs(pivot[2] - centre[2]) < 1e-6,
+    );
+    const source = isAsset
+      ? badge('from asset', 'ok')
+      : isOrigin
+        ? badge('unset · origin', 'warn')
+        : badge('custom', 'accent');
+
+    // Millimetre precision is what a pivot is set to; six decimals made the
+    // input scroll its own integer part off-screen. The document keeps whatever
+    // the operator typed, this is only the display.
+    const show = (value: number): number => Number(value.toFixed(3));
+
+    const write = (index: 0 | 1 | 2, next: number): void => {
+      const point: Vec3 = [pivot[0], pivot[1], pivot[2]];
+      point[index] = next;
+      store.setConstraint(node.id, { pivot: point });
+    };
+
+    const coordinate = (label: string, value: number, index: 0 | 1 | 2): HTMLElement => {
+      const input = el('input', {
+        class: 'input',
+        type: 'number',
+        step: 0.001,
+        // An unset pivot prints nothing instead of a zero it does not mean: a
+        // visible 0/0/0 reads as "the centre is the machine origin", which is
+        // the one value that throws the part across the skid.
+        ...(node.pivot ? { value: String(show(value)) } : { placeholder: '—' }),
+      });
+      input.addEventListener('change', () => {
+        const parsed = Number(input.value);
+        if (Number.isFinite(parsed)) write(index, parsed);
+        else input.value = node.pivot ? String(show(value)) : '';
+      });
+      return el('label', { class: 'axis-input' }, el('span', { text: label }), input);
+    };
+
+    // A pivot far outside the part is legal JSON and an obvious mistake. Say so
+    // where it was typed; the part itself has already left the frame, so a toast
+    // in the corner would be the only explanation and the wrong place for it.
+    const reference = centre ?? [0, 0, 0];
+    const distance = Math.hypot(pivot[0] - reference[0], pivot[1] - reference[1], pivot[2] - reference[2]);
+    const bounds = entry?.bounds;
+    const span = bounds
+      ? Math.hypot(bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1], bounds.max[2] - bounds.min[2])
+      : 0;
+    const stray = Boolean(centre && span > 0 && distance > Math.max(1, span));
+
+    const useCentre = button(
+      centre ? 'Use part centre' : 'No part centre recorded',
+      () => {
+        if (!centre) return;
+        store.setConstraint(node.id, { pivot: [centre[0], centre[1], centre[2]] });
+      },
+      'ghost',
+      centre
+        ? `Set the pivot to ${centre.map((value) => value.toFixed(3)).join(', ')} m`
+        : 'This asset has no geometry centre. Type the coordinates, or re-import it with the current pipeline.',
+    );
+    if (!centre) useCentre.disabled = true;
+    // Already at the asset's centre: a button that would write the same three
+    // numbers is a button that appears broken when clicked.
+    else if (isAsset) {
+      useCentre.disabled = true;
+      useCentre.title = 'Already at the part centre';
+    }
+
+    // Two states deserve a warning and both end the same way: the part leaves
+    // the assembly. Say which one happened, above the buttons, in one line.
+    const note = stray
+      ? el('p', {
+          class: 'note is-warn',
+          text: `${Math.round(distance)} m away from the part: the joint swings it out of the assembly.`,
+        })
+      : isOrigin
+        ? el('p', {
+            class: 'note is-warn',
+            text: centre
+              ? 'Not set: the joint turns about the machine origin and throws the part across the skid. Type a point, or use the part centre.'
+              : 'Not set: the joint turns about the machine origin and throws the part across the skid. Type the three coordinates above.',
+          })
+        : el('p', { class: 'muted note', text: "Centre in the part's own frame." });
+
+    return el(
+      'div',
+      {},
+      field(
+        'Pivot (m)',
+        el(
+          'div',
+          { class: `triplet pivot-triplet${stray ? ' is-stray' : ''}` },
+          coordinate('X', pivot[0], 0),
+          coordinate('Y', pivot[1], 1),
+          coordinate('Z', pivot[2], 2),
+        ),
+      ),
+      note,
+      // The chip answers "where did these numbers come from?" without a
+      // paragraph: the asset, a human, or nothing at all (the machine origin).
+      el(
+        'div',
+        { class: 'button-row pivot-actions' },
+        useCentre,
+        el('span', { class: `pivot-source${stray ? ' is-error' : ''}` }, source),
+      ),
+    );
+  }
+
+  function constraintEditor(node: DraftNode): HTMLElement {    const typeSelect = selectInput(CONSTRAINT_LABELS, node.constraint, (next) => {
       // A preview value is meaningful only in the unit system it was set in.
       previews.delete(node.id);
       store.setConstraint(node.id, { constraint: next });
@@ -1429,10 +1594,31 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       });
       bindingInput.addEventListener('change', () => store.setConstraint(node.id, { dataBinding: bindingInput.value }));
 
+      // What the joint is at right now. Without it the only way to know the
+      // pose is the Preview slider, which can sit below the fold.
+      const current = el('span', {
+        class: 'preview-value',
+        text: formatPreviewValue(node, previews.get(node.id) ?? limits[0]),
+      });
+      jointReadout = { nodeId: node.id, element: current };
+
       rows.push(
         field('Axis', el('div', { class: 'triplet' }, numberInput(node.axis[0], (n) => axisWrite(0, n), 0.1), numberInput(node.axis[1], (n) => axisWrite(1, n), 0.1), numberInput(node.axis[2], (n) => axisWrite(2, n), 0.1))),
         field(prismatic ? 'Travel (m)' : 'Travel (°)', limitsInput),
         field('Telemetry signal', bindingInput),
+        field('Current', current),
+      );
+
+      // A prismatic joint slides; it has no centre to turn about, and showing
+      // a pivot it ignores would be a lie dressed as a control. Say so instead
+      // of letting the row vanish, which reads as "did I lose my settings?".
+      rows.push(
+        prismatic
+          ? el('p', {
+              class: 'muted note',
+              text: 'Rotation centre applies to revolute joints only; the value is kept.',
+            })
+          : pivotEditor(node),
       );
     }
 
@@ -1479,6 +1665,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       const next = Number(slider.value);
       previews.set(node.id, next);
       readout.textContent = format(next);
+      if (jointReadout?.nodeId === node.id) jointReadout.element.textContent = format(next);
       applyScene();
     });
 
@@ -1505,17 +1692,15 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     const draft = store.state.draft;
     const clip = motionOf(draft);
     if (!clip) {
+      // One entry point, not two: the same button under Joint starts a
+      // sequence, and duplicating it here made the panel look like it had two
+      // different actions with one name.
       return section(
         'Action sequence',
         el('p', {
           class: 'muted note',
-          text: 'Keyframe this joint over time to preview a preset motion. The sequence travels with the published document as data; nothing is sent to equipment.',
+          text: 'Keyframe this joint over time to preview a preset motion. Start with Animate this joint above; the sequence travels with the published document as data, and nothing is sent to equipment.',
         }),
-        el(
-          'div',
-          { class: 'button-row' },
-          button('Animate this joint', () => runMotionEdit(() => store.startMotion(node.id, currentJointValue(node))), 'ghost'),
-        ),
       );
     }
 
@@ -1669,7 +1854,12 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
           class: 'muted note',
           text: `World: X ${world.position[0].toFixed(3)} · Y ${world.position[1].toFixed(3)} · Z ${world.position[2].toFixed(3)} m`,
         }),
-        el('div', { class: 'button-row' }, button('Focus', () => viewport?.focusPoint(world.position), 'ghost'), button('Remove node', () => store.remove(node.id), 'danger')),
+        el(
+          'div',
+          { class: 'button-row' },
+          button('Focus', () => viewport?.focusPoint(focusPointOf(node), 0.55), 'ghost', 'Frame this part where its geometry is'),
+          button('Remove node', () => store.remove(node.id), 'danger'),
+        ),
       ),
       constraintEditor(node),
     ];
@@ -2013,6 +2203,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     // playhead's value into a detached input.
     previewSlider = undefined;
     previewReadout = undefined;
+    jointReadout = undefined;
     clear(inspector);
     const blocks = [
       assemblySection(),
