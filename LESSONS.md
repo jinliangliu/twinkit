@@ -294,6 +294,20 @@ active 不在集合里，按"从外部改了选择"的规则重置成 `{active}`
 原因：`store.select` 对同一个 id 是 no-op，no-op 不触发 subscribe，树和检查器都不会重绘。
 做法：`commitSelection` 里判断 active 是否真的变了，没变就自己调 `renderTree()`/`renderInspector()`。
 
+**5. 改名会重绘一次，而那次重绘会把旧 id 从视图状态里剪掉**
+症状：批量改名后整批塌成一行；单独改一个被隐藏的零件，它自己跑回场景里。
+原因：`store.rename*` 内部 `sync()` → `renderAll` → `syncSelection`（不在文档里的 id 删掉）与
+`renderTree`（`hidden` 里死 id 删掉）在**改名之后、视图重映射之前**跑了一次，旧 id 那时已经是死的。
+做法：在调用 store 之前 `captureIds()` 拍快照（selection / hidden / isolated），改完用
+`renameMany` 返回的 `[old, new]` 对**快照**做映射再重绘。`store.renameMany` 还必须像 `rename`
+一样把 `workspace.active.selectedId` 指到新 id，否则 `edit` 会把选择清空。
+
+**6. 撤销不跟着重映射**
+症状：批量改名后按 Ctrl+Z，名字回来了但整批选择塌成一行。
+原因：`workspace.edit` 恢复的是编辑前的 `selectedId`（旧 id），视图没收到任何 id 映射。
+做法：接受这个语义——undo 是文档级操作，视图的选择随之收敛。但要知道这一点，别在 QA 里断言撤销后
+选择还在。
+
 ---
 
 ## 改完一个功能的检查单

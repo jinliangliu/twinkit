@@ -384,6 +384,14 @@ batch that is already out of the scene. The confirmation says how many children 
 (removing a node never removes its contents) and whether the viewport will even change — and the click
 that dismisses it is swallowed, so a stray click cannot close one destructive question and land on
 another one behind it.
+
+**Naming a batch** is the answer to a CAD export where forty parts are all called `unnamed`: one field,
+one `Rename`, and the ids become `<name>_01 … <name>_n` in the order the rows are on screen. The
+occurrence code stays on the row, so a renamed part is still traceable to the STEP file. The line under
+the field is the exact list of ids it will produce, which is what makes the button safe to press; a
+name the node rule would refuse (non-ASCII, or a number already taken by a node outside the batch) is
+refused there, before the document is touched at all. Numbers never shift afterwards — deleting row 3
+leaves 1, 2, 4 — which is the point of doing this by hand rather than deriving a counter at import.
 In the viewport, clicking a part
 selects it and hovering marks it as clickable; the test is a ray against each part's world bounding
 box, which is enough to pick a part but not to measure one. The selected part is redrawn as an

@@ -19,6 +19,7 @@ import {
   ensureMotion,
   fromDefinition,
   moveNode,
+  nodeIdFromName,
   preflight,
   removeMotion,
   removeMotionKey as removeKeyFromDraft,
@@ -318,6 +319,50 @@ export class StudioStore {
       setPosition(draft, nodeId, position);
     });
     this.sync();
+  }
+
+  /**
+   * Give a batch of nodes `<base>_01 … <base>_n`, as one undo step.
+   *
+   * Numbers follow the order the ids arrive in — the order the rows are on
+   * screen — and nothing renumbers afterwards: deleting row 3 leaves 1, 2, 4.
+   * This is the manual counterpart to the import naming rule, which refuses to
+   * count because a derived number would shift under a delete.
+   *
+   * Refuses before touching the document when a target id is already taken by a
+   * node outside the batch, so a failed rename cannot leave half the batch
+   * renamed. Returns `[oldId, newId]` pairs: the caller's selection, hidden set
+   * and isolation are all keyed by id and have to follow.
+   */
+  renameMany(nodeIds: readonly string[], base: string): [string, string][] {
+    const live = new Set(this.state.draft.nodes.map((node) => node.id));
+    const ids = [...new Set(nodeIds)].filter((id) => live.has(id));
+    if (ids.length === 0) return [];
+    const pad = Math.max(2, String(ids.length).length);
+    const targets = ids.map((_, index) =>
+      nodeIdFromName(`${base}_${String(index + 1).padStart(pad, '0')}`),
+    );
+    const renaming = new Set(ids);
+    const clash = targets.find((id) =>
+      this.state.draft.nodes.some((node) => node.id === id && !renaming.has(node.id)),
+    );
+    if (clash) throw new Error(`"${clash}" is already used by a node outside this batch.`);
+
+    const pairs: [string, string][] = [];
+    const wasActive = this.workspace.active.selectedId;
+    this.workspace.edit(`Rename ${ids.length} nodes`, (draft) => {
+      for (const [index, id] of ids.entries()) {
+        const next = targets[index] as string;
+        pairs.push([id, renameNode(draft, id, next).id]);
+      }
+    });
+    // Same reason as `rename`: `edit` drops a selection whose id stopped
+    // resolving, and the active row is a member of the batch often enough that
+    // losing it would blank the inspector the moment the batch is renamed.
+    const moved = pairs.find(([from]) => from === wasActive);
+    if (moved) this.workspace.select(moved[1]);
+    this.sync();
+    return pairs;
   }
 
   setRotation(nodeId: string, axis: [number, number, number], degrees: number): void {

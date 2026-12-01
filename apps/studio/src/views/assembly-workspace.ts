@@ -16,6 +16,7 @@ import {
   lastKeyTime,
   measureAnchors,
   motionOf,
+  nodeIdFromName,
   occurrenceCode,
   serializeDefinition,
   trackOf,
@@ -1541,6 +1542,43 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     applyHidden();
   }
 
+  /**
+   * The ids this view holds, so a rename can be followed through them.
+   *
+   * Taking the snapshot *before* the store edit matters: the rename fires a
+   * render in between, and that render prunes the selection and the hidden set
+   * of every id that no longer resolves — which is exactly the ids being
+   * renamed. Remapping afterwards from what survived would restore one row.
+   */
+  function captureIds(): { selection: string[]; hidden: string[]; isolated: string | undefined } {
+    return { selection: [...selection], hidden: [...hidden], isolated };
+  }
+
+  /**
+   * Follow a rename through the view's own bookkeeping.
+   *
+   * The document renames the id; the selection, the hidden set and the
+   * isolation are keyed by it here and would otherwise point at nodes that no
+   * longer exist — which reads as "renaming a hidden part brings it back" and
+   * "renaming inside a batch drops the batch".
+   */
+  function remapNodeIds(
+    pairs: readonly [string, string][],
+    before: { selection: string[]; hidden: string[]; isolated: string | undefined },
+  ): void {
+    const mapping = new Map(pairs);
+    if (mapping.size === 0) return;
+    selection = new Set(before.selection.map((id) => mapping.get(id) ?? id));
+    if (selectionAnchor) selectionAnchor = mapping.get(selectionAnchor) ?? selectionAnchor;
+    hidden = new Set(before.hidden.map((id) => mapping.get(id) ?? id));
+    isolated = before.isolated ? mapping.get(before.isolated) ?? before.isolated : undefined;
+    viewport?.setHidden(hidden);
+    // The view was rendered from the pre-rename draft, and nothing else will
+    // repaint it: the store's own notification ran before this remap.
+    renderTree();
+    renderInspector();
+  }
+
   /** The parent links, in the shape the core tree walks take. */
   function parentMap(): Map<string, string | undefined> {
     return new Map(store.state.draft.nodes.map((node) => [node.id, node.parentId]));
@@ -2986,8 +3024,11 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       const typed = input.value;
       if (typed === label) return;
       // Captured before the draft is touched: `renameNode` rewrites `node.id` in
-      // place, so comparing afterwards always says "nothing changed".
+      // place, so comparing afterwards always says "nothing changed" — and the
+      // view's own ids (selection, hidden, isolation) have to be carried across
+      // the render that fires in between.
       const previousId = node.id;
+      const before = captureIds();
       inFlight = true;
       try {
         const newId = store.rename(previousId, typed);
@@ -3001,6 +3042,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         }
         if (folded.delete(previousId)) folded.add(newId);
         if (knownNodeIds.delete(previousId)) knownNodeIds.add(newId);
+        if (newId !== previousId) remapNodeIds([[previousId, newId]], before);
         // The name now appears in the tree, the inspector, the viewport card and
         // the export, all of which repaint without saying anything. One line
         // confirms the edit landed, and names the value it landed as.
@@ -3209,6 +3251,81 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       ),
     );
     if (rest > 0) lines.push(el('p', { class: 'muted note', text: `and ${rest} more` }));
+
+    // Renaming a batch is the answer to a CAD export where forty parts are all
+    // called `unnamed`: one word turns the tree from a column of hashes into
+    // something scannable, and the occurrence code stays on the row as the
+    // traceable half. The preview is what makes it safe to press.
+    const labels = new Set(nodes.map((node) => idParts(node).label));
+    const uniform = labels.size === 1 ? [...labels][0] : undefined;
+    const pad = Math.max(2, String(nodes.length).length);
+    const base = el('input', {
+      class: 'input multi-rename-input',
+      type: 'text',
+      value: uniform && uniform !== 'unnamed' ? uniform : '',
+      placeholder: 'name for these, e.g. bolt',
+      'aria-label': 'Name for the batch',
+      spellcheck: 'false',
+      autocomplete: 'off',
+    });
+    const preview = el('p', { class: 'multi-rename-preview', 'aria-live': 'polite' });
+    const plan = (value: string): string[] | Error => {
+      try {
+        return nodes.map((_, index) =>
+          nodeIdFromName(`${value}_${String(index + 1).padStart(pad, '0')}`),
+        );
+      } catch (error) {
+        return error as Error;
+      }
+    };
+    const rename = button('Rename', () => {}, 'ghost', 'Give every selected node this name plus a number');
+    const refreshRename = (): void => {
+      const value = base.value.trim();
+      if (!value) {
+        preview.dataset.tone = 'hint';
+        preview.textContent = `numbers them _01 to _${String(nodes.length).padStart(pad, '0')}`;
+        rename.disabled = true;
+        return;
+      }
+      const names = plan(value);
+      if (names instanceof Error) {
+        preview.dataset.tone = 'error';
+        preview.textContent = names.message;
+        rename.disabled = true;
+        return;
+      }
+      preview.dataset.tone = 'hint';
+      preview.textContent =
+        names.length <= 4
+          ? names.join(' · ')
+          : `${names.slice(0, 3).join(' · ')} … ${names[names.length - 1]}`;
+      rename.disabled = false;
+    };
+    rename.addEventListener('click', () => {
+      const value = base.value.trim();
+      // Snapshot first: the store's render runs between the edit and the remap.
+      const before = captureIds();
+      try {
+        const pairs = store.renameMany(nodes.map((node) => node.id), value);
+        if (pairs.length === 0) return;
+        remapNodeIds(pairs, before);
+        app.toast(
+          `Renamed ${pairs.length} nodes — ${pairs[0]?.[1]} to ${pairs[pairs.length - 1]?.[1]}`,
+          'info',
+        );
+      } catch (error) {
+        preview.dataset.tone = 'error';
+        preview.textContent = (error as Error).message;
+      }
+    });
+    base.addEventListener('input', refreshRename);
+    base.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      if (!rename.disabled) rename.click();
+    });
+    refreshRename();
+    lines.push(el('div', { class: 'multi-rename' }, base, rename), preview);
 
     // Each button says how many it would move and refuses when that is none:
     // "Hide 7" beside seven rows that are already gone is a click with no reply.
