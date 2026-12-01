@@ -12,6 +12,7 @@ The live instance built from this folder:
 | `http://101.91.202.217/twinkit/viewer/` | Viewer — follows the twin over SSE |
 | `http://101.91.202.217/twinkit/api/registry/` | Registry API; when configured, its token protects reads and writes. Do not send credentials over public HTTP. |
 | `http://101.91.202.217/twinkit/api/twin/` | Reference nginx ingress for Twin reads: `/definition`, `/state`, `/events` and assets |
+| `/twinkit/api/convert/` | Optional CAD conversion queue; requires a separate Node service on `127.0.0.1:8793` with the repo and `step2glb` installed |
 
 ## Isolation first
 

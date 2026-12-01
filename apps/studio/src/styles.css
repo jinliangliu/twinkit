@@ -2030,3 +2030,369 @@ input[type="number"].input {
 .kv-grid.compact .kv:last-child:nth-child(3n + 2) {
   grid-column: span 2;
 }
+
+/* ------------------------------------------------------------- CAD import */
+
+.view-convert {
+  overflow-y: auto;
+}
+
+.convert-body {
+  gap: 12px;
+  overflow-y: auto;
+}
+
+.convert-intro h3 {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+
+.convert-form-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.convert-form-row .input {
+  max-width: 220px;
+}
+
+.convert-form > .note {
+  margin: 8px 0 0;
+}
+
+.convert-summary {
+  margin: 0;
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+.convert-tools {
+  justify-content: flex-end;
+}
+
+.convert-queue {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.convert-job {
+  padding: 12px 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  background: var(--panel-raised);
+}
+
+.convert-job-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.convert-job-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.convert-job-message,
+.convert-job-result {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.convert-job-result {
+  color: var(--ok);
+  font-family: var(--mono);
+}
+
+.convert-phases {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 10px 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.convert-phase {
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.3px;
+}
+
+.convert-phase[data-state='active'] {
+  border-color: var(--accent);
+  color: var(--text);
+  background: var(--accent-soft);
+}
+
+.convert-phase[data-state='done'] {
+  border-color: rgba(95, 211, 154, 0.4);
+  color: var(--ok);
+}
+
+/* Native progress keeps its implicit role; custom styling follows the
+   modern-web-guidance progress pattern (pseudo-elements kept separate). */
+.convert-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  display: block;
+  width: 100%;
+  height: 8px;
+  border-radius: 1e5px;
+  background: var(--line);
+  container-type: inline-size;
+}
+
+.convert-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.convert-progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: 1e5px;
+  transition: inline-size 0.3s;
+}
+
+.convert-progress::-moz-progress-bar {
+  background: var(--accent);
+  border-radius: 1e5px;
+}
+
+.convert-progress:indeterminate::-webkit-progress-value {
+  animation: convert-progress-indeterminate 1.5s infinite linear;
+}
+
+.convert-progress:indeterminate::-moz-progress-bar {
+  animation: convert-progress-indeterminate 1.5s infinite linear;
+}
+
+@keyframes convert-progress-indeterminate {
+  from, to {
+    inline-size: 30%;
+    margin-right: auto;
+  }
+  from { translate: -100%; }
+  to { translate: 100cqi; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .convert-progress:indeterminate::-webkit-progress-value,
+  .convert-progress:indeterminate::-moz-progress-bar {
+    animation-duration: 10s;
+  }
+}
+
+.convert-preset {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-dim);
+  font-size: 11.5px;
+}
+
+.convert-preset .input {
+  max-width: 190px;
+}
+
+.convert-selection {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.convert-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 7px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel-raised);
+  font-size: 11.5px;
+}
+
+.convert-file-chip code {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.convert-file-chip .btn {
+  padding: 0 5px;
+  font-size: 13px;
+}
+
+.convert-form.is-dragover {
+  outline: 2px dashed var(--accent);
+  outline-offset: 4px;
+}
+
+.convert-empty {
+  padding: 28px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  text-align: center;
+}
+
+.convert-empty strong {
+  color: var(--text-dim);
+  font-size: 13px;
+}
+
+.convert-empty .note {
+  max-width: 62ch;
+  margin: 8px auto 0;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.convert-service-issue {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.convert-progress[data-tone='stopped']::-webkit-progress-value {
+  background: var(--error);
+}
+
+.convert-progress[data-tone='stopped']::-moz-progress-bar {
+  background: var(--error);
+}
+
+.convert-form > .note,
+.convert-job-message,
+.convert-summary {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+/* A display rule must not defeat the native `hidden` attribute. */
+.convert-service-issue[hidden] {
+  display: none;
+}
+
+.convert-service-issue {
+  padding: 9px 12px;
+  border: 1px solid rgba(243, 185, 95, 0.5);
+  border-left: 3px solid var(--warn);
+  border-radius: 4px;
+  background: rgba(243, 185, 95, 0.08);
+  color: var(--warn);
+  font-size: 12px;
+}
+
+.convert-phases[data-tone='stopped'] .convert-phase[data-state='active'] {
+  border-color: var(--error);
+  color: var(--error);
+  background: rgba(255, 115, 115, 0.1);
+}
+
+/* Four queued rows should fit a 900px window without hiding the last one. */
+.convert-job {
+  padding: 9px 12px;
+}
+
+.convert-phases {
+  margin: 7px 0 6px;
+}
+
+.convert-phase {
+  padding: 3px 7px;
+}
+
+.convert-job-message,
+.convert-job-result {
+  margin-top: 4px;
+}
+
+.badge-error {
+  border-color: rgba(255, 115, 115, 0.5);
+  color: var(--error);
+  background: rgba(255, 115, 115, 0.08);
+}
+
+.convert-preset {
+  white-space: nowrap;
+}
+
+.convert-service-issue .btn {
+  margin-left: auto;
+  flex: none;
+}
+
+.convert-dropzone {
+  padding: 10px 14px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  color: var(--text-dim);
+  font-size: 12px;
+  text-align: center;
+}
+
+.convert-dropzone.is-dragover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.convert-queue {
+  max-height: 420px;
+  overflow-y: auto;
+  padding-bottom: 24px;
+  scrollbar-width: thin;
+}
+
+.convert-progress[data-tone='stopped'] {
+  border: 1px solid var(--error);
+  background: rgba(255, 115, 115, 0.16);
+}
+
+.convert-service-issue {
+  border-color: rgba(255, 115, 115, 0.5);
+  border-left-color: var(--error);
+  background: rgba(255, 115, 115, 0.08);
+  color: var(--error);
+}
+
+.convert-queue::-webkit-scrollbar {
+  width: 8px;
+}
+
+.convert-queue::-webkit-scrollbar-thumb {
+  border-radius: 4px;
+  background: #2b3746;
+}
+
+.convert-queue-hint {
+  margin: 0 0 2px;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  text-align: right;
+}
+
+.convert-queue-hint[hidden] {
+  display: none;
+}
+
+.convert-progress[data-tone='cancelled'] {
+  border: 1px solid var(--line);
+  background: var(--line-soft);
+}

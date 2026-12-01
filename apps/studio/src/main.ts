@@ -13,12 +13,14 @@ import type { StudioViewport } from './render/viewport';
 import { StudioStore } from './store';
 import { el } from './ui/dom';
 import { mountAssetLibrary } from './views/asset-library';
+import { mountCadImport } from './views/cad-import';
 import { mountAssemblyWorkspace } from './views/assembly-workspace';
 
 import './styles.css';
 
 const ROUTES = {
   '#/assets': 'Assets',
+  '#/convert': 'CAD Import',
   '#/assembly': 'Assembly',
 } as const;
 
@@ -232,6 +234,8 @@ async function main(): Promise<void> {
 
     if (route === '#/assets') {
       teardown = mountAssetLibrary(viewHost, app);
+    } else if (route === '#/convert') {
+      teardown = mountCadImport(viewHost, app);
     } else {
       teardown = mountAssemblyWorkspace(viewHost, app);
     }

@@ -143,15 +143,27 @@ export function resolveStep2glbCli() {
   return path.join(path.dirname(mainPath), 'cli.mjs');
 }
 
-/** Run the step2glb CLI and return its stdout. `args[0]` is the subcommand. */
-export async function runStep2glb(args) {
+/**
+ * Run the step2glb CLI and return its stdout. `args[0]` is the subcommand.
+ *
+ * `signal` lets a queue cancel a running conversion: execFile kills the child
+ * and rejects with an abort error, which the caller reports as "cancelled"
+ * rather than "failed".
+ */
+export async function runStep2glb(args, signal) {
   const cliPath = resolveStep2glbCli();
   try {
     const { stdout } = await execFileAsync(process.execPath, [cliPath, ...args], {
       maxBuffer: 64 * 1024 * 1024,
+      ...(signal ? { signal } : {}),
     });
     return stdout;
   } catch (error) {
+    if (signal?.aborted) {
+      const abort = new Error('Conversion cancelled.');
+      abort.name = 'AbortError';
+      throw abort;
+    }
     const detail = error.stderr ? `\n${error.stderr}` : '';
     throw new Error(`step2glb ${args[0]} failed: ${error.message}${detail}`);
   }
@@ -168,6 +180,10 @@ export async function convert({
   assetId,
   assetVersion = '1.0.0',
   displayName,
+  /** Optional progress sink. Phases are real boundaries in this pipeline. */
+  onPhase,
+  /** Optional cancellation signal, forwarded to every step2glb child. */
+  signal,
 }) {
   if (preset !== 'web' && preset !== 'high') {
     throw new Error(`Unknown preset: ${preset}. Use web or high.`);
@@ -175,14 +191,22 @@ export async function convert({
 
   await mkdir(outDir, { recursive: true });
   const sourceName = path.basename(input);
-  const manifestText = await runStep2glb(['inspect', input]);
+  onPhase?.({ phase: 'inspect', progress: 5, message: 'Reading CAD structure' });
+  const manifestText = await runStep2glb(['inspect', input], signal);
   const manifest = JSON.parse(manifestText);
+  onPhase?.({
+    phase: 'inspect',
+    progress: 33,
+    message: `${manifest.occurrences?.length ?? 0} occurrences found`,
+  });
 
   const glbName = 'model.glb';
   const glbPath = path.join(outDir, glbName);
   const buildArgs = ['build', input, '--out', glbPath, '--preset', preset];
   if (mapping) buildArgs.push('--mapping', mapping);
-  await runStep2glb(buildArgs);
+  onPhase?.({ phase: 'build', progress: 38, message: 'Tessellating and compressing' });
+  await runStep2glb(buildArgs, signal);
+  onPhase?.({ phase: 'build', progress: 66, message: 'GLB written' });
 
   const glbBytes = (await stat(glbPath)).size;
   const glbBuffer = await readFile(glbPath);

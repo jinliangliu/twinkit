@@ -282,6 +282,13 @@ export class StudioStore {
     this.sync();
   }
 
+  /** Replace the design-time catalog after a conversion without a page reload. */
+  setCatalog(assets: LibraryAsset[], issues: CatalogIssue[] = []): void {
+    this.state.catalog = assets;
+    this.state.catalogIssues = issues;
+    this.sync({ persist: false });
+  }
+
   setMeta(patch: { assemblyId?: string; version?: string }): void {
     this.workspace.setMeta(patch);
     this.sync();

@@ -21,6 +21,7 @@ if (args.has('--help') || args.has('-h')) {
 
 Options:
       --with-registry   also start the registry on 8790 (memory store)
+      --no-convert      skip the CAD conversion queue service (8793)
       --no-studio       skip Studio (5188)
       --no-viewer       skip Viewer (5182)
       --no-backend      skip the mock business backend (8792)
@@ -42,6 +43,7 @@ const ports = {
   twin: port('TWIN_PORT', 8791),
   backend: port('BACKEND_PORT', 8792),
   registry: port('REGISTRY_PORT', 8790),
+  convert: port('CONVERT_PORT', 8793),
 };
 const base = (kind, number) => `http://127.0.0.1:${number}`;
 const urls = {
@@ -50,6 +52,7 @@ const urls = {
   twin: base('twin', ports.twin),
   backend: base('backend', ports.backend),
   registry: base('registry', ports.registry),
+  convert: base('convert', ports.convert),
 };
 
 const telemetryToken = process.env.TWIN_TELEMETRY_TOKEN ?? 'e2e_telemetry_credential_32_chars';
@@ -132,6 +135,17 @@ if (!args.has('--no-studio')) {
     cwd: repo,
     env: { ...env, STUDIO_PORT: String(ports.studio) },
     ready: urls.studio,
+  });
+}
+
+if (!args.has('--no-convert')) {
+  services.push({
+    name: 'convert',
+    cmd: process.execPath,
+    args: [path.join(repo, 'scripts/convert-http.mjs'), '--port', String(ports.convert)],
+    cwd: repo,
+    env,
+    ready: `${urls.convert}/health`,
   });
 }
 

@@ -556,6 +556,30 @@ assets/part/
 └── asset.manifest.json    # asset-manifest.schema.json
 ```
 
+## Upload from Studio
+
+The **CAD Import** tab in Studio uploads sources to a small Node service
+(`pnpm convert:http`, default `127.0.0.1:8793`). The browser never parses CAD:
+it streams raw bytes with a file-name header, so no multipart dependency is
+needed, and the service validates both the name and the content before a job
+is created.
+
+Accepted sources are `.step`, `.stp` (ISO 10303-21 Part 21 text) and `.glb`
+(glTF 2.0 binary). `.gltf` is deliberately refused: it is not a standalone
+source. The per-file ceiling is 64 MB (`CONVERT_MAX_BYTES`), and `step2glb@
+0.2.0` has a hard 512-occurrence limit — files above it fail with an explicit
+message rather than a silent empty GLB.
+
+Each job shows three real phases: **Inspect** (step2glb reads the assembly
+tree), **Build** (tessellation + Draco), **Verify** (manifest, GLB bytes,
+sha256, units, then library rebuild). Uploads are queued one at a time because
+step2glb is CPU-bound; queued and running jobs can be cancelled, failed jobs
+retried, and finished jobs removed. When a job succeeds Studio reloads the
+catalog in place.
+
+The uploaded STEP remains the design truth. The Draco GLB is a lossy visual
+proxy: it is not a source for machining, tolerances or PMI.
+
 ## Preflight a large assembly
 
 `pnpm asset` converts immediately, which is right for a part and wrong for a 90-part skid whose cost

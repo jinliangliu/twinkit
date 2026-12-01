@@ -45,10 +45,13 @@ export async function loadLibrary(): Promise<LibraryLoad> {
   }
 
   const catalog = buildCatalog(manifests);
-  const assets = catalog.entries.map((entry) => ({
-    ...entry,
-    glbUrl: new URL(entry.glb.uri, catalogUrl).href,
-  }));
+  const assets = catalog.entries.map((entry) => {
+    const glbUrl = new URL(entry.glb.uri, catalogUrl);
+    // Re-conversion writes the same file name for the same asset id; without
+    // a version query the browser serves the old GLB from cache.
+    glbUrl.searchParams.set('v', entry.version);
+    return { ...entry, glbUrl: glbUrl.href };
+  });
 
   return {
     assets,

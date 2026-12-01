@@ -75,7 +75,7 @@ export function selectInput<T extends string>(
   return element;
 }
 
-export function badge(text: string, tone: 'neutral' | 'accent' | 'warn' | 'ok' = 'neutral'): HTMLSpanElement {
+export function badge(text: string, tone: 'neutral' | 'accent' | 'warn' | 'ok' | 'error' = 'neutral'): HTMLSpanElement {
   return el('span', { class: `badge badge-${tone}`, text });
 }
 
