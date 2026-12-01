@@ -178,11 +178,21 @@ export function serializeDefinition(definition: AssemblyDefinition): string {
   return `${JSON.stringify(definition, null, 2)}\n`;
 }
 
+/** Thousands separators for counts shown to a person, never in the contract. */
+export function formatCount(value: number): string {
+  return new Intl.NumberFormat('en-US').format(value);
+}
+
+/** `1 joint`, `2 joints` — the status bar used to read `1 joints`. */
+export function countLabel(value: number, noun: string): string {
+  return `${formatCount(value)} ${noun}${value === 1 ? '' : 's'}`;
+}
+
 /** One-line verdict for logs and the status bar. */
 export function describePreflight(result: Preflight): string {
   if (result.validation.ok && result.unresolved.length === 0) {
     const { nodes, joints, bindings, triangles } = result.stats;
-    return `ready: ${nodes} nodes, ${joints} joints, ${bindings} bindings, ${triangles} triangles`;
+    return `ready: ${countLabel(nodes, 'node')}, ${countLabel(joints, 'joint')}, ${countLabel(bindings, 'binding')}, ${countLabel(triangles, 'triangle')}`;
   }
   const reasons: string[] = [];
   if (!result.validation.ok) reasons.push(`${result.validation.issues.length} validation issues`);

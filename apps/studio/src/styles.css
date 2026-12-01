@@ -2019,3 +2019,14 @@ input[type="number"].input {
   font-size: 11px;
   line-height: 1.4;
 }
+
+/* A compact three-column stats grid with seven entries leaves two empty
+   cells on the last row; let the final cell occupy them instead of showing
+   the grid gap as a blank box. */
+.kv-grid.compact .kv:last-child:nth-child(3n + 1) {
+  grid-column: span 3;
+}
+
+.kv-grid.compact .kv:last-child:nth-child(3n + 2) {
+  grid-column: span 2;
+}

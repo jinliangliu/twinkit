@@ -4,7 +4,7 @@
  * Design-time only: it lists what the pipeline produced, and what a part's
  * authored offset is. It never reads telemetry and never opens a socket.
  */
-import { occurrenceCode, partDisplayName, type CatalogPart } from '@twinkit/authoring';
+import { formatCount, occurrenceCode, partDisplayName, type CatalogPart } from '@twinkit/authoring';
 
 import type { StudioApp } from '../app';
 import type { LibraryAsset } from '../library';
@@ -120,9 +120,9 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
         el(
           'div',
           { class: 'asset-card-stats' },
-          el('span', { text: `${entry.triangleCount} tris` }),
+          el('span', { text: `${formatCount(entry.triangleCount)} tris` }),
           el('span', { text: formatBytes(entry.glb.bytes) }),
-          el('span', { text: `${entry.parts.length} parts` }),
+          el('span', { text: `${formatCount(entry.parts.length)} parts` }),
         ),
       );
       // Rebuilding the list here would remove the clicked button from the DOM
@@ -396,7 +396,7 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
         { class: 'kv-grid' },
         detailRow('Version', entry.version),
         detailRow('Units', entry.units),
-        detailRow('Triangles', String(entry.triangleCount)),
+        detailRow('Triangles', formatCount(entry.triangleCount)),
         detailRow('GLB', formatBytes(entry.glb.bytes)),
         detailRow('Compression', compression === undefined ? entry.compression?.preset ?? 'none' : `${compression}% smaller`),
         detailRow('Root node', entry.manifest.rootId),

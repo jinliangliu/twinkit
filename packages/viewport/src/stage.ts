@@ -195,6 +195,8 @@ export class Stage {
   private pivotPickArmed = false;
   /** A completed pick must not leave a "drag" hint under the pointer. */
   private pivotHintSuppressed = false;
+  /** Last projected state, used to suppress the AABB rays while the pivot is off-screen. */
+  private pivotOffscreen = false;
   private pivotDragStart: { x: number; y: number; point: Vec3 } | undefined;
   private pivotPreview: Vec3 | undefined;
   private disposed = false;
@@ -275,7 +277,7 @@ export class Stage {
     this.pivotTag = tag;
     this.pivotHint = document.createElement('div');
     this.pivotHint.textContent = 'Drag to move · Shift locks an axis';
-    this.pivotHint.style.cssText = 'position:absolute;left:16px;top:30px;padding:5px 8px;border-radius:4px;background:rgba(8,12,16,.97);border:1px solid rgba(255,180,84,.55);color:#ffd9a0;font:12px/1.2 system-ui,sans-serif;white-space:nowrap;display:none';
+    this.pivotHint.style.cssText = 'position:absolute;left:26px;top:44px;padding:5px 8px;border-radius:4px;background:rgba(8,12,16,.96);border-left:2px solid #ffb454;color:#e6edf3;font:12px/1.2 system-ui,sans-serif;white-space:nowrap;display:none';
     this.pivotDegreesBadge = document.createElement('div');
     this.pivotDegreesBadge.style.cssText = 'position:absolute;left:28px;top:-36px;padding:3px 7px;border-radius:3px;background:rgba(8,20,24,.92);border:1px solid rgba(79,209,197,.55);color:#7ae0d5;font:12px/1.2 var(--mono,monospace);white-space:nowrap;display:none';
     this.pivotPickHint = document.createElement('div');
@@ -620,6 +622,7 @@ export class Stage {
     const view = point ? this.overlayView() : undefined;
     if (!point || !view) {
       this.pivotMarker.style.display = 'none';
+      this.pivotOffscreen = false;
       return;
     }
     // A pivot flung 10 km away lands behind the eye, where the normal screen
@@ -644,10 +647,12 @@ export class Stage {
     }
     if (!screen || !Number.isFinite(screen.x) || !Number.isFinite(screen.y)) {
       this.pivotMarker.style.display = 'none';
+      this.pivotOffscreen = false;
       return;
     }
     const offscreen =
       screen.x < 12 || screen.y < 12 || screen.x > view.width - 12 || screen.y > view.height - 12;
+    this.pivotOffscreen = offscreen;
     const ring = this.pivotMarker.querySelector('div') as HTMLDivElement | null;
     const clamped = {
       x: Math.max(12, Math.min(view.width - 12, screen.x)),
@@ -731,7 +736,14 @@ export class Stage {
 
   /** True when the GPU silhouette is being drawn for the selection. */
   get hasOutline(): boolean {
-    return this.outline.count > 0 && !(this.selection && this.suppressed.has(this.selection));
+    // A part flung kilometres away by a stray pivot projects its silhouette as
+    // a line across the whole viewport. The edge marker already explains where
+    // the pivot went; drawing that shell would look like a renderer fault.
+    return (
+      this.outline.count > 0 &&
+      !this.pivotOffscreen &&
+      !(this.selection && this.suppressed.has(this.selection))
+    );
   }
 
   /** Node ids currently suppressed. Read-only view for a tree. */
@@ -1181,7 +1193,24 @@ export class Stage {
 
   private isHidden(node: ScenegraphNode): boolean {
     const owner = this.ownerOf.get(node);
-    return owner !== undefined && this.suppressed.has(owner);
+    if (owner === undefined) return false;
+    if (this.suppressed.has(owner)) return true;
+
+    // A stray pivot can put a part kilometres outside the assembly. Such a
+    // triangle still enters the rasteriser and its clipped edge paints a long
+    // line across the viewport, which reads as a rendering fault. Skip models
+    // that are absurdly far from the assembly; the pivot marker already tells
+    // the operator where the part went.
+    const posed = this.baseLocal.get(owner);
+    const bounds = this.modelBounds;
+    if (!posed || !bounds) return false;
+    const centre = boundsCenter(bounds);
+    const radius = Math.max(1, boundsRadius(bounds) * 50);
+    return Math.hypot(
+      (posed[12] ?? 0) - centre[0],
+      (posed[13] ?? 0) - centre[1],
+      (posed[14] ?? 0) - centre[2],
+    ) > radius;
   }
 
   /**
@@ -1475,13 +1504,21 @@ export class Stage {
     this.sectionPlane.draw(renderPass);
     renderPass.end();
 
-    this.updateSelectionLocator();
     this.updatePivotMarker();
+    this.updateSelectionLocator();
     this.afterRender({ width, height });
   }
 
   /** Project the twelve world-AABB edges using the same camera as the canvas. */
   private updateSelectionLocator(): void {
+    // A flung part's AABB projects as a pair of long lines across the viewport.
+    // The edge marker already says where the pivot went; those rays only add
+    // noise and look like a rendering fault.
+    if (this.pivotOffscreen) {
+      this.selectionLayer.style.display = 'none';
+      this.selectionLabel.style.display = 'none';
+      return;
+    }
     const id = this.selection;
     const box = id && !this.suppressed.has(id) ? this.worldBox(id) : undefined;
     const view = box ? this.overlayView() : undefined;

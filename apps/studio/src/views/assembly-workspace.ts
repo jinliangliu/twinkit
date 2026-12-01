@@ -8,6 +8,8 @@
 import {
   anchorsOf,
   authoredAxisAngle,
+  countLabel,
+  formatCount,
   bumpVersion,
   clampKeyValue,
   isDescendant,
@@ -2056,7 +2058,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
             ? 'Add at least one part before exporting or publishing.'
             : blockedByPivot
               ? 'Restore the pivot in Joint, or use Focus part in the viewport. Local export stays available.'
-              : `${result.stats.nodes} nodes · ${result.stats.joints} joints · ${result.stats.bindings} bindings · ${result.stats.triangles} triangles`,
+              : `${countLabel(result.stats.nodes, 'node')} · ${countLabel(result.stats.joints, 'joint')} · ${countLabel(result.stats.bindings, 'binding')} · ${countLabel(result.stats.triangles, 'triangle')}`,
         }),
       ),
       el(
@@ -2067,7 +2069,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         kv('Bindings', String(result.stats.bindings)),
         kv('Keys', String(result.stats.motionKeys)),
         kv('Assets', String(result.stats.assets)),
-        kv('Triangles', String(result.stats.triangles)),
+        kv('Triangles', formatCount(result.stats.triangles)),
         kv('Units', 'm'),
       ),
     ];

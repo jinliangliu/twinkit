@@ -8,7 +8,9 @@ import {
   addAssetInstance,
   buildCatalog,
   bumpVersion,
+  countLabel,
   createDraft,
+  formatCount,
   describePreflight,
   fromDefinition,
   preflight,
@@ -99,4 +101,18 @@ test('serialized output re-parses and keeps a trailing newline', () => {
   assert.ok(text.endsWith('}\n'));
   assert.deepEqual(JSON.parse(text), result.definition);
   assert.deepEqual(preflight(fromDefinition(JSON.parse(text)), [valveManifest]).validation.issues, []);
+});
+
+
+test('human counts use thousands separators and agree on singular', () => {
+  assert.equal(formatCount(100382), '100,382');
+  assert.equal(countLabel(1, 'joint'), '1 joint');
+  assert.equal(countLabel(2, 'joint'), '2 joints');
+
+  const result = preflight(fromDefinition(valveDefinition), [valveManifest]);
+  assert.match(
+    describePreflight(result),
+    /ready: 4 nodes, 2 joints, 2 bindings, 48 triangles$/,
+    'the reference verdict keeps its plural wording',
+  );
 });
