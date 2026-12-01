@@ -22,6 +22,9 @@ apps/studio/public/library/
 # often under a vendor licence — keep them local. Commit deliberately if you
 # want a part to ship with the repo.
 assets/
+# Loose STEP files dropped in for a one-off conversion. Same rule as assets/:
+# they belong in private object storage, not in Git history.
+models/
 
 # Draco decoder, copied from @loaders.gl/draco by scripts/copy-draco-decoder.js
 apps/studio/public/draco/
