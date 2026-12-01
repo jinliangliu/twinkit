@@ -3127,15 +3127,35 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     });
     const shown = nodes.slice(0, 6);
     const rest = nodes.length - shown.length;
+    // Counted from the rows themselves, not from `selectedId`: a batch can be
+    // half out of the scene, and a button that says "Hide 7" when seven of them
+    // are already gone reads as a click that did nothing.
+    const outCount = nodes.filter((node) => hidden.has(node.id)).length;
+    const inCount = nodes.length - outCount;
+    // A removed node hands its children to its own parent; say how many before
+    // the click, because the document changes shape without the viewport moving.
+    const lifted = nodes.reduce((sum, node) => {
+      if (!parentIds.has(node.id)) return sum;
+      return sum + draft.nodes.filter(
+        (child) => child.parentId === node.id && !ids.includes(child.id),
+      ).length;
+    }, 0);
 
     const remove = button('Remove…', () => {}, 'danger');
     remove.addEventListener('click', () => {
       const count = ids.length;
+      const emphasis =
+        lifted > 0
+          ? `${count} ${count === 1 ? 'node leaves' : 'nodes leave'} the document, and ${lifted} ${lifted === 1 ? 'child moves' : 'children move'} up a level with them.`
+          : `${count} ${count === 1 ? 'node leaves' : 'nodes leave'} the document.`;
       confirmPopover({
         anchor: remove,
         title: `Remove ${count} ${count === 1 ? 'node' : 'nodes'}?`,
-        message:
-          'They leave the document, and the children of a removed node move up one level rather than going with it. Ctrl+Z brings the whole batch back in one step.',
+        message: emphasis,
+        detail:
+          outCount > 0
+            ? `${outCount} of them ${outCount === 1 ? 'is' : 'are'} already out of the scene, so the viewport will not change. Ctrl+Z brings the whole batch back in one step.`
+            : 'Ctrl+Z brings the whole batch back in one step.',
         confirmLabel: `Remove ${count}`,
         onConfirm: () => {
           // The selection is view state keyed by id; the ids are about to stop
@@ -3158,32 +3178,61 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
           text: parts === nodes.length ? ' selected' : ` selected · ${parts} parts, ${nodes.length - parts} modules`,
         }),
       ),
+    ];
+    lines.push(
       el(
         'ul',
         { class: 'multi-list' },
-        ...shown.map((node) => {
-          const { label, code } = idParts(node);
-          return el(
-            'li',
-            { title: node.id },
-            el('span', { class: 'multi-list-name', text: label }),
-            code ? el('code', { text: code }) : null,
-          );
-        }),
+        ...(() => {
+          // Grouped by parent without grouping the markup: the path is printed
+          // when it changes, so seven siblings show it once and a batch that
+          // spans two modules shows both. Repeating `ball_valve_2inch_flange_s150 ›`
+          // down seven rows is noise, and dropping it entirely would make the
+          // batch a column of hashes.
+          let lastParentId = '\u0000';
+          return shown.map((node) => {
+            const { label, code } = idParts(node);
+            const parentId = node.parentId ?? '';
+            const parent = parentId !== lastParentId && node.parentId ? byId.get(node.parentId) : undefined;
+            lastParentId = parentId;
+            return el(
+              'li',
+              { title: node.id },
+              parent
+                ? el('span', { class: 'multi-list-parent', text: `${idParts(parent).label} ›` })
+                : null,
+              el('span', { class: 'multi-list-name', text: label }),
+              code ? el('code', { text: code }) : null,
+            );
+          });
+        })(),
       ),
-    ];
+    );
     if (rest > 0) lines.push(el('p', { class: 'muted note', text: `and ${rest} more` }));
+
+    // Each button says how many it would move and refuses when that is none:
+    // "Hide 7" beside seven rows that are already gone is a click with no reply.
+    const hide = button(
+      inCount === 0 ? 'All out of the scene' : `Hide ${inCount} (H)`,
+      hideSelection,
+      'ghost',
+      'Take all of these out of the scene, keeping them in the document',
+    );
+    hide.disabled = inCount === 0;
+    const show = button(
+      outCount === 0 ? 'All in the scene' : `Show ${outCount}`,
+      showSelection,
+      'ghost',
+      'Bring back whichever of these are out of the scene',
+    );
+    show.disabled = outCount === 0;
+
     lines.push(
-      el(
-        'div',
-        { class: 'button-row' },
-        button(`Hide ${nodes.length} (H)`, hideSelection, 'ghost', 'Take all of these out of the scene, keeping them in the document'),
-        button('Show these', showSelection, 'ghost', 'Bring back whichever of these are out of the scene'),
-      ),
+      el('div', { class: 'button-row' }, hide, show),
       el('div', { class: 'button-row is-destructive' }, remove),
       el('p', {
         class: 'muted note',
-        text: 'Joint, pivot and anchors belong to one part. Pick a single row to edit them.',
+        text: 'Position, rotation, joint and anchors belong to one part. Pick a single row to edit them.',
       }),
     );
 

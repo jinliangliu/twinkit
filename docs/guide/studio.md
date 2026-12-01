@@ -37,7 +37,12 @@ on screen. The batch is drawn with a teal bar on the left edge, and the row the 
 the solid wash and stays the active one — a shift-range of forty bolts still has one of them "current".
 While more than one row is picked, the inspector puts the per-part sections away (a joint, a pivot and
 a pair of anchors are single-part edits) and answers for the set instead: how many, which six, `Hide N`,
-`Show these`, and `Remove…` behind a confirmation. Forty removals are **one** undo step.
+`Show these`, and `Remove…` behind a confirmation. Forty removals are **one** undo step. The buttons
+count what they would actually move and refuse when that is nothing, so `Hide` cannot be clicked on a
+batch that is already out of the scene. The confirmation says how many children will move up a level
+(removing a node never removes its contents) and whether the viewport will even change — and the click
+that dismisses it is swallowed, so a stray click cannot close one destructive question and land on
+another one behind it.
 In the viewport, clicking a part
 selects it and hovering marks it as clickable; the test is a ray against each part's world bounding
 box, which is enough to pick a part but not to measure one. The selected part is redrawn as an

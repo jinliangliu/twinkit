@@ -21,7 +21,10 @@ export interface ConfirmOptions {
   anchor: HTMLElement;
   /** One line naming the action, so the question reads as a question. */
   title: string;
+  /** The consequence, in one sentence. This is the line that has to be read. */
   message: string;
+  /** Smaller print: the way back, or a caveat that only some readers need. */
+  detail?: string;
   confirmLabel: string;
   onConfirm(): void;
 }
@@ -43,6 +46,7 @@ export function confirmPopover(options: ConfirmOptions): void {
     { class: 'confirm-popover', role: 'alertdialog', 'aria-modal': 'false', 'aria-label': options.title },
     el('strong', { class: 'confirm-title', text: options.title }),
     el('p', { class: 'confirm-message', text: options.message }),
+    options.detail ? el('p', { class: 'confirm-detail', text: options.detail }) : null,
     el('div', { class: 'confirm-actions' }, cancel, confirm),
   );
 
@@ -58,7 +62,32 @@ export function confirmPopover(options: ConfirmOptions): void {
   };
 
   function onPointerDown(event: PointerEvent): void {
-    if (!popover.contains(event.target as Node)) close();
+    if (popover.contains(event.target as Node)) return;
+    // The click that dismisses the question must not also answer a different
+    // one. Without this, a stray click 40 px below "Remove 7" closes this
+    // popover and lands on "Delete document" behind it — two destructive
+    // questions in one gesture, the second one unasked for.
+    event.preventDefault();
+    event.stopPropagation();
+    swallowNextClick();
+    close();
+  }
+
+  /**
+   * Eat the click that follows a dismissing pointerdown.
+   *
+   * `pointerdown` and `click` are separate events: stopping the first does not
+   * stop the second, and the second is what runs the button underneath. Exactly
+   * one click is swallowed, and it is forgotten after a moment in case the
+   * gesture ended in a drag instead.
+   */
+  function swallowNextClick(): void {
+    const handler = (event: MouseEvent): void => {
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    window.addEventListener('click', handler, { capture: true, once: true });
+    window.setTimeout(() => window.removeEventListener('click', handler, { capture: true }), 600);
   }
 
   function onKey(event: KeyboardEvent): void {
@@ -74,6 +103,7 @@ export function confirmPopover(options: ConfirmOptions): void {
   }
 
   cancel.addEventListener('click', close);
+
   confirm.addEventListener('click', () => {
     // `close` first: `onConfirm` may remove the anchor (deleting a document
     // re-renders the header), and a teardown that focuses a detached element
@@ -92,7 +122,9 @@ export function confirmPopover(options: ConfirmOptions): void {
   window.addEventListener('scroll', close, { capture: true, passive: true });
   window.addEventListener('resize', close);
   dismissOpen = close;
-  confirm.focus();
+  // Cancel, not confirm: this popover opens under a pointer that has just
+  // clicked a delete, and Enter on the default focus must not finish the job.
+  cancel.focus();
 }
 
 /**
