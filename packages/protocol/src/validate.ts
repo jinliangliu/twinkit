@@ -147,8 +147,50 @@ export function validateAssemblyDefinition(value: unknown): ValidationReport {
   }
 
   validateMotion(value['motion'], ids, out);
+  validateSite(value['site'], out);
 
   return out.report();
+}
+
+/**
+ * A site is four numbers, and three of them have a range that is a fact about
+ * the planet rather than a preference. A latitude of 91 is not a strictness
+ * question — it is a place that does not exist, and letting it through means
+ * the trig downstream returns something that looks like a position.
+ */
+function validateSite(value: unknown, out: IssueCollector): void {
+  if (value === undefined) return;
+  if (!isObject(value)) {
+    out.add('site', 'expected-object', 'site must be a JSON object when present.');
+    return;
+  }
+
+  for (const key of Object.keys(value)) {
+    if (key !== 'latitude' && key !== 'longitude' && key !== 'height' && key !== 'heading') {
+      out.add(`site.${key}`, 'unknown-field', `site has no field "${key}".`);
+    }
+  }
+
+  const latitude = value['latitude'];
+  if (!isNumber(latitude) || latitude < -90 || latitude > 90) {
+    out.add('site.latitude', 'invalid-latitude', 'site.latitude must be a number in [-90, 90].');
+  }
+
+  const longitude = value['longitude'];
+  if (!isNumber(longitude) || longitude < -180 || longitude > 180) {
+    out.add('site.longitude', 'invalid-longitude', 'site.longitude must be a number in [-180, 180].');
+  }
+
+  if (!isNumber(value['height'])) {
+    out.add('site.height', 'invalid-height', 'site.height must be a finite number of metres.');
+  }
+
+  const heading = value['heading'];
+  // 360 is refused rather than wrapped: the contract says [0, 360), so a
+  // document that says 360 is one nobody can round-trip without a rewrite.
+  if (!isNumber(heading) || heading < 0 || heading >= 360) {
+    out.add('site.heading', 'invalid-heading', 'site.heading must be a bearing in [0, 360).');
+  }
 }
 
 const EASINGS = new Set(['linear', 'ease-in', 'ease-out', 'ease-in-out', 'step']);

@@ -31,6 +31,30 @@ A strip under the tree is the key to the two dots at the end of a row — amber 
 the action sequence, green for one bound to a telemetry signal — and carries their counts, so it says
 what they mean and whether the document has any. It hides itself when it has neither.
 
+**Site** puts the assembly on the Earth: latitude, longitude, height above the WGS84 ellipsoid, and a
+heading. The heading is a **bearing** — the direction the scene's -Z axis faces, measured clockwise
+from true north, the number a compass reads. A site is optional; a document without one is a model on
+a workbench, and nothing authored before the plant was surveyed becomes invalid because the field
+exists.
+
+There is no submit button and no "add a site" step: typing into an empty field is how you leave "does
+not have one", and a field saves when it loses focus or takes Enter. **Nothing is written until all
+four parse.** A half-filled form stores nothing, because a document with a latitude and a stale
+longitude is worse than an unplaced one — it looks placed. A value off the planet is refused with the
+reason and the field marked, rather than clamped: 91° clamped to 90° puts the plant on the pole and
+reads as a success.
+
+The word beside the section title is the receipt — `not placed`, `invalid`, `placed` — since a form
+with no button otherwise gives no sign that anything happened. Under the fields, `Front (−Z) faces SE`
+says what the heading *means*: the number is already in the field above, and repeating it would be the
+second time the same fact is printed. The viewport agrees, with one needle on the floor pointing at
+true north and an `N` at its tip — the only thing in the scene whose world direction a site changes.
+Nothing else moves: a site says where the assembly stands, not how its parts are arranged.
+
+Note that the overhead view looks down the scene's -Y with the scene's -Z towards the top of the
+screen, so north is wherever the needle points, not necessarily up. That is the CAD convention, not a
+map's. Clearing a site is an ordinary undoable edit, and it takes the needle away with it.
+
 **A selection is more than one row when you say so.** A plain click replaces it; `Ctrl`/`⌘`+click adds
 or drops one row; `Shift`+click takes the run between the anchor and the row, in the order the rows are
 on screen. The batch is drawn with a teal bar on the left edge, and the row the inspector edits keeps

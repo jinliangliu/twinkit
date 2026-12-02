@@ -63,6 +63,15 @@ function stageFixture() {
     explodeModeValue: 'parts',
     usePartColors: false,
     ground: { setBounds(bounds) { this.bounds = structuredClone(bounds); } },
+    // The north needle is drawn, not measured: this fixture only needs the
+    // call to land, so it records the last arguments it was handed.
+    northMarker: {
+      set(bounds, north) {
+        this.bounds = structuredClone(bounds);
+        this.north = north;
+      },
+    },
+    north: undefined,
     outline: { clear() {}, set() {} },
   });
 }

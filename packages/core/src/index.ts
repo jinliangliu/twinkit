@@ -21,6 +21,7 @@ export interface SceneNode {
 }
 
 export * from './assets.js';
+export * from './geo.js';
 export * from './joint-controller.js';
 export * from './motion.js';
 export * from './pose.js';

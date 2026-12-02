@@ -41,7 +41,7 @@ import {
   type SnapResult,
 } from '@twinkit/authoring';
 import { findAssetNode } from '@twinkit/core';
-import { parseAssemblyDefinition, type MotionEasing, type MotionLoop } from '@twinkit/protocol';
+import { parseAssemblyDefinition, type MotionEasing, type MotionLoop, type Site } from '@twinkit/protocol';
 
 import type { LibraryAsset } from './library.js';
 
@@ -397,6 +397,17 @@ export class StudioStore {
 
   setMeta(patch: { assemblyId?: string; version?: string }): void {
     this.workspace.setMeta(patch);
+    this.sync();
+  }
+
+  /**
+   * Place the document on the Earth, or take it off the map.
+   *
+   * Throws on an off-planet value rather than returning false: the caller is a
+   * form, and a form needs the sentence to put under the field.
+   */
+  setSite(site: Site | undefined): void {
+    this.workspace.setSite(site);
     this.sync();
   }
 

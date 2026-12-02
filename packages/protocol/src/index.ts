@@ -50,10 +50,36 @@ export interface AssemblyNode {
   constraints?: Constraint[];
 }
 
+/**
+ * Where the assembly is, on the Earth.
+ *
+ * Optional by design: a document without one is a model on a workbench, which
+ * is what every document authored before the plant was surveyed is. The moment
+ * a site exists, every node's transform is read as *site local* — metres in a
+ * frame whose origin is this point and whose -Z axis points along `heading`.
+ *
+ * `heading` is a bearing: 0 is north, 90 is east, measured clockwise. The
+ * geo module in `@twinkit/core` is what turns the four numbers into matrices;
+ * nothing in the protocol layer does trigonometry, so the contract stays a
+ * contract.
+ */
+export interface Site {
+  /** Degrees, -90 to 90. */
+  latitude: number;
+  /** Degrees, -180 to 180. */
+  longitude: number;
+  /** Metres above the WGS84 ellipsoid, which is what a surveyor reports. */
+  height: number;
+  /** True bearing of the scene's -Z axis, degrees in [0, 360). */
+  heading: number;
+}
+
 export interface AssemblyDefinition {
   assemblyId: string;
   version: string;
   nodes: AssemblyNode[];
+  /** Where the assembly stands. Omitted for a model that is not placed. */
+  site?: Site;
   /**
    * Optional motion clip: a timeline that drives joint values. A definition
    * without one is a static assembly, which is why this is optional.

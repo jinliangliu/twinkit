@@ -58,6 +58,15 @@ export const STAGE_LINE_COLOR: readonly [number, number, number] = [0.45, 0.58, 
 /** The world axes through the origin, in the CAD convention: X red, Z blue. */
 export const STAGE_AXIS_X_COLOR: readonly [number, number, number] = [0.86, 0.47, 0.47];
 export const STAGE_AXIS_Z_COLOR: readonly [number, number, number] = [0.45, 0.58, 0.93];
+/**
+ * The north needle on the floor.
+ *
+ * Off-white, like chalk on a drawing, and deliberately not one of the scene's
+ * semantic colours: amber already means "unsaved", "warning" and "out of the
+ * scene" in this tool, and a compass bearing is none of those. It still has to
+ * beat the cool grey grid it lies on, which a neutral is enough to do.
+ */
+export const STAGE_NORTH_COLOR: readonly [number, number, number] = [0.93, 0.91, 0.84];
 
 /**
  * Part colours, in sRGB.

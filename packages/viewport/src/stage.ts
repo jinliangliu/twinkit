@@ -32,6 +32,7 @@ import {
   boundsRadius,
   explodeOffsets,
   findAssetNode,
+  northInScene,
   obliqueNearPlane,
   sectionPlaneInView,
   sectionPlanePosition,
@@ -47,6 +48,7 @@ import { loadViewportAsset, type LoadedAsset, type ViewportAsset } from './asset
 import { FOV, FIT_MARGIN, fitDistance, OrbitCamera, type OrbitState, type StandardView } from './camera.js';
 import { createRenderDevice, type Backend } from './device.js';
 import { partColor, partIndex, pixelScale, STAGE_CLEAR_COLOR, STAGE_LIGHTING } from './look.js';
+import { NorthMarker } from './north-marker.js';
 import { SelectionOutline } from './outline.js';
 import { SectionPlane } from './section-plane.js';
 import { projectOnScreen, rayBox, subtreeBounds, transformBox, viewRay, type WorldBox } from './picking.js';
@@ -122,6 +124,10 @@ export class Stage {
 
   private readonly loop: AnimationLoop;
   private readonly outline: SelectionOutline;
+  private readonly northMarker: NorthMarker;
+  /** Where true north lies in scene space, or undefined while unplaced. */
+  private north: Vec3 | undefined;
+  private readonly northTag: HTMLDivElement;
   private readonly sectionPlane: SectionPlane;
   private readonly ground: StageGround;
   private readonly camera = new OrbitCamera();
@@ -231,6 +237,7 @@ export class Stage {
     }
 
     this.outline = new SelectionOutline(device);
+    this.northMarker = new NorthMarker(device);
     this.sectionPlane = new SectionPlane(device);
     this.ground = new StageGround(device);
 
@@ -318,7 +325,18 @@ export class Stage {
       this.onPivotRecover?.();
     });
     this.pivotMarker.append(this.pivotGuide, ring, crossH, crossV, tag, this.pivotHint, this.pivotDegreesBadge, this.pivotRecover);
-    this.element.append(this.selectionLayer, this.selectionLabel, this.pivotMarker, this.pivotPickHint);
+    // The site's north label: one character, deliberately a DOM node rather
+    // than geometry, because a letter drawn from triangles is unreadable at
+    // every zoom level except the one it was authored for.
+    this.northTag = document.createElement('div');
+    this.northTag.className = 'north-tag';
+    this.northTag.textContent = 'N';
+    this.northTag.style.cssText =
+      'position:absolute;transform:translate(-50%,-50%);pointer-events:none;z-index:2;' +
+      'padding:1px 5px;border-radius:3px;background:rgba(10,14,18,.82);' +
+      'border:1px solid rgba(237,232,214,.28);' +
+      'color:#ede8d6;font:600 11px/1.25 var(--mono,monospace);letter-spacing:.6px;display:none';
+    this.element.append(this.selectionLayer, this.selectionLabel, this.pivotMarker, this.northTag, this.pivotPickHint);
     this.attachInput();
 
     this.loop = new AnimationLoop({
@@ -614,6 +632,32 @@ export class Stage {
   }
 
   /** Bring the pivot marker up to date for this frame. */
+  /**
+   * Put the "N" at the tip of the needle.
+   *
+   * Cheap enough to run every frame and it has to be: the tag is the only part
+   * of the marker that can go behind the camera, and a label left at its last
+   * on-screen position would point at nothing.
+   */
+  private updateNorthTag(): void {
+    const point = this.northMarker.labelPoint(this.north);
+    const view = point ? this.overlayView() : undefined;
+    const screen = point && view ? this.project(view, point) : undefined;
+    if (!view || !screen || !Number.isFinite(screen.x) || !Number.isFinite(screen.y)) {
+      this.northTag.style.display = 'none';
+      return;
+    }
+    // Held inside the viewport. A needle tip can leave the canvas on an oblique
+    // camera, and an unclamped label lands on top of whichever panel is beside
+    // it — pointing at north from the middle of the scene tree.
+    const margin = 14;
+    const x = Math.max(margin, Math.min(view.width - margin, screen.x));
+    const y = Math.max(margin, Math.min(view.height - margin, screen.y));
+    this.northTag.style.display = '';
+    this.northTag.style.left = `${x}px`;
+    this.northTag.style.top = `${y}px`;
+  }
+
   private updatePivotMarker(): void {
     const point = this.pivotPreview ?? this.pivotPoint;
     const view = point ? this.overlayView() : undefined;
@@ -977,6 +1021,19 @@ export class Stage {
   }
 
   /** Turn the section plane on/off or move it. Clearing it restores the view. */
+  /**
+   * Say where the assembly stands on the Earth, so the floor can show north.
+   *
+   * Takes a heading rather than a site: the renderer has no business knowing
+   * about latitude. `undefined` means the document is not placed, and the
+   * needle goes away — an unplaced model has no north, and drawing one anyway
+   * would be inventing an orientation nobody authored.
+   */
+  setSite(heading: number | undefined): void {
+    this.north = heading === undefined ? undefined : northInScene(heading);
+    this.refreshNorth();
+  }
+
   setSection(patch: Partial<SectionState>): void {
     this.section = { ...this.section, ...patch };
     this.onSectionChange?.(this.sectionState);
@@ -1028,9 +1085,11 @@ export class Stage {
     void this.loop.stop();
     this.release();
     this.ground.destroy();
+    this.northMarker.destroy();
     this.sectionPlane.destroy();
     this.selectionLayer.remove();
     this.selectionLabel.remove();
+    this.northTag.remove();
     this.pivotMarker.remove();
     this.pivotRecover.remove();
     this.pivotPickHint.remove();
@@ -1240,6 +1299,18 @@ export class Stage {
     // The floor follows the explosion — a part pushed down must not go through
     // it — but not a live pose; see `setNodeMatrix`.
     this.ground.setBounds(this.visibleBounds() ?? this.modelBounds);
+    this.refreshNorth();
+  }
+
+  /**
+   * Lay the north needle out for the current bounds and site.
+   *
+   * Sits next to the floor because it is the same surface: the needle is an
+   * annotation on the ground plane, and a needle floating at the model's centre
+   * would read as part of the assembly.
+   */
+  private refreshNorth(): void {
+    this.northMarker.set(this.visibleBounds() ?? this.modelBounds, this.north);
   }
 
   private place(nodeId: string, base: Matrix4): void {
@@ -1599,6 +1670,7 @@ export class Stage {
     const canvas = canvasContext.canvas;
     const cssHeight = canvas instanceof HTMLCanvasElement ? canvas.clientHeight : height;
     this.ground.update(viewProjection, eye, pixelScale(FOV, cssHeight));
+    this.northMarker.update(viewProjection);
     this.sectionPlane.update(viewProjection, this.modelBounds, this.section);
 
     const framebuffer = canvasContext.getCurrentFramebuffer({ depthStencilFormat: 'depth24plus' });
@@ -1609,9 +1681,11 @@ export class Stage {
     });
     // After the scene: the shell reads the depth the models just wrote.
     if (this.hasOutline) this.outline.draw(renderPass);
+    this.northMarker.draw(renderPass);
     this.sectionPlane.draw(renderPass);
     renderPass.end();
 
+    this.updateNorthTag();
     this.updatePivotMarker();
     this.updateSelectionLocator();
     this.afterRender({ width, height });
