@@ -71,10 +71,12 @@ Because `ScenegraphNode.rotation` holds Euler angles, the joint solver writes a 
 
 ### Macro / micro dual-engine handoff
 
-**Status: not implemented — P2.** The steps below describe the intended contract; no CesiumJS layer ships today.
+**Status: coordinate contract implemented; CesiumJS layer not shipped.**
+
+`@twinkit/runtime` converts a WGS84 origin into the scene→ECEF matrix and back (`sceneToEcefMatrix`, `ecefToSceneMatrix`, `parseGeodeticOrigin`). The origin is deployment configuration, not a document field, so definitions stay location-free. Drawing the macro view is still P2.
 
 1. **Macro:** CesiumJS renders tilted photogrammetry, 3D Tiles and the plant network.
-2. **Locate:** Each twin publishes an ENU (East-North-Up) anchor relative to its parent geodetic position.
+2. **Locate:** The deployment supplies each twin's WGS84 origin — latitude, longitude, height above the ellipsoid, and a heading that is a *bearing*: the direction the scene's -Z axis faces, clockwise from true north.
 3. **Transition:** On camera approach, the runtime builds an ENU-to-local transform matrix and aligns the TwinKit scene origin with the Cesium camera frame.
 4. **Micro:** The WebGPU viewport takes over rendering of the equipment; the Cesium layer stays as a background or is suspended when fully zoomed in.
 

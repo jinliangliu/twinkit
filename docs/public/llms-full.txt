@@ -264,7 +264,7 @@ Both contracts are guarded at runtime: duplicate node ids, dangling `parentId`, 
 - **P1 — Selection and placement:** done. Click-to-select in the viewport and anchor snapping over manifest anchors (derived from bounds, or supplied with `--anchors`). Extracting real mating faces from STEP still needs a CAD kernel.
 - **P2 — pressure field (done):** WebGPU compute IDW interpolation with a Web Worker CPU fallback, plus Studio's Field tool that projects the result as a colour grid. It is an interpolation preview, not CFD, and is never written to the document. At 4096 samples × 65536 queries the Worker path measured 1182 ms with a 6.3 ms longest main-thread gap.
 - **P2 — flow field (done):** Vector IDW interpolation with the same WebGPU compute / Worker CPU fallback, rendered as projected arrows in Studio. The Field tool switches between Scalar (pressure, Pa) and Vector (velocity, m/s); both share the core IDW primitives and the rail panel.
-- **P2 — remaining:** CesiumJS macro/micro handoff.
+- **P2 — georeference contract (done):** `@twinkit/runtime` resolves a WGS84 origin into the scene→ECEF matrix and back, so an ECEF host can draw the same definition on the planet. The origin is deployment configuration, not a document field: definitions stay location-free. Rendering the macro view with CesiumJS is still open.
 
 ## License
 
@@ -1463,7 +1463,7 @@ The workspace uses pnpm workspaces. Dependency direction is strictly `apps → r
 
 TwinKit uses **luma.gl** with **WebGPU** instead of a traditional WebGL-only stack.
 
-- Compute shaders process high-volume sensor streams before they reach the scene graph.
+- Compute shaders currently interpolate field previews (pressure in Pa, velocity in m/s) over a grid; processing high-volume telemetry streams in compute is still a P2 goal. Telemetry itself enters through the runtime, never through the renderer.
 - `InstancedMesh` renders repeated parts such as bolts, valves and sensors without a draw call per instance.
 - The target for large repeated assemblies is 120 FPS on supported desktop GPUs; WebGL fallback is a compatibility target, not the performance baseline.
 
@@ -1475,8 +1475,12 @@ Because `ScenegraphNode.rotation` holds Euler angles, the joint solver writes a 
 
 ### Macro / micro dual-engine handoff
 
+**Status: coordinate contract implemented; CesiumJS layer not shipped.**
+
+`@twinkit/runtime` converts a WGS84 origin into the scene→ECEF matrix and back (`sceneToEcefMatrix`, `ecefToSceneMatrix`, `parseGeodeticOrigin`). The origin is deployment configuration, not a document field, so definitions stay location-free. Drawing the macro view is still P2.
+
 1. **Macro:** CesiumJS renders tilted photogrammetry, 3D Tiles and the plant network.
-2. **Locate:** Each twin publishes an ENU (East-North-Up) anchor relative to its parent geodetic position.
+2. **Locate:** The deployment supplies each twin's WGS84 origin — latitude, longitude, height above the ellipsoid, and a heading that is a *bearing*: the direction the scene's -Z axis faces, clockwise from true north.
 3. **Transition:** On camera approach, the runtime builds an ENU-to-local transform matrix and aligns the TwinKit scene origin with the Cesium camera frame.
 4. **Micro:** The WebGPU viewport takes over rendering of the equipment; the Cesium layer stays as a background or is suspended when fully zoomed in.
 

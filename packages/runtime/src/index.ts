@@ -208,6 +208,8 @@ export class TwinRuntime {
 // Telemetry transport lives in its own module; re-exported so `@twinkit/runtime`
 // is the single import a host application needs.
 export * from './telemetry.js';
+// The macro/micro coordinate contract: WGS84 site → scene → ECEF, and back.
+export * from './georeference.js';
 // Hosts may need the same deterministic sampling the Studio preview uses
 // (for example a twin service broadcasting a published clip). Keep one math
 // implementation instead of re-deriving motion in every process.
