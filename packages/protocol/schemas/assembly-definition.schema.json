@@ -18,42 +18,9 @@
     "nodes": {
       "type": "array",
       "items": { "$ref": "#/$defs/node" }
-    },
-    "site": {
-      "description": "Where the assembly stands on the Earth. Omitted for a model that is not placed.",
-      "$ref": "#/$defs/site"
     }
   },
   "$defs": {
-    "site": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["latitude", "longitude", "height", "heading"],
-      "properties": {
-        "latitude": {
-          "description": "Degrees north of the equator, WGS84.",
-          "type": "number",
-          "minimum": -90,
-          "maximum": 90
-        },
-        "longitude": {
-          "description": "Degrees east of the prime meridian, WGS84.",
-          "type": "number",
-          "minimum": -180,
-          "maximum": 180
-        },
-        "height": {
-          "description": "Metres above the WGS84 ellipsoid, as a surveyor reports it.",
-          "type": "number"
-        },
-        "heading": {
-          "description": "True bearing of the scene's -Z axis, degrees clockwise from north.",
-          "type": "number",
-          "minimum": 0,
-          "exclusiveMaximum": 360
-        }
-      }
-    },
     "vec3": {
       "type": "array",
       "items": { "type": "number" },

@@ -17,7 +17,6 @@
  */
 import {
   axisAngleToQuaternion,
-  checkSite,
   composeLocalMatrix,
   conjugateQuaternion,
   findAssetNode,
@@ -26,7 +25,7 @@ import {
   quaternionToAxisAngle,
   rotateVectorByQuaternion,
 } from '@twinkit/core';
-import type { AssemblyDefinition, Constraint, ConstraintType, MotionClip, Quat, Site, Vec3 } from '@twinkit/protocol';
+import type { AssemblyDefinition, Constraint, ConstraintType, MotionClip, Quat, Vec3 } from '@twinkit/protocol';
 
 import type { CatalogEntry, CatalogPart } from './catalog.js';
 
@@ -57,13 +56,6 @@ export interface AssemblyDraft {
   assemblyId: string;
   version: string;
   nodes: DraftNode[];
-  /**
-   * Where the assembly stands, once someone has surveyed it. Absent for a model
-   * that is still on the workbench: every document authored before the plant
-   * was located has no site, and none of them becomes invalid because this
-   * field exists.
-   */
-  site?: Site;
   /**
    * Preset action sequence. Absent for a static assembly; the editor creates it
    * on the first keyframe so an empty document never claims to be animated.
@@ -474,34 +466,6 @@ export function setPosition(draft: AssemblyDraft, nodeId: string, position: Vec3
   return node;
 }
 
-/**
- * Place the assembly on the Earth, or take it back off the map.
- *
- * A value outside the planet is refused rather than clamped. Clamping 91° to
- * 90° would put the plant on the pole, which reads as a successful edit and is
- * a continent away from where the operator meant to put it.
- *
- * The numbers are stored as typed. The rest of the draft rounds to six decimals
- * to keep exported JSON readable, but six decimals of latitude is 11 cm — an
- * order of magnitude coarser than a survey, and this is the one field where the
- * value *is* the measurement rather than a design intent.
- */
-export function setSite(draft: AssemblyDraft, site: Site | undefined): AssemblyDraft {
-  if (!site) {
-    delete draft.site;
-    return draft;
-  }
-  const problem = checkSite(site)[0];
-  if (problem) throw new Error(problem.message);
-  draft.site = {
-    latitude: site.latitude,
-    longitude: site.longitude,
-    height: site.height,
-    heading: site.heading,
-  };
-  return draft;
-}
-
 /** Apply an absolute authored rotation as axis + degrees. */
 export function setRotation(draft: AssemblyDraft, nodeId: string, axis: Vec3, degrees: number): DraftNode {
   const node = requireNode(draft, nodeId);
@@ -643,7 +607,6 @@ export function toDefinition(draft: AssemblyDraft): AssemblyDefinition {
     ...(draft.motion?.tracks.some((track) => track.keys.length > 0)
       ? { motion: cloneClip(draft.motion) }
       : {}),
-    ...(draft.site ? { site: { ...draft.site } } : {}),
   };
 }
 
@@ -652,7 +615,6 @@ export function fromDefinition(definition: AssemblyDefinition): AssemblyDraft {
   return {
     assemblyId: definition.assemblyId,
     version: definition.version,
-    ...(definition.site ? { site: { ...definition.site } } : {}),
     ...(definition.motion ? { motion: cloneClip(definition.motion) } : {}),
     nodes: definition.nodes.map((node) => {
       const constraint = node.constraints?.find((item) => item.type !== 'fixed') ?? node.constraints?.[0];

@@ -16,10 +16,10 @@
  *
  * DOM-free and storage-free: the caller decides where `toJSON()` goes.
  */
-import { createDraft, fromDefinition, setSite as applySite, toDefinition, type AssemblyDraft } from './draft.js';
+import { createDraft, fromDefinition, toDefinition, type AssemblyDraft } from './draft.js';
 import { DraftHistory } from './history.js';
 import { serializeDefinition } from './publish.js';
-import { parseAssemblyDefinition, type AssemblyDefinition, type Site } from '@twinkit/protocol';
+import { parseAssemblyDefinition, type AssemblyDefinition } from '@twinkit/protocol';
 
 export interface WorkspaceDocument {
   /** Stable within the workspace; never shown to the user. */
@@ -288,18 +288,6 @@ export class Workspace {
     this.edit(patch.assemblyId === undefined ? 'Set version' : 'Rename document', (draft) => {
       if (uniqueName !== undefined) draft.assemblyId = uniqueName;
       if (patch.version !== undefined) draft.version = patch.version.trim() || draft.version;
-    });
-  }
-
-  /**
-   * Place the active document on the Earth, or take it off the map.
-   *
-   * Undoable like any other edit, and refused whole: a half-written site would
-   * put a plant at an impossible latitude with a real longitude.
-   */
-  setSite(site: Site | undefined): void {
-    this.edit(site ? 'Set site' : 'Clear site', (draft) => {
-      applySite(draft, site);
     });
   }
 

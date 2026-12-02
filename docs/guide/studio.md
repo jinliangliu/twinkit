@@ -31,30 +31,6 @@ A strip under the tree is the key to the two dots at the end of a row — amber 
 the action sequence, green for one bound to a telemetry signal — and carries their counts, so it says
 what they mean and whether the document has any. It hides itself when it has neither.
 
-**Site** puts the assembly on the Earth: latitude, longitude, height above the WGS84 ellipsoid, and a
-heading. The heading is a **bearing** — the direction the scene's -Z axis faces, measured clockwise
-from true north, the number a compass reads. A site is optional; a document without one is a model on
-a workbench, and nothing authored before the plant was surveyed becomes invalid because the field
-exists.
-
-There is no submit button and no "add a site" step: typing into an empty field is how you leave "does
-not have one", and a field saves when it loses focus or takes Enter. **Nothing is written until all
-four parse.** A half-filled form stores nothing, because a document with a latitude and a stale
-longitude is worse than an unplaced one — it looks placed. A value off the planet is refused with the
-reason and the field marked, rather than clamped: 91° clamped to 90° puts the plant on the pole and
-reads as a success.
-
-The word beside the section title is the receipt — `not placed`, `invalid`, `placed` — since a form
-with no button otherwise gives no sign that anything happened. Under the fields, `Front (−Z) faces SE`
-says what the heading *means*: the number is already in the field above, and repeating it would be the
-second time the same fact is printed. The viewport agrees, with one needle on the floor pointing at
-true north and an `N` at its tip — the only thing in the scene whose world direction a site changes.
-Nothing else moves: a site says where the assembly stands, not how its parts are arranged.
-
-Note that the overhead view looks down the scene's -Y with the scene's -Z towards the top of the
-screen, so north is wherever the needle points, not necessarily up. That is the CAD convention, not a
-map's. Clearing a site is an ordinary undoable edit, and it takes the needle away with it.
-
 **A selection is more than one row when you say so.** A plain click replaces it; `Ctrl`/`⌘`+click adds
 or drops one row; `Shift`+click takes the run between the anchor and the row, in the order the rows are
 on screen. The batch is drawn with a teal bar on the left edge, and the row the inspector edits keeps
@@ -145,7 +121,7 @@ the inspector readout is always visible, and the dashed line and its value appea
 The line is hidden while the model is exploded, because its endpoints are authored positions and the
 parts are no longer there. All lengths are shown in metres, the protocol unit.
 
-**Section** (`S`) and **Explode** (`E`) live as two icons in the left rail. Hovering an icon brings its
+**Section** (`S`), **Explode** (`E`) and **Pressure** (`P`) live as icons in the left rail. Hovering an icon brings its
 fly-out beside it — no click to see the controls — and clicking the icon turns the tool on or off; the
 fly-out stays while the tool is on. The panel says `On` or `Off`, and the readout and slider dim while
 the tool is off. Section cuts with an axis-aligned plane: the slider moves it through the model, the
@@ -163,6 +139,20 @@ geometry is hollow, because a mesh has no surface where it was sliced. Explode h
 Both are presentation state: the draft, the published document and the twin never see them. They use
 the same maths as the viewer (`@twinkit/core` presentation helpers), so a cut designed here looks the
 same to an operator.
+
+**Pressure** (`P`) is a third rail tool, but unlike Section and Explode it does not change the document or
+the twin. Its fly-out starts with four sample positions derived from the assembled bounding box; replace
+them with a JSON array of `{ "position": [x, y, z], "pressure": Pa }` in world metres, choose a grid
+(8³–32³), set overlay alpha, then press **Compute**. The panel computes IDW-interpolated values on a
+cubic grid inside the visible bounds with WebGPU when available and a Web Worker CPU fallback otherwise
+(environments without `Worker` keep the chunked main-thread path);
+it is a **visualisation preview, not CFD**, and it is never published. The result appears as projected
+dots over the assembly. A persistent strip at the bottom of the viewport keeps the colour scale,
+pressure range, point count and backend visible after the panel closes, with a **Hide field** button;
+click the Field icon or press `P` to show it again. The overlay hides while computing, while the model
+is exploded, and when cleared. Dense grids are subsampled for display only — the computed result keeps
+every query. `×` closes the fly-out without changing the field; **Clear** removes the overlay and briefly
+confirms it at the bottom of the viewport.
 
 **Undo/redo** covers every draft edit — adding and removing parts, reparenting, numeric fields, joint
 settings, and opening a document. `Ctrl+Z` steps back, `Ctrl+Shift+Z` (or `Ctrl+Y`) steps forward, and

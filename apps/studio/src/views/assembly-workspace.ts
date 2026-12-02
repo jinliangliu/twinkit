@@ -25,16 +25,14 @@ import {
 import type { ConstraintKind, DraftNode } from '@twinkit/authoring';
 import {
   axisAngleToQuaternion,
-  checkSite,
   conjugateQuaternion,
-  normalizeHeading,
   rotateVectorByQuaternion,
   sampleMotionClip,
   summarizeHidden,
 } from '@twinkit/core';
 import type { HiddenSummary } from '@twinkit/core';
 import { parseAssemblyDefinition } from '@twinkit/protocol';
-import type { MotionEasing, Site, Vec3 } from '@twinkit/protocol';
+import type { MotionEasing, Vec3 } from '@twinkit/protocol';
 
 import type { StudioApp } from '../app';
 import type { StandardView, StudioViewport } from '../render/viewport';
@@ -152,43 +150,8 @@ function writeRegistryConfig(config: RegistryConfig): void {
   }
 }
 
-/**
- * A coordinate, without the float tail.
- *
- * `String(31.2304)` is fine but `String(-0.30000000000000004)` is not, and a
- * field that shows 17 digits reads as a value nobody can retype — which is the
- * opposite of what a field with a coordinate in it is for. Eight decimals is
- * a millimetre of latitude; anything past that is arithmetic noise.
- */
-function trimNumber(value: number): string {
-  if (!Number.isFinite(value)) return '';
-  const rounded = Number(value.toFixed(8));
-  return String(Object.is(rounded, -0) ? 0 : rounded);
-}
-
-/**
- * What an empty Site section says.
- *
- * A form with no submit button has to say how it is sent, and this one is sent
- * on blur — which is not a gesture anyone guesses. It also has to say that a
- * half-filled form saves nothing: "each field saves on blur" would be a lie,
- * and a comfortable one, because it would explain why the three fields that
- * *are* filled disappear on reload.
- *
- * The bearing convention is in the same sentence because it is the field people
- * get wrong, and there is nothing else on screen that says it.
- */
-const UNPLACED_HINT =
-  'Not placed. All four are needed before any of them is saved. 0° is north, clockwise.';
-
-/** The eight-point compass name for a bearing, which is how a site is spoken. */
-function compassPoint(heading: number): string {
-  const points = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
-  const index = Math.round((((heading % 360) + 360) % 360) / 45) % 8;
-  return points[index] as string;
-}
-
-export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () => void {  const { store } = app;
+export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () => void {
+  const { store } = app;
   /** Design-time joint angles. Deliberately not part of the draft: they must
    * never reach the published document. */
   const previews = new Map<string, number>();
@@ -564,9 +527,13 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         ], 0.55);
         renderInspector();
       };
+      created.onPressureChange = () => rail.render();
       rail.follow(created);
       applyScene();
       created.frameAll();
+      // The first template is built before the scene exists; refresh it now
+      // so the sample box is derived from real bounds, not the empty fallback.
+      rail.refreshPressureTemplate();
       renderOverlay();
       rail.render();
       cube.update(created.cameraState.yaw, created.cameraState.pitch);
@@ -1979,218 +1946,6 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       );
     });
     return control;
-  }
-
-  /**
-   * Where the assembly stands, once someone has surveyed it.
-   *
-   * There is no "add a site" step: a document either has one or it does not, and
-   * typing into an empty field is how you leave "does not". The four fields are
-   * text rather than `type=number` because the intermediate states of typing a
-   * coordinate — `-`, `31.`, `121.4` — are not numbers, and a number input
-   * silently coerces them to 0 and commits it.
-   *
-   * Nothing is written until all four parse: a document with a latitude and a
-   * stale longitude is worse than an unplaced one, because it looks placed.
-   */
-  /**
-   * Where the assembly stands, once someone has surveyed it.
-   *
-   * There is no "add a site" step and no submit button: a document either has
-   * one or it does not, and typing into an empty field is how you leave "does
-   * not". Every field saves when it loses focus or takes Enter, and the line
-   * under the grid says so — a form with no button has to say how it is sent,
-   * or the operator waits for one that never comes.
-   *
-   * The four fields are text rather than `type=number` because the intermediate
-   * states of typing a coordinate — `-`, `31.`, `121.4` — are not numbers, and a
-   * number input silently coerces them to 0 and commits it.
-   *
-   * Nothing is written until all four parse: a document with a latitude and a
-   * stale longitude is worse than an unplaced one, because it looks placed.
-   */
-  function siteSection(): HTMLElement {
-    const site = store.state.draft.site;
-    const typed: Record<'latitude' | 'longitude' | 'height' | 'heading', string> = {
-      latitude: site ? trimNumber(site.latitude) : '',
-      longitude: site ? trimNumber(site.longitude) : '',
-      height: site ? trimNumber(site.height) : '',
-      heading: site ? trimNumber(site.heading) : '',
-    };
-    const inputs = {} as Record<keyof typeof typed, HTMLInputElement>;
-    // Reserved height: every keystroke that cannot commit writes here, and a
-    // panel that grows and shrinks under the pointer loses the section below.
-    const note = el('p', { class: 'site-note' });
-
-    // A dot and a word, because the word alone is 10 px of grey in the corner
-    // of a dense panel — and with no submit button this is the receipt.
-    const status = el('span', { class: `site-status${site ? ' is-placed' : ''}` });
-    const setStatus = (text: string, tone: 'muted' | 'ok' | 'bad'): void => {
-      status.textContent = text;
-      status.classList.toggle('is-placed', tone === 'ok');
-      status.classList.toggle('is-error', tone === 'bad');
-    };
-    setStatus(site ? 'placed' : 'not placed', site ? 'ok' : 'muted');
-
-    const markField = (key: keyof typeof typed | undefined): void => {
-      for (const [field, input] of Object.entries(inputs)) {
-        input.dataset.tone = key === field ? 'error' : '';
-      }
-      // The header carries the same verdict as the field, so the state of the
-      // section is readable without scanning the message underneath it.
-      if (key) setStatus('invalid', 'bad');
-      else setStatus(site ? 'placed' : 'not placed', site ? 'ok' : 'muted');
-    };
-
-    const showGuidance = (): void => {
-      note.dataset.tone = 'hint';
-      note.textContent = UNPLACED_HINT;
-      markField(undefined);
-    };
-
-    const commit = (): void => {
-      const keys = Object.keys(typed) as (keyof typeof typed)[];
-      const missing = keys.filter((key) => inputs[key].value.trim() === '');
-      if (missing.length > 0) {
-        markField(undefined);
-        note.dataset.tone = 'hint';
-        // Falling back rather than clearing: someone who blanks a field to
-        // retype it should not lose the other three on the way.
-        note.textContent = missing.length === 4 ? UNPLACED_HINT : `Still needed: ${missing.join(', ')}.`;
-        return;
-      }
-
-      const next: Site = {
-        latitude: Number(inputs.latitude.value),
-        longitude: Number(inputs.longitude.value),
-        height: Number(inputs.height.value),
-        heading: Number(inputs.heading.value),
-      };
-      const problem = checkSite(next)[0];
-      if (problem) {
-        // The message lands under the grid, so the field it is about has to
-        // carry the error too — otherwise "Missing range" is a sentence with no
-        // subject.
-        markField(problem.field);
-        note.dataset.tone = 'error';
-        note.textContent = problem.message;
-        return;
-      }
-      try {
-        markField(undefined);
-        store.setSite(next);
-      } catch (error) {
-        note.dataset.tone = 'error';
-        note.textContent = (error as Error).message;
-      }
-    };
-
-    const cell = (
-      key: keyof typeof typed,
-      label: string,
-      hint: string,
-      title?: string,
-    ): HTMLElement => {
-      const input = el('input', {
-        class: 'input',
-        type: 'text',
-        inputmode: 'decimal',
-        autocomplete: 'off',
-        spellcheck: 'false',
-        // An `e.g.` prefix, because a bare `31.230400` in an empty field reads
-        // as a value that is already there — and then "Not placed" beside it
-        // reads as a bug.
-        placeholder: `e.g. ${hint}`,
-        value: typed[key],
-        // The full value, for a long coordinate wider than the 140 px the
-        // two-column grid gives it.
-        title: title ? `${label} — ${title}` : label,
-        'aria-label': label,
-        'data-site-field': key,
-      });
-      input.addEventListener('change', commit);
-      input.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter') {
-          event.preventDefault();
-          commit();
-        }
-      });
-      inputs[key] = input;
-      return el('label', { class: 'site-cell' }, el('span', { text: label }), input);
-    };
-
-    // The dial is a check you can make at a glance: 0 points up, 90 points
-    // right, and a bearing typed as 450 lands at 90 because the arrow rotates.
-    // The head stops short of the ring on purpose — a triangle whose tip sits
-    // on the circle reads as part of the circle.
-    const dial = el('span', { class: 'site-dial', 'aria-hidden': 'true' });
-    dial.innerHTML =
-      '<svg viewBox="-11 -11 22 22" width="22" height="22">' +
-      '<circle cx="0" cy="0" r="9.5" fill="none" stroke="currentColor" stroke-opacity="0.3"/>' +
-      '<path d="M0 -2.5 L0 5.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
-      '<path d="M0 -7.4 L2.7 -2.4 L-2.7 -2.4 Z" fill="currentColor" ' +
-      `transform="rotate(${site ? normalizeHeading(site.heading) : 0})"/>` +
-      '</svg>';
-
-    // The four fields already say where and which way, so this line does not
-    // repeat the number: it says what the heading *means*, because "137.5"
-    // alone is a number with no axis attached to it. U+2212 rather than a
-    // hyphen — at 11.5 px a hyphen next to Z reads as a word break.
-    const summary = site
-      ? el(
-          'div',
-          { class: 'site-summary' },
-          dial,
-          el('span', { text: `Front (−Z) faces ${compassPoint(site.heading)}` }),
-        )
-      : null;
-
-    if (site) {
-      note.dataset.tone = 'hint';
-      note.textContent = '';
-    } else {
-      showGuidance();
-    }
-
-    return el(
-      'section',
-      { class: 'inspector-section' },
-      el(
-        'div',
-        { class: 'section-head' },
-        el('h3', { class: 'section-title', text: 'Site' }),
-        status,
-      ),
-      el(
-        'div',
-        { class: 'site-grid' },
-        cell('latitude', 'Latitude (°)', '31.2304', 'degrees north of the equator'),
-        cell('longitude', 'Longitude (°)', '121.4737', 'degrees east of the prime meridian'),
-        cell('height', 'Height (m, WGS84)', '0', 'metres above the WGS84 ellipsoid'),
-        cell('heading', 'Heading (°)', '137.5', 'true bearing of the scene’s -Z axis'),
-      ),
-      // Guidance, then progress, then the result: a message about a field has
-      // to be nearer that field than the sentence describing the outcome.
-      note,
-      summary,
-      ...(site
-        ? [
-            el(
-              'div',
-              { class: 'button-row site-actions' },
-              button(
-                'Clear site',
-                () => {
-                  store.setSite(undefined);
-                  app.toast('Site cleared — Ctrl+Z puts it back', 'info');
-                },
-                'ghost',
-                'Take the document back off the map; the parts stay where they are',
-              ),
-            ),
-          ]
-        : []),
-    );
   }
 
   function assemblySection(): HTMLElement {
@@ -3628,7 +3383,6 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
           ...(identity ? [identity] : []),
           nodeSection(),
           assemblySection(),
-          siteSection(),
           snapSection(),
           measureSection(),
           publishSection(),
@@ -3765,10 +3519,6 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     renderInspector();
     renderOverlay();
     applyScene();
-    // The floor's north needle follows the document's site, not the camera: it
-    // is a property of where the plant is, so it is fed from the same place the
-    // parts are.
-    viewport?.setSite(store.state.draft.site?.heading);
     renderMotionBar();
     // Show what the document's clip starts with, so an opened action reads as
     // posed rather than as a static assembly that happens to have keyframes.
@@ -3802,6 +3552,9 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     } else if (event.key === 'e' || event.key === 'E') {
       event.preventDefault();
       rail.toggleExplode();
+    } else if (event.key === 'p' || event.key === 'P') {
+      event.preventDefault();
+      rail.togglePressure();
     } else if (event.key === 'h' || event.key === 'H') {
       // `H` hides what is selected, `Shift+H` brings everything back — the same
       // pair the viewer uses, so muscle memory crosses the two front-ends.

@@ -52,6 +52,70 @@
   cursor: grabbing;
 }
 
+/* Pressure grid is a 2D projection of world-space query points; it never takes
+   the pointer, so orbiting and picking keep working while the field is on. */
+.viewport-host .pressure-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.viewport-host .pressure-layer[hidden] {
+  display: none;
+}
+
+/* Persistent readout: the fly-out closes after Compute, but the colour scale
+   must stay with the field or the colours are decoration, not information. */
+.viewport-host .pressure-hud {
+  position: absolute;
+  left: 12px;
+  bottom: 30px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 7px;
+  border: 1px solid var(--vp-line, #1f2833);
+  border-radius: 4px;
+  background: rgba(12, 17, 22, 0.88);
+  color: var(--vp-text, #dce5ef);
+  font: 10px/1.3 var(--vp-mono, ui-monospace, monospace);
+  pointer-events: auto;
+}
+
+.viewport-host .pressure-hud[hidden] {
+  display: none;
+}
+
+.pressure-hud-swatch {
+  width: 64px;
+  height: 8px;
+  border: 1px solid var(--vp-line, #1f2833);
+  border-radius: 2px;
+  background: linear-gradient(90deg, hsl(240, 85%, 55%), hsl(180, 85%, 55%), hsl(120, 85%, 55%), hsl(60, 85%, 55%), hsl(0, 85%, 55%));
+}
+
+.viewport-host .pressure-hud-swatch[hidden],
+.viewport-host .pressure-hud-hide[hidden] {
+  display: none;
+}
+
+.pressure-hud-hide {
+  border: 1px solid #2f8f88;
+  border-radius: 3px;
+  background: #173f3d;
+  color: #bff7ef;
+  font: 600 10px/1.3 var(--vp-mono, ui-monospace, monospace);
+  padding: 2px 6px;
+  cursor: pointer;
+}
+
+.pressure-hud-hide:hover {
+  color: var(--vp-accent, #5eead4);
+  border-color: var(--vp-accent, #5eead4);
+}
+
 /* --------------------------------------------------------------- tool rail */
 
 /* Section / explode controls: an icon rail with fly-outs, not a button bar. */
@@ -214,6 +278,162 @@
   white-space: nowrap;
 }
 
+/* Pressure panel: a wide, deliberate fly-out. A 300px textarea would make
+   JSON samples look like a scratchpad, so it gets its own grid row. */
+.pressure-bar {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  width: min(420px, calc(100vw - 90px));
+  overflow: hidden;
+}
+
+.pressure-bar.is-busy::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 45%;
+  height: 3px;
+  background: var(--vp-accent);
+  box-shadow: 0 0 8px var(--vp-accent);
+  animation: pressure-progress 900ms ease-in-out infinite;
+}
+
+@keyframes pressure-progress {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(350%); }
+}
+
+.pressure-bar .pressure-status {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-transform: none;
+}
+
+.pressure-samples {
+  grid-column: 1 / -1;
+  min-height: 72px;
+  max-height: 116px;
+  resize: vertical;
+  padding: 6px 7px;
+  border: 1px solid var(--vp-line);
+  border-radius: 4px;
+  background: #0d141c;
+  color: var(--vp-text);
+  font: 11px/1.45 var(--vp-mono);
+}
+
+.pressure-samples:focus-visible {
+  outline: 1px solid var(--vp-accent);
+  outline-offset: 1px;
+}
+
+.pressure-controls {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 5px;
+}
+
+.stage-select,
+.stage-run {
+  padding: 3px 6px;
+  border: 1px solid var(--vp-line);
+  border-radius: 4px;
+  background: #151d26;
+  color: var(--vp-text-dim);
+  font: 10px/1.3 var(--vp-mono);
+  cursor: pointer;
+}
+
+.stage-run {
+  padding: 4px 10px;
+  color: #eafffb;
+  border-color: #2f8f88;
+  background: #176f68;
+  font-weight: 600;
+}
+
+.stage-run:hover:not(:disabled) {
+  background: #1e8b83;
+}
+
+.stage-tool.is-hidden .stage-tool-label {
+  color: var(--vp-warn);
+}
+
+.stage-tool.is-hidden::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  right: 5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--vp-warn);
+}
+
+.stage-run:disabled,
+.stage-reset:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.pressure-opacity {
+  width: 64px;
+}
+
+.pressure-legend {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--vp-text-dim);
+  font: 9.5px/1.2 var(--vp-mono);
+}
+
+.pressure-swatch {
+  width: 88px;
+  height: 7px;
+  border: 1px solid var(--vp-line);
+  border-radius: 2px;
+  background: linear-gradient(90deg, hsl(240, 85%, 55%), hsl(180, 85%, 55%), hsl(120, 85%, 55%), hsl(60, 85%, 55%), hsl(0, 85%, 55%));
+}
+
+.pressure-collapse {
+  border: 0;
+  background: none;
+  color: var(--vp-muted);
+  font: 14px/1 var(--vp-sans);
+  cursor: pointer;
+}
+
+.pressure-collapse:hover {
+  color: var(--vp-text);
+}
+
+.pressure-bar .stage-bar-note {
+  grid-column: 1 / -1;
+  white-space: normal;
+  padding: 3px 5px;
+  border-left: 2px solid var(--vp-warn);
+  color: var(--vp-warn);
+  font-size: 10.5px;
+}
+
+.pressure-bar .stage-bar-note.is-error {
+  border-left-color: #ff7875;
+  background: rgba(120, 28, 32, 0.35);
+  color: #ffd0cc;
+}
+
+.pressure-bar.is-busy .pressure-note::before {
+  content: '◌ ';
+  color: var(--vp-accent);
+}
+
 /* `hidden` loses to an author `display` rule; say it explicitly. */
 .stage-flyout[hidden],
 .stage-bar[hidden],
@@ -223,6 +443,7 @@
 
 /* `display: flex` on these would otherwise defeat the hidden attribute. */
 .stage-rail[hidden],
+.stage-rail-item[hidden],
 .view-cube[hidden] {
   display: none;
 }

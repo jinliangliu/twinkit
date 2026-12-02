@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -195,37 +194,4 @@ test('serves resources and prompts from the live workspace', async (t) => {
   const text = prompt.messages[0].content.text;
   assert.match(text, /lib_valve_demo_v1/);
   assert.match(text, /twinkit_validate_definition/);
-});
-
-test('a placed assembly reports where it is, not just four numbers', async (t) => {
-  const { client, server } = await connect();
-  t.after(async () => {
-    await client.close();
-    await server.close();
-  });
-
-  const unplaced = await call(client, 'twinkit_open_assembly', { assemblyId: 'tyz_station_001' });
-  assert.equal(unplaced.value.site, null);
-
-  // The example definition, with a site added inline: an agent should get the
-  // compass point and the ECEF position without doing geodesy of its own.
-  const definition = JSON.parse(
-    readFileSync(path.join(examples, 'valve-assembly/Assembly_Definition.json'), 'utf8'),
-  );
-  definition.site = { latitude: 31.2304, longitude: 121.4737, height: 4, heading: 137.5 };
-
-  const placed = await call(client, 'twinkit_open_assembly', { definition });
-  assert.equal(placed.isError, false);
-  const site = placed.value.site;
-  assert.equal(site.compass, 'SE');
-  assert.equal(site.heading, 137.5);
-  assert.match(site.facing, /137/);
-  // ECEF is metres from the centre of the Earth: ~6.4e6, never a local number.
-  assert.ok(Math.abs(site.ecef[0]) > 1e5 && Math.abs(site.ecef[1]) > 1e5);
-  // North in scene space is horizontal and unit length, which is what a
-  // renderer needs to draw a needle.
-  assert.equal(site.northInScene[1], 0);
-  assert.ok(Math.abs(Math.hypot(site.northInScene[0], site.northInScene[2]) - 1) < 1e-5);
-  // 137.5° clockwise from north is south-east, so north sits west of -Z.
-  assert.ok(site.northInScene[0] < 0);
 });

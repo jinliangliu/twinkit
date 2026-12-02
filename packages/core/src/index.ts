@@ -21,10 +21,10 @@ export interface SceneNode {
 }
 
 export * from './assets.js';
-export * from './geo.js';
 export * from './joint-controller.js';
 export * from './motion.js';
 export * from './pose.js';
+export * from './pressure-field.js';
 export * from './presentation.js';
 export * from './selection-outline.js';
 

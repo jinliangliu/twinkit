@@ -34,7 +34,10 @@
     "viewer": "pnpm --filter @twinkit/viewer dev",
     "viewer:build": "pnpm --filter @twinkit/viewer build",
     "dev:stack": "node scripts/dev-stack.mjs",
-    "dev:stack:registry": "node scripts/dev-stack.mjs --with-registry"
+    "dev:stack:registry": "node scripts/dev-stack.mjs --with-registry",
+    "test:pressure": "pnpm --filter @twinkit/viewport... build && node --test packages/core/test/pressure-field.test.mjs scripts/test/pressure-executor.test.mjs",
+    "test:pressure:browser": "pnpm --filter @twinkit/viewport... build && node scripts/test/pressure-webgpu.browser.mjs",
+    "bench:pressure": "pnpm --filter @twinkit/viewport... build && node scripts/test/pressure-webgpu.browser.mjs --benchmark"
   },
   "devDependencies": {
     "@gltf-transform/core": "^4.5.1",

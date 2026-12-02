@@ -13,7 +13,7 @@ Every guide in reading order, followed by the generated MCP tool reference.
 
 **Assemble, bind, and control your industrial assets in the browser. Powered by WebGPU.**
 
-> **Status: Phase 1 alpha.** The P0 loop is closed and Studio now authors it: STEP converts to a Draco GLB plus a validated asset manifest, Studio assembles those parts into a versioned `Assembly_Definition.json`, the example renders it with luma.gl, and joints follow either the `JointController` or a live WebSocket telemetry stream with reconnect and staleness detection. Assemblies are versioned in a registry, run by a twin service and inspected in a read-only viewer (tree, click-to-select, isolate, focus, section, explode); parts are picked by clicking, snapped onto manifest anchors (derived from bounds unless the export supplies real ones) and measured anchor to anchor. Both frontends render on WebGPU when the browser exposes it and fall back to WebGL2 elsewhere; an optional `site` places an assembly on the Earth (WGS84) and the viewport shows true north on the floor, but CesiumJS integration is not implemented. Do not use it for production control.
+> **Status: Phase 1 alpha.** The P0 loop is closed and Studio now authors it: STEP converts to a Draco GLB plus a validated asset manifest, Studio assembles those parts into a versioned `Assembly_Definition.json`, the example renders it with luma.gl, and joints follow either the `JointController` or a live WebSocket telemetry stream with reconnect and staleness detection. Assemblies are versioned in a registry, run by a twin service and inspected in a read-only viewer (tree, click-to-select, isolate, focus, section, explode); parts are picked by clicking, snapped onto manifest anchors (derived from bounds unless the export supplies real ones) and measured anchor to anchor. Both frontends render on WebGPU when the browser exposes it and fall back to WebGL2 elsewhere; CesiumJS integration is not implemented. Do not use it for production control.
 
 TwinKit is an Apache-2.0 open-source toolkit for building industrial digital twins. It turns CAD-derived assets into semantically assembled, data-driven 3D scenes, and connects macro GIS views with micro equipment views through one versioned definition file.
 
@@ -262,8 +262,8 @@ Both contracts are guarded at runtime: duplicate node ids, dangling `parentId`, 
 - **P1 — Studio (alpha):** done. Asset library, draft-driven viewport, constraint/binding inspector, publish preflight, definition import/export, undo/redo, multiple documents, and previews for both revolute and prismatic joints.
 - **P1 — Versioning and runtime:** done. `@twinkit/registry` (memory and PostgreSQL stores), `apps/twin` (serve a version, ingest telemetry, push state), publish and activate from Studio, and `apps/viewer` as the read-only client.
 - **P1 — Selection and placement:** done. Click-to-select in the viewport and anchor snapping over manifest anchors (derived from bounds, or supplied with `--anchors`). Extracting real mating faces from STEP still needs a CAD kernel.
-- **P2 — Georeference:** the coordinate half of the macro/micro handoff is done. An optional `site` on the definition (WGS84 latitude, longitude, height, and a heading as a true bearing), the complete WGS84 ↔ ECEF ↔ ENU ↔ scene-local conversion in `packages/core/src/geo.ts`, a `Site` section in the inspector, an undoable edit in the authoring model, a north needle on the floor in both front-ends, and the derived compass point, ECEF position and north vector in the MCP report. The rendering half — CesiumJS drawing the plant on imagery, and the camera handoff that swaps engines — is not implemented; a host would multiply the scene root by `siteWorldMatrix(site)` to take part.
-- **P2 — Compute:** WebGPU compute shaders for pressure fields and flow rendering. Not started.
+- **P2 — pressure field (done):** WebGPU compute IDW interpolation with a Web Worker CPU fallback, plus Studio's Field tool that projects the result as a colour grid. It is an interpolation preview, not CFD, and is never written to the document. At 4096 samples × 65536 queries the Worker path measured 1182 ms with a 6.3 ms longest main-thread gap.
+- **P2 — remaining:** CesiumJS macro/micro handoff and flow-field rendering.
 
 ## License
 
@@ -373,30 +373,6 @@ A strip under the tree is the key to the two dots at the end of a row — amber 
 the action sequence, green for one bound to a telemetry signal — and carries their counts, so it says
 what they mean and whether the document has any. It hides itself when it has neither.
 
-**Site** puts the assembly on the Earth: latitude, longitude, height above the WGS84 ellipsoid, and a
-heading. The heading is a **bearing** — the direction the scene's -Z axis faces, measured clockwise
-from true north, the number a compass reads. A site is optional; a document without one is a model on
-a workbench, and nothing authored before the plant was surveyed becomes invalid because the field
-exists.
-
-There is no submit button and no "add a site" step: typing into an empty field is how you leave "does
-not have one", and a field saves when it loses focus or takes Enter. **Nothing is written until all
-four parse.** A half-filled form stores nothing, because a document with a latitude and a stale
-longitude is worse than an unplaced one — it looks placed. A value off the planet is refused with the
-reason and the field marked, rather than clamped: 91° clamped to 90° puts the plant on the pole and
-reads as a success.
-
-The word beside the section title is the receipt — `not placed`, `invalid`, `placed` — since a form
-with no button otherwise gives no sign that anything happened. Under the fields, `Front (−Z) faces SE`
-says what the heading *means*: the number is already in the field above, and repeating it would be the
-second time the same fact is printed. The viewport agrees, with one needle on the floor pointing at
-true north and an `N` at its tip — the only thing in the scene whose world direction a site changes.
-Nothing else moves: a site says where the assembly stands, not how its parts are arranged.
-
-Note that the overhead view looks down the scene's -Y with the scene's -Z towards the top of the
-screen, so north is wherever the needle points, not necessarily up. That is the CAD convention, not a
-map's. Clearing a site is an ordinary undoable edit, and it takes the needle away with it.
-
 **A selection is more than one row when you say so.** A plain click replaces it; `Ctrl`/`⌘`+click adds
 or drops one row; `Shift`+click takes the run between the anchor and the row, in the order the rows are
 on screen. The batch is drawn with a teal bar on the left edge, and the row the inspector edits keeps
@@ -487,7 +463,7 @@ the inspector readout is always visible, and the dashed line and its value appea
 The line is hidden while the model is exploded, because its endpoints are authored positions and the
 parts are no longer there. All lengths are shown in metres, the protocol unit.
 
-**Section** (`S`) and **Explode** (`E`) live as two icons in the left rail. Hovering an icon brings its
+**Section** (`S`), **Explode** (`E`) and **Pressure** (`P`) live as icons in the left rail. Hovering an icon brings its
 fly-out beside it — no click to see the controls — and clicking the icon turns the tool on or off; the
 fly-out stays while the tool is on. The panel says `On` or `Off`, and the readout and slider dim while
 the tool is off. Section cuts with an axis-aligned plane: the slider moves it through the model, the
@@ -505,6 +481,20 @@ geometry is hollow, because a mesh has no surface where it was sliced. Explode h
 Both are presentation state: the draft, the published document and the twin never see them. They use
 the same maths as the viewer (`@twinkit/core` presentation helpers), so a cut designed here looks the
 same to an operator.
+
+**Pressure** (`P`) is a third rail tool, but unlike Section and Explode it does not change the document or
+the twin. Its fly-out starts with four sample positions derived from the assembled bounding box; replace
+them with a JSON array of `{ "position": [x, y, z], "pressure": Pa }` in world metres, choose a grid
+(8³–32³), set overlay alpha, then press **Compute**. The panel computes IDW-interpolated values on a
+cubic grid inside the visible bounds with WebGPU when available and a Web Worker CPU fallback otherwise
+(environments without `Worker` keep the chunked main-thread path);
+it is a **visualisation preview, not CFD**, and it is never published. The result appears as projected
+dots over the assembly. A persistent strip at the bottom of the viewport keeps the colour scale,
+pressure range, point count and backend visible after the panel closes, with a **Hide field** button;
+click the Field icon or press `P` to show it again. The overlay hides while computing, while the model
+is exploded, and when cleared. Dense grids are subsampled for display only — the computed result keeps
+every query. `×` closes the fly-out without changing the field; **Clear** removes the overlay and briefly
+confirms it at the bottom of the viewport.
 
 **Undo/redo** covers every draft edit — adding and removing parts, reparenting, numeric fields, joint
 settings, and opening a document. `Ctrl+Z` steps back, `Ctrl+Shift+Z` (or `Ctrl+Y`) steps forward, and
@@ -1482,27 +1472,6 @@ Because `ScenegraphNode.rotation` holds Euler angles, the joint solver writes a 
 4. **Micro:** The WebGPU viewport takes over rendering of the equipment; the Cesium layer stays as a background or is suspended when fully zoomed in.
 
 The handoff is a coordinate-frame problem, not a model conversion problem. Both engines render the same asset definitions; only the camera and coordinate frames change.
-
-#### The frames, and where the maths lives
-
-Step 2 needs a contract before it needs an engine, so the georeference is a document field rather than a Cesium object: an optional `site` on the assembly definition — `latitude`, `longitude`, `height` above the WGS84 ellipsoid, and `heading`. A document without one is a model on a workbench; the field is optional so that every definition authored before the plant was surveyed stays valid.
-
-`heading` is a **bearing**, not a mathematical angle: the direction the scene's -Z axis faces, measured clockwise from true north. It is the number a compass reads, which is what makes it checkable on site with a phone.
-
-Four frames meet, and `packages/core/src/geo.ts` is the only place any of them is converted:
-
-| Frame | Units | Why it exists |
-| --- | --- | --- |
-| WGS84 geodetic | degrees, metres above the ellipsoid | what a surveyor and a GIS hand over |
-| ECEF | metres, Earth-centred | what a global engine keeps its camera in; ~6.4e6, so never single precision |
-| ENU at the site | metres, east/north/up | the hinge: "which way is up" and "which way is north" are stated, not assumed |
-| Scene local | metres, Y up, -Z forward | every node transform and joint axis in the document |
-
-`siteWorldMatrix(site)` composes ENU→ECEF with scene→ENU, so multiplying the scene root by it puts every part, joint axis and anchor in Earth coordinates — which is what lets CesiumJS draw a proxy for the same equipment without a second model. `northInScene(heading)` is the transpose route back to a single vector, and it exists so no renderer has to compute `-sin(heading)` inline: that sign is right by luck for half the circle.
-
-ENU is geodetic rather than geocentric on purpose. North is the ellipsoid's meridian tangent and up is its surface normal, so the frame is tilted against a geocentric one by up to 0.19° — about 3 m of drift over a kilometre, which is the difference between a valve and the pipe beside it.
-
-The scene's own axes are drawn from the same vector: the viewport shows one needle on the floor pointing at true north, with `N` at its tip, and it is the only thing whose world direction a site changes. Nothing else moves, because a site says where the assembly stands, not how its parts are arranged.
 
 ## 4. Lightweight semantic constraints
 

@@ -23,11 +23,8 @@ import {
   boundsRadius,
   composeLocalMatrix,
   findJointConstraint,
-  geodeticToEcef,
   multiplyQuaternion,
   normalizeAxis,
-  normalizeHeading,
-  northInScene,
   type AuthoredPose,
   type SceneNode,
 } from '@twinkit/core';
@@ -35,7 +32,6 @@ import {
   isControlRequestPayload,
   validateAssemblyDefinition,
   type Quat,
-  type Site,
   type Vec3,
 } from '@twinkit/protocol';
 import { z } from 'zod';
@@ -164,7 +160,6 @@ function assemblyReport(session: RuntimeSession): Record<string, unknown> {
     bounds: bounds ?? null,
     boundsCenter: bounds ? boundsCenter(bounds) : null,
     boundsRadius: bounds ? boundsRadius(bounds) : null,
-    site: describeSite(definition.site),
     nodes: definition.nodes.map((node) => {
       const scene = runtime.scene.find((candidate) => candidate.id === node.id);
       return scene
@@ -174,35 +169,6 @@ function assemblyReport(session: RuntimeSession): Record<string, unknown> {
     warnings: session.warnings,
   };
 }
-
-/**
- * A site, translated into the things an agent would otherwise have to compute.
- *
- * Four numbers are a poor answer to "where is this pump": the caller wants a
- * compass point, a place on the globe it can hand to a map, and which way the
- * equipment's own axes point. All three are derived here, from the same `geo`
- * module the renderer uses, so an agent and the viewport cannot disagree.
- */
-function describeSite(site: Site | undefined): Record<string, unknown> | null {
-  if (!site) return null;
-  const ecef = geodeticToEcef(site);
-  const north = northInScene(site.heading);
-  return {
-    latitude: site.latitude,
-    longitude: site.longitude,
-    height: site.height,
-    heading: site.heading,
-    // How a person would say it out loud. A tenth of a degree, because 137.5
-    // rounded to 138 is a different bearing from the one that was typed.
-    compass: COMPASS_POINTS[Math.round(normalizeHeading(site.heading) / 45) % 8],
-    facing: `the scene's -Z axis points ${Math.round(site.heading * 10) / 10}° true`,
-    ecef: ecef.map((value) => Math.round(value * 1000) / 1000),
-    // The unit vector to draw a north needle along, in the assembly's own frame.
-    northInScene: north.map((value) => Math.round(value * 1e6) / 1e6),
-  };
-}
-
-const COMPASS_POINTS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
 
 /** Locate `<repo>/scripts/convert.js` from either `src/` or `dist/`. */
 function findConverterScript(): string | undefined {

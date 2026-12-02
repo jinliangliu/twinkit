@@ -298,11 +298,6 @@ async function main(): Promise<void> {
         candidate.commit();
         selectedId = undefined;
         controls.setDefinition(candidate.definition, pose.control);
-        // A placed document shows north on the floor; an unplaced one does not.
-        // The viewer reads the same `site` the runtime validated, so a twin that
-        // is served to an operator points at the same compass bearing it was
-        // authored with.
-        scene.setSite(candidate.definition.site?.heading);
         tree.render(candidate.definition);
       label.textContent = `${pose.assemblyId} v${pose.version}`;
       label.title = label.textContent;

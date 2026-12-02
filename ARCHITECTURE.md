@@ -78,27 +78,6 @@ Because `ScenegraphNode.rotation` holds Euler angles, the joint solver writes a 
 
 The handoff is a coordinate-frame problem, not a model conversion problem. Both engines render the same asset definitions; only the camera and coordinate frames change.
 
-#### The frames, and where the maths lives
-
-Step 2 needs a contract before it needs an engine, so the georeference is a document field rather than a Cesium object: an optional `site` on the assembly definition — `latitude`, `longitude`, `height` above the WGS84 ellipsoid, and `heading`. A document without one is a model on a workbench; the field is optional so that every definition authored before the plant was surveyed stays valid.
-
-`heading` is a **bearing**, not a mathematical angle: the direction the scene's -Z axis faces, measured clockwise from true north. It is the number a compass reads, which is what makes it checkable on site with a phone.
-
-Four frames meet, and `packages/core/src/geo.ts` is the only place any of them is converted:
-
-| Frame | Units | Why it exists |
-| --- | --- | --- |
-| WGS84 geodetic | degrees, metres above the ellipsoid | what a surveyor and a GIS hand over |
-| ECEF | metres, Earth-centred | what a global engine keeps its camera in; ~6.4e6, so never single precision |
-| ENU at the site | metres, east/north/up | the hinge: "which way is up" and "which way is north" are stated, not assumed |
-| Scene local | metres, Y up, -Z forward | every node transform and joint axis in the document |
-
-`siteWorldMatrix(site)` composes ENU→ECEF with scene→ENU, so multiplying the scene root by it puts every part, joint axis and anchor in Earth coordinates — which is what lets CesiumJS draw a proxy for the same equipment without a second model. `northInScene(heading)` is the transpose route back to a single vector, and it exists so no renderer has to compute `-sin(heading)` inline: that sign is right by luck for half the circle.
-
-ENU is geodetic rather than geocentric on purpose. North is the ellipsoid's meridian tangent and up is its surface normal, so the frame is tilted against a geocentric one by up to 0.19° — about 3 m of drift over a kilometre, which is the difference between a valve and the pipe beside it.
-
-The scene's own axes are drawn from the same vector: the viewport shows one needle on the floor pointing at true north, with `N` at its tip, and it is the only thing whose world direction a site changes. Nothing else moves, because a site says where the assembly stands, not how its parts are arranged.
-
 ## 4. Lightweight semantic constraints
 
 TwinKit deliberately avoids embedding a full physics engine. A matrix/quaternion-based solver covers the three constraint classes that dominate industrial assembly:

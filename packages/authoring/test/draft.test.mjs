@@ -19,7 +19,6 @@ import {
   renameNode,
   setConstraint,
   setRotation,
-  setSite,
   toDefinition,
   worldPose,
 } from '../dist/index.js';
@@ -392,49 +391,4 @@ test('renaming a node to the name it already has is a no-op', () => {
   const before = toDefinition(draft);
   renameNode(draft, node.id, node.id.toUpperCase());
   assert.deepEqual(toDefinition(draft), before);
-});
-
-test('a site survives the round trip through the published document', () => {
-  const draft = createDraft({ assemblyId: 'skid' });
-  setSite(draft, { latitude: 31.2304, longitude: 121.4737, height: 4, heading: 137.5 });
-
-  const definition = toDefinition(draft);
-  assert.deepEqual(definition.site, {
-    latitude: 31.2304,
-    longitude: 121.4737,
-    height: 4,
-    heading: 137.5,
-  });
-
-  // Reopening has to keep it, or publishing a located document and editing it
-  // again would silently un-place the plant.
-  assert.deepEqual(fromDefinition(definition).site, definition.site);
-});
-
-test('a document with no site publishes no site key at all', () => {
-  const draft = createDraft({ assemblyId: 'skid' });
-  assert.equal('site' in toDefinition(draft), false);
-});
-
-test('a site off the planet is refused with the reason, not clamped', () => {
-  const draft = createDraft({ assemblyId: 'skid' });
-  assert.throws(
-    () => setSite(draft, { latitude: 91, longitude: 0, height: 0, heading: 0 }),
-    /Latitude must be between -90 and 90/,
-  );
-  assert.throws(
-    () => setSite(draft, { latitude: 0, longitude: 0, height: 0, heading: 360 }),
-    /bearing in \[0, 360\)/,
-  );
-  // And a refused edit leaves the draft alone rather than half-written.
-  assert.equal(draft.site, undefined);
-});
-
-test('clearing a site takes it back off the map', () => {
-  const draft = createDraft({ assemblyId: 'skid' });
-  setSite(draft, { latitude: 0, longitude: 0, height: 0, heading: 0 });
-  assert.ok(draft.site);
-  setSite(draft, undefined);
-  assert.equal(draft.site, undefined);
-  assert.equal('site' in toDefinition(draft), false);
 });

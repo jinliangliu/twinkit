@@ -111,34 +111,3 @@ test('manifest diagnostics point at the failing node and a missing root', () => 
     [['rootId', 'unknown-root']],
   );
 });
-
-test('a site is accepted when it names a place on this planet', () => {
-  const placed = clone(definition);
-  placed.site = { latitude: 31.2304, longitude: 121.4737, height: 4, heading: 137.5 };
-  assert.deepEqual(validateAssemblyDefinition(placed), { ok: true, issues: [] });
-});
-
-test('a site outside the planet is refused field by field', () => {
-  const placed = clone(definition);
-  placed.site = { latitude: 91, longitude: 190, height: 0, heading: 360 };
-  const report = validateAssemblyDefinition(placed);
-  assert.equal(report.ok, false);
-  assert.deepEqual(
-    report.issues.map((issue) => issue.path).sort(),
-    ['site.heading', 'site.latitude', 'site.longitude'],
-  );
-});
-
-test('a site with a misspelled field is refused rather than ignored', () => {
-  // `additionalProperties: false` on the site object is what keeps a typo from
-  // silently becoming "this document is not placed after all".
-  const placed = clone(definition);
-  placed.site = { latitude: 0, longitude: 0, height: 0, heading: 0, altitute: 12 };
-  const report = validateAssemblyDefinition(placed);
-  assert.equal(report.ok, false);
-  assert.equal(report.issues[0].code, 'unknown-field');
-});
-
-test('a document without a site is still valid — most of them are', () => {
-  assert.deepEqual(validateAssemblyDefinition(clone(definition)), { ok: true, issues: [] });
-});
