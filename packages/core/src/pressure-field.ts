@@ -1,3 +1,5 @@
+import { fieldPosition, fieldScalar, forEachFieldChunk, idwWeight, packFieldQueries, type FieldChunkOptions } from './idw-field.js';
+
 /** 局部右手 Y-up 坐标，长度米、压力 Pa；仅 IDW 插值，不是 CFD。 */
 export interface PressureSample {
   position: readonly [number, number, number];
@@ -13,26 +15,11 @@ export interface PackedPressureField {
   readonly params: Uint32Array;
 }
 
-/** 异步 CPU 分块参数：限制单次同步片段的查询数与时限，避免长任务阻塞主线程。 */
-export interface PressureChunkOptions {
-  /** 每个同步片段最多处理的查询数；默认 256。 */
-  chunkSize?: number;
-  /** 连续片段累计超过该毫秒数后让出事件循环；默认 8。 */
-  yieldEveryMs?: number;
-  /** 注入计时与让出函数，供测试确定性验证；默认 performance.now 与 setTimeout(0)。 */
-  now?: () => number;
-  yieldToEventLoop?: () => Promise<void>;
-}
+/** CPU 分块参数；与流场共用同一套语义。 */
+export type PressureChunkOptions = FieldChunkOptions;
 
-function scalar(value: number, limit: number): number {
-  if (!Number.isFinite(value) || Math.abs(value) > limit) throw new RangeError('数值超出有限范围');
-  const rounded = Math.fround(value);
-  // 避免 f32 次正规数在不同 GPU 上被冲为零而改变精确命中语义。
-  return Math.abs(rounded) < 1.1754943508222875e-38 ? 0 : rounded;
-}
 function position(value: PressurePosition): PressurePosition {
-  if (!value || value.length !== 3) throw new RangeError('位置必须为三维坐标');
-  return [scalar(value[0], PRESSURE_FIELD_LIMITS.coordinate), scalar(value[1], PRESSURE_FIELD_LIMITS.coordinate), scalar(value[2], PRESSURE_FIELD_LIMITS.coordinate)];
+  return fieldPosition(value, PRESSURE_FIELD_LIMITS.coordinate);
 }
 
 /** storage: 样本 vec4(x,y,z,Pa)、查询 vec4(x,y,z,0)，stride/alignment 均为 16 字节。
@@ -45,14 +32,13 @@ export function packPressureField(samples: readonly PressureSample[], queries: r
   const unique = new Map<string, readonly number[]>();
   for (const sample of samples) {
     const xyz = position(sample.position);
-    const pressure = scalar(sample.pressure, PRESSURE_FIELD_LIMITS.pressure);
+    const pressure = fieldScalar(sample.pressure, PRESSURE_FIELD_LIMITS.pressure);
     const key = xyz.join(',');
     const previous = unique.get(key);
     if (previous && previous[3] !== pressure) throw new RangeError('相同位置的压力样本冲突');
     unique.set(key, [...xyz, pressure]);
   }
-  const packedQueries = new Float32Array(queries.length * 4);
-  queries.forEach((query, i) => packedQueries.set(position(query), i * 4));
+  const packedQueries = packFieldQueries(queries, PRESSURE_FIELD_LIMITS.coordinate);
   return {
     samples: new Float32Array([...unique.values()].flat()),
     queries: packedQueries,
@@ -86,7 +72,7 @@ function interpolatePackedRange(packed: PackedPressureField, start: number, end:
       const dx = qx - samples[s * 4]!;
       const dy = qy - samples[s * 4 + 1]!;
       const dz = qz - samples[s * 4 + 2]!;
-      const weight = minimum / Math.max(dx * dx + dy * dy + dz * dz, 1e-12);
+      const weight = idwWeight(minimum, dx * dx + dy * dy + dz * dz);
       numerator += weight * samples[s * 4 + 3]!;
       denominator += weight;
     }
@@ -104,27 +90,8 @@ export function interpolatePackedPressure(packed: PackedPressureField, start = 0
 
 /** 按查询块计算，并在时间预算耗尽时让出事件循环；结果与同步插值逐位一致。 */
 export async function interpolatePackedPressureAsync(packed: PackedPressureField, options: PressureChunkOptions = {}): Promise<Float32Array> {
-  const count = packed.params[1]!;
-  const values = new Float32Array(count);
-  const chunkSize = Math.max(1, Math.floor(options.chunkSize ?? 256));
-  const yieldEveryMs = Math.max(0, options.yieldEveryMs ?? 8);
-  const now = options.now ?? (() => (typeof performance === 'undefined' ? Date.now() : performance.now()));
-  // scheduler.yield() keeps continuation priority; setTimeout is the documented
-  // fallback for browsers without the Scheduler API (including workers).
-  const yieldToEventLoop = options.yieldToEventLoop ?? (() => {
-    const scheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
-    return scheduler?.yield ? scheduler.yield() : new Promise<void>(resolve => setTimeout(resolve, 0));
-  });
-  let query = 0;
-  while (query < count) {
-    const sliceStart = now();
-    do {
-      const next = Math.min(query + chunkSize, count);
-      interpolatePackedRange(packed, query, next, values);
-      query = next;
-    } while (query < count && now() - sliceStart < yieldEveryMs);
-    if (query < count) await yieldToEventLoop();
-  }
+  const values = new Float32Array(packed.params[1]!);
+  await forEachFieldChunk(packed.params[1]!, options, (start, end) => interpolatePackedRange(packed, start, end, values));
   return values;
 }
 

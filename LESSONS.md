@@ -328,6 +328,14 @@ active 不在集合里，按"从外部改了选择"的规则重置成 `{active}`
 
 ---
 
+## 十四、矢量场不能照搬标量的结果布局
+
+**症状**：流场若沿用压力场的 `Float32Array(queryCount)`，GPU 读回后只剩 x 分量；16³ 箭头把装配盖成蓝色实墙。
+**原因**：IDW 权重对标量与矢量完全相同，但输出维度不同；WGSL 的 `array<vec3<f32>>` storage stride 是 16 字节，而 CPU 侧自然布局是 12 字节。
+**做法**：把量化、位置校验、权重、分块让出抽到 `idw-field.ts`，标量/矢量内核各自只负责累加；两边统一用 `array<vec4<f32>>` / stride 4 输出，避免 v3/v4 布局漂移。流场箭头比色点密得多，默认 8³、上限 16³，HUD 常驻 Reduce density 与 Adjust。验证要同时覆盖 GPU/CPU 数值对照、Worker 探针和固定视角关键状态。
+
+---
+
 ## 改完一个功能的检查单
 
 1. `pnpm -r build`（含 apps；docs 被 safe-delete 拦住时先清 `.vitepress/.temp`）

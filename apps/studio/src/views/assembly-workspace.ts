@@ -528,6 +528,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         renderInspector();
       };
       created.onPressureChange = () => rail.render();
+      created.onPressureAdjust = () => rail.openPressurePanel();
       rail.follow(created);
       applyScene();
       created.frameAll();

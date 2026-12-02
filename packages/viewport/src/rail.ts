@@ -12,15 +12,19 @@
  * keyboard shortcut, or by the document being replaced, is reflected here
  * without the app having to describe it.
  */
-import { type ExplodeMode, type PressureSample } from '@twinkit/core';
+import { type ExplodeMode, type FlowSample, type PressureSample } from '@twinkit/core';
 
-import { PRESSURE_GRID_DEFAULT, PRESSURE_GRID_RESOLUTIONS } from './pressure-grid.js';
+import { FLOW_GRID_MAX, PRESSURE_GRID_DEFAULT, PRESSURE_GRID_RESOLUTIONS } from './pressure-grid.js';
+
+export type PressureFieldMode = 'pressure' | 'flow';
 import type { SectionState, Stage } from './stage.js';
 
 type Tool = 'section' | 'explode' | 'pressure';
 
 /** Optional capability: a Stage has no samples, but Studio's viewport does. */
 export interface RailPressureTarget {
+  readonly mode: PressureFieldMode;
+  readonly unit: string;
   readonly active: boolean;
   readonly hasField: boolean;
   readonly busy: boolean;
@@ -28,10 +32,11 @@ export interface RailPressureTarget {
   readonly resolution: number;
   readonly opacity: number;
   readonly range: readonly [number, number] | undefined;
+  setMode(mode: PressureFieldMode): void;
   setActive(active: boolean): void;
   setResolution(resolution: number): void;
   setOpacity(opacity: number): void;
-  compute(samples: readonly PressureSample[]): Promise<void>;
+  compute(samples: readonly PressureSample[] | readonly FlowSample[]): Promise<void>;
   clear(): void;
   template(): string;
 }
@@ -121,6 +126,7 @@ export class ToolRail {
   private readonly explodeState: HTMLSpanElement;
   private readonly explodeReset: HTMLButtonElement;
   private readonly moduleHint: HTMLSpanElement;
+  private readonly pressureModes: HTMLButtonElement[];
   private readonly pressureResolution: HTMLSelectElement;
   private readonly pressureSamples: HTMLTextAreaElement;
   private readonly pressureStatus: HTMLSpanElement;
@@ -133,6 +139,8 @@ export class ToolRail {
   private readonly pressureRun: HTMLButtonElement;
   private readonly pressureClear: HTMLButtonElement;
   private pressureItem?: HTMLDivElement;
+  private pressureTemplateMode?: PressureFieldMode;
+  private pressureLocalStatus?: string;
 
   constructor() {
     // Two rails on one page (Studio keeps its viewport across views) must not
@@ -228,6 +236,14 @@ export class ToolRail {
       this.moduleHint,
     );
 
+    this.pressureModes = ([['pressure', 'Scalar'], ['flow', 'Vector']] as const).map(([mode, label]) => {
+      const element = html('button', 'stage-mode pressure-mode', label);
+      element.type = 'button';
+      element.dataset.mode = mode;
+      element.title = mode === 'pressure' ? 'Scalar pressure field, Pa' : 'Vector velocity field, m/s';
+      element.addEventListener('click', () => this.target?.pressure?.setMode(mode));
+      return element;
+    });
     this.pressureResolution = html('select', 'stage-select pressure-resolution');
     this.pressureResolution.setAttribute('aria-label', 'Pressure grid resolution');
     this.pressureResolution.title = 'Queries per axis; higher is denser and slower';
@@ -277,6 +293,8 @@ export class ToolRail {
     this.pressureClear.type = 'button';
     this.pressureClear.title = 'Remove the pressure overlay';
     this.pressureClear.addEventListener('click', () => this.target?.pressure?.clear());
+    const pressureModes = html('div', 'stage-modes pressure-modes');
+    pressureModes.append(...this.pressureModes);
     const pressureControls = html('div', 'pressure-controls');
     pressureControls.append(
       html('span', 'stage-bar-label', 'Grid'),
@@ -294,6 +312,7 @@ export class ToolRail {
       html('span', 'stage-bar-label', 'Field'),
       this.pressureStatus,
       this.pressureCollapse,
+      pressureModes,
       this.pressureSamples,
       pressureControls,
       pressureLegend,
@@ -354,10 +373,16 @@ export class ToolRail {
     const pressure = target.pressure;
     if (this.pressureItem) this.pressureItem.hidden = !pressure;
     if (pressure) {
+      this.pressureTemplateMode = pressure.mode;
       delete this.pressureSamples.dataset.touched;
       if (!this.pressureSamples.value.trim()) this.pressureSamples.value = pressure.template();
     }
     this.render();
+  }
+
+  /** Reveal the pressure panel from an external control, e.g. the viewport HUD. */
+  openPressurePanel(): void {
+    if (this.target?.pressure) this.setHeld('pressure', true);
   }
 
   /** Fill the sample box once the scene exists, unless the operator already edited it. */
@@ -407,6 +432,7 @@ export class ToolRail {
   }
 
   private pressureInputError(short: string, detail: string): void {
+    this.pressureLocalStatus = short;
     this.pressureStatus.textContent = short;
     this.pressureNote.textContent = `${detail} Fix the JSON above, then press Compute again.`;
     this.pressureNote.classList.add('is-error');
@@ -420,31 +446,52 @@ export class ToolRail {
       parsed = JSON.parse(this.pressureSamples.value);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      const lineColumn = message.match(/line (\d+) column (\d+)/);
       const at = message.match(/position (\d+)/);
-      const near = at ? Number(at[1]) : Number.POSITIVE_INFINITY;
-      this.pressureInputError(
-        'Invalid input',
-        near <= 5 ? 'JSON syntax error near the beginning of the input.' : `JSON syntax error near character ${near}.`,
-      );
+      const detail = lineColumn
+        ? `JSON syntax error at line ${lineColumn[1]}, column ${lineColumn[2]}.`
+        : at ? `JSON syntax error near character ${at[1]}.` : 'JSON syntax error.';
+      this.pressureInputError('Invalid input', detail);
+      const caret = at ? Math.max(0, Number(at[1]) - 1) : 0;
+      this.pressureSamples.focus();
+      this.pressureSamples.setSelectionRange(caret, caret);
       return;
     }
     if (!Array.isArray(parsed) || !parsed.length) {
       this.pressureInputError('Invalid input', 'Need a JSON array with at least one pressure sample.');
       return;
     }
-    const samples: PressureSample[] = [];
+    const flow = pressure.mode === 'flow';
+    const pressureSamples: PressureSample[] = [];
+    const flowSamples: FlowSample[] = [];
+    const positionOk = (item: Record<string, unknown>): item is Record<string, unknown> & { position: unknown[] } =>
+      Array.isArray(item.position) && item.position.length === 3 && item.position.every(Number.isFinite);
     for (const item of parsed) {
-      if (!isRecord(item) || !Array.isArray(item.position) || item.position.length !== 3 || !item.position.every(Number.isFinite) || typeof item.pressure !== 'number' || !Number.isFinite(item.pressure)) {
-        this.pressureInputError('Invalid input', 'Each sample needs position[3] and a finite numeric pressure.');
+      if (!isRecord(item) || !positionOk(item)) {
+        this.pressureInputError('Invalid input', 'Each sample needs position[3] with finite coordinates.');
         return;
       }
-      samples.push({ position: [item.position[0]!, item.position[1]!, item.position[2]!], pressure: item.pressure });
+      const position = [item.position[0]!, item.position[1]!, item.position[2]!] as [number, number, number];
+      if (flow) {
+        if (!Array.isArray(item.velocity) || item.velocity.length !== 3 || !item.velocity.every(Number.isFinite)) {
+          this.pressureInputError('Invalid input', 'Each velocity sample needs velocity[3] with finite m/s values.');
+          return;
+        }
+        flowSamples.push({ position, velocity: [item.velocity[0]!, item.velocity[1]!, item.velocity[2]!] });
+      } else {
+        if (typeof item.pressure !== 'number' || !Number.isFinite(item.pressure)) {
+          this.pressureInputError('Invalid input', 'Each pressure sample needs a finite numeric pressure.');
+          return;
+        }
+        pressureSamples.push({ position, pressure: item.pressure });
+      }
     }
+    this.pressureLocalStatus = undefined;
     this.pressureRun.disabled = true;
     this.pressureStatus.textContent = 'Computing…';
     this.pressureNote.textContent = 'Computing — the old field is hidden until the new result is ready.';
     try {
-      await pressure.compute(samples);
+      await pressure.compute(flow ? flowSamples : pressureSamples);
     } finally {
       this.pressureRun.disabled = false;
     }
@@ -490,27 +537,43 @@ export class ToolRail {
     const pressure = target.pressure;
     if (this.pressureItem) this.pressureItem.hidden = !pressure;
     if (pressure) {
-      this.pressureNote.classList.toggle('is-error', pressure.status.startsWith('Invalid') || pressure.status.startsWith('Failed'));
+      if (pressure.mode !== this.pressureTemplateMode) {
+        this.pressureTemplateMode = pressure.mode;
+        delete this.pressureSamples.dataset.touched;
+        this.pressureSamples.value = pressure.template();
+      }
+      const statusNow = this.pressureLocalStatus ?? pressure.status;
+      this.pressureNote.classList.toggle('is-error', statusNow.startsWith('Invalid') || statusNow.startsWith('Failed'));
+      for (const element of this.pressureModes) {
+        element.classList.toggle('is-active', element.dataset.mode === pressure.mode);
+      }
+      // Arrows are far denser than points; cap the vector grid at 16³ so the
+      // model stays visible even at the maximum operator-selected density.
+      for (const option of this.pressureResolution.options) {
+        option.disabled = pressure.mode === 'flow' && Number(option.value) > FLOW_GRID_MAX;
+      }
       this.buttons.pressure.classList.toggle('is-active', pressure.active);
       this.buttons.pressure.classList.toggle('is-hidden', pressure.hasField && !pressure.active);
       this.buttons.pressure.setAttribute('aria-pressed', String(pressure.active));
-      this.pressureStatus.textContent = pressure.status;
+      this.pressureStatus.textContent = statusNow;
       if (Number(this.pressureResolution.value) !== pressure.resolution) this.pressureResolution.value = String(pressure.resolution);
       if (Number(this.pressureOpacityInput.value) !== pressure.opacity) this.pressureOpacityInput.value = String(pressure.opacity);
       this.pressureBarElement.classList.toggle('is-busy', pressure.busy);
       this.pressureRun.disabled = pressure.busy;
       this.pressureClear.disabled = pressure.busy || !pressure.hasField;
       const [min, max] = (pressure.active ? pressure.range : undefined) ?? [Number.NaN, Number.NaN];
-      this.pressureLegendMin.textContent = Number.isFinite(min) ? `${min.toFixed(1)} Pa` : '—';
-      this.pressureLegendMax.textContent = Number.isFinite(max) ? `${max.toFixed(1)} Pa` : '—';
+      this.pressureLegendMin.textContent = Number.isFinite(min) ? `${min.toFixed(1)} ${pressure.unit}` : '—';
+      this.pressureLegendMax.textContent = Number.isFinite(max) ? `${max.toFixed(1)} ${pressure.unit}` : '—';
       if (pressure.busy) {
         this.pressureNote.textContent = 'Computing — the old field is hidden until the new result is ready.';
-      } else if (!pressure.status.startsWith('Invalid')) {
-        this.pressureNote.textContent = pressure.status.startsWith('Failed')
-          ? pressure.status
+      } else if (!statusNow.startsWith('Invalid')) {
+        this.pressureNote.textContent = statusNow.startsWith('Failed')
+          ? statusNow
           : !pressure.active && pressure.hasField
-            ? 'Field is hidden — click Field or press P to show it.'
-            : 'World metres · Pa · IDW preview only, not CFD';
+            ? 'Overlay is hidden — click the Field icon or press P to show it.'
+            : pressure.mode === 'flow'
+              ? 'World metres · m/s · colour = speed · IDW preview, not CFD'
+              : 'World metres · Pa · IDW preview only, not CFD';
       }
     }
 

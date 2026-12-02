@@ -13,10 +13,14 @@
  * measurement overlay.
  */
 import type { Device } from '@luma.gl/core';
-import { poseJointWithConstraint, type PressurePosition, type PressureSample } from '@twinkit/core';
+import { poseJointWithConstraint, type FlowPosition, type FlowSample, type PressurePosition, type PressureSample } from '@twinkit/core';
 import type { DraftNode } from '@twinkit/authoring';
 import type { Constraint, Vec3 } from '@twinkit/protocol';
 import {
+  FLOW_GRID_MAX,
+  FlowExecutor,
+  flowGrid,
+  flowSpeeds,
   PRESSURE_GRID_DEFAULT,
   PressureExecutor,
   pressureColor,
@@ -25,6 +29,7 @@ import {
   Stage,
   type Backend,
   type OverlayView,
+  type PressureFieldMode,
   type RailPressureTarget,
   type StageNode,
   type ViewportAsset,
@@ -63,11 +68,21 @@ export class StudioViewport extends Stage {
   private readonly pressureHudSwatch: HTMLSpanElement;
   private readonly pressureHudText: HTMLSpanElement;
   private readonly pressureHudHide: HTMLButtonElement;
+  private readonly pressureHudAdjust: HTMLButtonElement;
+  private readonly pressureHudDensity: HTMLButtonElement;
+  private lastFieldSamples: readonly PressureSample[] | readonly FlowSample[] = [];
   private pressureClearNotice?: number;
+  /** Set by the workspace so the HUD can reveal the rail panel. */
+  onPressureAdjust?: () => void;
   private pressureNoticeUntil = 0;
   private executor?: PressureExecutor;
+  private flowExecutor?: FlowExecutor;
+  private pressureMode: PressureFieldMode = 'pressure';
   private pressurePoints: readonly PressurePosition[] = [];
   private pressureValues: Float32Array = new Float32Array();
+  private flowPoints: readonly FlowPosition[] = [];
+  private flowValues: Float32Array = new Float32Array();
+  private flowMagnitudes: Float32Array = new Float32Array();
   private pressureBounds: [number, number] = [0, 1];
   private pressureResolution = PRESSURE_GRID_DEFAULT;
   private pressureOpacity = 0.65;
@@ -104,19 +119,37 @@ export class StudioViewport extends Stage {
     this.pressureHudSwatch = el('span', { class: 'pressure-hud-swatch' });
     this.pressureHudText = el('span', { class: 'pressure-hud-text' });
     this.pressureHudHide = el('button', { class: 'pressure-hud-hide', type: 'button', text: 'Hide field' });
-    this.pressureHudHide.title = 'Hide the pressure overlay; click Field or press P to show it again';
+    this.pressureHudHide.title = 'Hide the overlay; click Field or press P to show it again';
     this.pressureHudHide.addEventListener('click', () => this.setPressureActive(false));
-    this.pressureHud = el('div', { class: 'pressure-hud', hidden: true }, this.pressureHudSwatch, this.pressureHudText, this.pressureHudHide);
+    this.pressureHudAdjust = el('button', { class: 'pressure-hud-adjust', type: 'button', text: 'Adjust' });
+    this.pressureHudAdjust.title = 'Open the Field panel';
+    this.pressureHudAdjust.addEventListener('click', () => this.onPressureAdjust?.());
+    this.pressureHudDensity = el('button', { class: 'pressure-hud-density', type: 'button', text: 'Reduce density' });
+    this.pressureHudDensity.title = 'Halve the grid resolution and recompute the current samples';
+    this.pressureHudDensity.addEventListener('click', () => {
+      if (!this.lastFieldSamples.length) return;
+      const next = this.pressureResolution >= 32 ? 16 : this.pressureResolution >= 16 ? 8 : 8;
+      this.setPressureResolution(next);
+      void this.computePressure(this.lastFieldSamples);
+    });
+    this.pressureHud = el('div', { class: 'pressure-hud', hidden: true }, this.pressureHudSwatch, this.pressureHudText, this.pressureHudDensity, this.pressureHudAdjust, this.pressureHudHide);
     host.append(this.pressureLayer, this.measureLayer, this.measureLabel, this.pressureHud);
     const self = this;
     this.pressureController = {
+      get mode() { return self.pressureMode; },
+      get unit() { return self.pressureMode === 'flow' ? 'm/s' : 'Pa'; },
       get active() { return self.pressureStateValue.active; },
-      get hasField() { return self.pressureValues.length > 0; },
+      get hasField() { return self.pressureMode === 'flow' ? self.flowValues.length > 0 : self.pressureValues.length > 0; },
       get busy() { return self.pressureBusy; },
       get status() { return self.pressureStateValue.status; },
       get resolution() { return self.pressureResolution; },
       get opacity() { return self.pressureOpacity; },
-      get range() { return self.pressureValues.length ? self.pressureBounds : undefined; },
+      get range() {
+        return self.pressureMode === 'flow'
+          ? (self.flowValues.length ? self.pressureBounds : undefined)
+          : (self.pressureValues.length ? self.pressureBounds : undefined);
+      },
+      setMode: (mode) => self.setPressureMode(mode),
       setActive: (active) => self.setPressureActive(active),
       setResolution: (resolution) => self.setPressureResolution(resolution),
       setOpacity: (opacity) => self.setPressureOpacity(opacity),
@@ -186,15 +219,39 @@ export class StudioViewport extends Stage {
     return this.pressureController;
   }
 
+  private get hasPressureField(): boolean {
+    return this.pressureMode === 'flow' ? this.flowValues.length > 0 : this.pressureValues.length > 0;
+  }
+
+  /** Switching scalar/vector clears the previous field; the two cannot be mixed. */
+  setPressureMode(mode: PressureFieldMode): void {
+    if (mode === this.pressureMode) return;
+    this.pressureMode = mode;
+    this.pressureResolution = mode === 'flow' ? 8 : PRESSURE_GRID_DEFAULT;
+    this.pressureRun++;
+    this.pressureBusy = false;
+    this.pressurePoints = [];
+    this.pressureValues = new Float32Array();
+    this.lastFieldSamples = [];
+    this.flowPoints = [];
+    this.flowValues = new Float32Array();
+    this.flowMagnitudes = new Float32Array();
+    this.pressureSummary = 'No field';
+    this.pressureBackend = '—';
+    this.pressureStateValue = { active: false, status: 'No field', resolution: this.pressureResolution };
+    this.updatePressureLayer();
+    this.onPressureChange?.();
+  }
+
   setPressureActive(active: boolean): void {
-    if (active && !this.pressureValues.length) {
+    if (active && !this.hasPressureField) {
       this.setPressureStatus('No field — paste samples and Compute');
       return;
     }
     this.pressureStateValue = {
       ...this.pressureStateValue,
       active,
-      status: active ? this.pressureSummary : 'Field hidden · P to show',
+      status: active ? this.pressureSummary : 'Overlay hidden · click Field or press P',
     };
     this.updatePressureLayer();
     this.onPressureChange?.();
@@ -206,11 +263,14 @@ export class StudioViewport extends Stage {
   }
 
   setPressureResolution(resolution: number): void {
-    this.pressureResolution = Math.max(8, Math.min(32, Math.round(resolution)));
+    // The rail disables >16 for the vector field; enforce it here too so any
+    // other caller cannot request a 32³ arrow wall.
+    const ceiling = this.pressureMode === 'flow' ? FLOW_GRID_MAX : 32;
+    this.pressureResolution = Math.max(8, Math.min(ceiling, Math.round(resolution)));
     this.pressureStateValue = {
       ...this.pressureStateValue,
       resolution: this.pressureResolution,
-      status: this.pressureValues.length ? 'Resolution changed — recompute' : this.pressureStateValue.status,
+      status: this.hasPressureField ? 'Resolution changed — recompute' : this.pressureStateValue.status,
     };
     this.onPressureChange?.();
   }
@@ -218,6 +278,25 @@ export class StudioViewport extends Stage {
   /** A usable starting point derived from the assembled scene, not a fake sensor. */
   pressureTemplate(): string {
     const box = this.bounds ?? this.visibleBounds();
+    const round = (value: number): number => Number(value.toFixed(3));
+    if (this.pressureMode === 'flow') {
+      if (!box) return JSON.stringify([{ position: [0, 0, 0], velocity: [1, 0, 0] }], null, 2);
+      const [minX, minY, minZ] = box.min;
+      const [maxX, maxY, maxZ] = box.max;
+      const cx = (minX + maxX) / 2;
+      const cy = (minY + maxY) / 2;
+      const cz = (minZ + maxZ) / 2;
+      return JSON.stringify(
+        [
+          { position: [round(minX), round(cy), round(cz)], velocity: [5, 0, 0] },
+          { position: [round(maxX), round(cy), round(cz)], velocity: [-5, 0, 0] },
+          { position: [round(cx), round(minY), round(cz)], velocity: [0, 8, 0] },
+          { position: [round(cx), round(maxY), round(cz)], velocity: [0, -8, 0] },
+        ],
+        null,
+        2,
+      );
+    }
     if (!box) {
       return JSON.stringify([{ position: [0, 0, 0], pressure: 100 }], null, 2);
     }
@@ -226,7 +305,6 @@ export class StudioViewport extends Stage {
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
     const cz = (minZ + maxZ) / 2;
-    const round = (value: number): number => Number(value.toFixed(3));
     return JSON.stringify(
       [
         { position: [round(minX), round(cy), round(cz)], pressure: 100 },
@@ -239,7 +317,8 @@ export class StudioViewport extends Stage {
     );
   }
 
-  async computePressure(samples: readonly PressureSample[]): Promise<void> {
+  async computePressure(samples: readonly PressureSample[] | readonly FlowSample[]): Promise<void> {
+    this.lastFieldSamples = samples;
     const run = ++this.pressureRun;
     window.clearTimeout(this.pressureClearNotice);
     this.pressureNoticeUntil = 0;
@@ -247,18 +326,34 @@ export class StudioViewport extends Stage {
     this.setPressureStatus(`Computing ${samples.length} samples…`);
     this.updatePressureLayer();
     try {
-      if (!samples.length) throw new Error('至少需要一个压力样本');
+      if (!samples.length) throw new Error('至少需要一个样本');
       const box = this.visibleBounds();
       if (!box) throw new Error('当前视口没有可见零件');
-      const points = pressureGrid(box, this.pressureResolution);
-      const executor = (this.executor ??= await PressureExecutor.create());
-      const result = await executor.compute(samples, points, { chunkSize: 128, yieldEveryMs: 8 });
-      if (run !== this.pressureRun) return;
-      this.pressurePoints = points;
-      this.pressureValues = result.values;
-      this.pressureBounds = pressureRange(samples.map((sample) => sample.pressure));
-      this.pressureBackend = result.backend === 'webgpu' ? 'WebGPU' : 'CPU fallback';
-      this.pressureSummary = `${this.pressureBackend} · ${points.length} pts`;
+      const chunkOptions = { chunkSize: 128, yieldEveryMs: 8 };
+      if (this.pressureMode === 'flow') {
+        const points = flowGrid(box, this.pressureResolution);
+        const executor = (this.flowExecutor ??= await FlowExecutor.create());
+        const result = await executor.compute(samples as readonly FlowSample[], points as readonly FlowPosition[], chunkOptions);
+        if (run !== this.pressureRun) return;
+        this.flowPoints = points;
+        this.flowValues = result.values;
+        this.flowMagnitudes = flowSpeeds(result.values);
+        this.pressureBounds = pressureRange(this.flowMagnitudes);
+        this.pressureBackend = result.backend === 'webgpu' ? 'WebGPU' : 'CPU fallback';
+      } else {
+        const points = pressureGrid(box, this.pressureResolution);
+        const executor = (this.executor ??= await PressureExecutor.create());
+        const result = await executor.compute(samples as readonly PressureSample[], points, chunkOptions);
+        if (run !== this.pressureRun) return;
+        this.pressurePoints = points;
+        this.pressureValues = result.values;
+        this.pressureBounds = pressureRange((samples as readonly PressureSample[]).map((sample) => sample.pressure));
+        this.pressureBackend = result.backend === 'webgpu' ? 'WebGPU' : 'CPU fallback';
+      }
+      // Count the active mode's grid: the other one is always empty here, but
+      // summing both would silently drift if that ever changes.
+      const pointCount = this.pressureMode === 'flow' ? this.flowPoints.length : this.pressurePoints.length;
+      this.pressureSummary = `${this.pressureBackend} · ${pointCount} pts`;
       this.pressureStateValue = { active: true, status: this.pressureSummary, resolution: this.pressureResolution };
     } catch (error) {
       if (run !== this.pressureRun) return;
@@ -278,24 +373,30 @@ export class StudioViewport extends Stage {
     this.pressureBusy = false;
     this.pressurePoints = [];
     this.pressureValues = new Float32Array();
+    this.lastFieldSamples = [];
+    this.flowPoints = [];
+    this.flowValues = new Float32Array();
+    this.flowMagnitudes = new Float32Array();
     this.pressureSummary = 'No field';
     this.pressureBackend = '—';
-    this.pressureStateValue = { active: false, status: 'Field cleared — paste samples or click Field', resolution: this.pressureResolution };
+    this.pressureStateValue = { active: false, status: 'Field cleared — click Field to paste samples', resolution: this.pressureResolution };
     this.updatePressureLayer();
     this.pressureNoticeUntil = performance.now() + 2200;
-    this.pressureHudText.textContent = 'Field cleared — paste samples or click Field';
+    this.pressureHudText.textContent = 'Field cleared — click Field to paste samples';
     this.pressureHudSwatch.hidden = true;
     this.pressureHudHide.hidden = true;
     this.pressureHud.hidden = false;
     this.pressureClearNotice = window.setTimeout(() => {
-      if (!this.pressureValues.length) { this.pressureNoticeUntil = 0; this.pressureHud.hidden = true; }
+      if (!this.hasPressureField) { this.pressureNoticeUntil = 0; this.pressureHud.hidden = true; }
     }, 2200);
     this.onPressureChange?.();
   }
 
   override destroy(): void {
     void this.executor?.destroy();
+    void this.flowExecutor?.destroy();
     this.executor = undefined;
+    this.flowExecutor = undefined;
     super.destroy();
   }
 
@@ -318,15 +419,20 @@ export class StudioViewport extends Stage {
 
   /** Project the IDW grid into a 2D canvas; explode hides it like the measure line. */
   private updatePressureLayer(): void {
+    const flow = this.pressureMode === 'flow';
+    const hasValues = flow ? this.flowValues.length > 0 : this.pressureValues.length > 0;
     const view: OverlayView | undefined =
-      this.pressureStateValue.active && !this.pressureBusy && this.pressureValues.length > 0 && this.explode === 0
+      this.pressureStateValue.active && !this.pressureBusy && hasValues && this.explode === 0
         ? this.overlayView()
         : undefined;
-    if (!view || !this.pressurePoints.length) {
+    const points: readonly (readonly [number, number, number])[] = flow ? this.flowPoints : this.pressurePoints;
+    if (!view || !points.length) {
       this.pressureLayer.hidden = true;
-      if (this.pressureNoticeUntil > performance.now() && !this.pressureValues.length) {
+      if (this.pressureNoticeUntil > performance.now() && !hasValues) {
         this.pressureHudSwatch.hidden = true;
         this.pressureHudHide.hidden = true;
+        this.pressureHudAdjust.hidden = true;
+        this.pressureHudDensity.hidden = true;
         this.pressureHud.hidden = false;
       } else {
         this.pressureHud.hidden = true;
@@ -347,26 +453,72 @@ export class StudioViewport extends Stage {
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
     context.clearRect(0, 0, view.width, view.height);
     const [min, max] = this.pressureBounds;
-    const count = this.pressurePoints.length;
+    const count = points.length;
     const dense = count > 10000;
     // Draw a readable subset of a dense grid; the computed values stay complete.
     const stride = count > 20000 ? 8 : dense ? 4 : count > 4000 ? 2 : 1;
     const radius = dense ? 1.3 : count > 4000 ? 1.9 : 2.4;
+    const box = this.bounds ?? this.visibleBounds();
+    const arrowWorld = box
+      ? Math.max(Math.abs(box.max[0] - box.min[0]), Math.abs(box.max[1] - box.min[1]), Math.abs(box.max[2] - box.min[2]), 1e-6) * 0.08
+      : 1;
     context.globalAlpha = this.pressureOpacity;
     for (let i = 0; i < count; i += stride) {
-      const point = this.pressurePoints[i]!;
+      const point = points[i]!;
       const projected = this.project(view, [point[0], point[1], point[2]]);
       if (!projected || projected.x < -4 || projected.y < -4 || projected.x > view.width + 4 || projected.y > view.height + 4) continue;
-      context.fillStyle = pressureColor(this.pressureValues[i] ?? 0, min, max);
+      const magnitude = flow ? (this.flowMagnitudes[i] ?? 0) : (this.pressureValues[i] ?? 0);
+      const color = pressureColor(magnitude, min, max);
+      if (!flow) {
+        context.fillStyle = color;
+        context.beginPath();
+        context.arc(projected.x, projected.y, radius, 0, Math.PI * 2);
+        context.fill();
+        continue;
+      }
+      const vx = this.flowValues[i * 4]!;
+      const vy = this.flowValues[i * 4 + 1]!;
+      const vz = this.flowValues[i * 4 + 2]!;
+      const speed = magnitude;
+      if (!(speed > 0)) {
+        context.fillStyle = color;
+        context.beginPath();
+        context.arc(projected.x, projected.y, radius, 0, Math.PI * 2);
+        context.fill();
+        continue;
+      }
+      const tip = this.project(view, [point[0] + (vx / speed) * arrowWorld, point[1] + (vy / speed) * arrowWorld, point[2] + (vz / speed) * arrowWorld]);
+      if (!tip) continue;
+      const dx = tip.x - projected.x;
+      const dy = tip.y - projected.y;
+      const length = Math.hypot(dx, dy);
+      if (length < 1) continue;
+      const ux = dx / length;
+      const uy = dy / length;
+      const nx = -uy;
+      const ny = ux;
+      const head = Math.min(5, length * 0.45);
+      context.strokeStyle = color;
+      context.lineWidth = 1.4;
       context.beginPath();
-      context.arc(projected.x, projected.y, radius, 0, Math.PI * 2);
+      context.moveTo(projected.x, projected.y);
+      context.lineTo(tip.x, tip.y);
+      context.stroke();
+      context.fillStyle = color;
+      context.beginPath();
+      context.moveTo(tip.x, tip.y);
+      context.lineTo(tip.x - ux * head + nx * head * 0.5, tip.y - uy * head + ny * head * 0.5);
+      context.lineTo(tip.x - ux * head - nx * head * 0.5, tip.y - uy * head - ny * head * 0.5);
+      context.closePath();
       context.fill();
     }
     context.globalAlpha = 1;
     this.pressureLayer.hidden = false;
-    this.pressureHudText.textContent = `${min.toFixed(1)} – ${max.toFixed(1)} Pa · ${count} pts · ${this.pressureBackend}`;
+    this.pressureHudText.textContent = `${min.toFixed(1)} – ${max.toFixed(1)} ${flow ? 'm/s' : 'Pa'} · ${count} pts · ${this.pressureBackend}`;
     this.pressureHudSwatch.hidden = false;
     this.pressureHudHide.hidden = false;
+    this.pressureHudAdjust.hidden = false;
+    this.pressureHudDensity.hidden = false;
     this.pressureHud.hidden = false;
   }
 

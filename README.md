@@ -252,7 +252,8 @@ Both contracts are guarded at runtime: duplicate node ids, dangling `parentId`, 
 - **P1 — Versioning and runtime:** done. `@twinkit/registry` (memory and PostgreSQL stores), `apps/twin` (serve a version, ingest telemetry, push state), publish and activate from Studio, and `apps/viewer` as the read-only client.
 - **P1 — Selection and placement:** done. Click-to-select in the viewport and anchor snapping over manifest anchors (derived from bounds, or supplied with `--anchors`). Extracting real mating faces from STEP still needs a CAD kernel.
 - **P2 — pressure field (done):** WebGPU compute IDW interpolation with a Web Worker CPU fallback, plus Studio's Field tool that projects the result as a colour grid. It is an interpolation preview, not CFD, and is never written to the document. At 4096 samples × 65536 queries the Worker path measured 1182 ms with a 6.3 ms longest main-thread gap.
-- **P2 — remaining:** CesiumJS macro/micro handoff and flow-field rendering.
+- **P2 — flow field (done):** Vector IDW interpolation with the same WebGPU compute / Worker CPU fallback, rendered as projected arrows in Studio. The Field tool switches between Scalar (pressure, Pa) and Vector (velocity, m/s); both share the core IDW primitives and the rail panel.
+- **P2 — remaining:** CesiumJS macro/micro handoff.
 
 ## License
 

@@ -21,6 +21,8 @@ export interface SceneNode {
 }
 
 export * from './assets.js';
+export * from './flow-field.js';
+export * from './idw-field.js';
 export * from './joint-controller.js';
 export * from './motion.js';
 export * from './pose.js';

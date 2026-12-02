@@ -59,7 +59,7 @@ The workspace uses pnpm workspaces. Dependency direction is strictly `apps → r
 
 TwinKit uses **luma.gl** with **WebGPU** instead of a traditional WebGL-only stack.
 
-- Compute shaders process high-volume sensor streams before they reach the scene graph.
+- Compute shaders currently interpolate field previews (pressure in Pa, velocity in m/s) over a grid; processing high-volume telemetry streams in compute is still a P2 goal. Telemetry itself enters through the runtime, never through the renderer.
 - `InstancedMesh` renders repeated parts such as bolts, valves and sensors without a draw call per instance.
 - The target for large repeated assemblies is 120 FPS on supported desktop GPUs; WebGL fallback is a compatibility target, not the performance baseline.
 
@@ -70,6 +70,8 @@ glTF materials created by `createScenegraphsFromGLTF` read the `pbrProjection` u
 Because `ScenegraphNode.rotation` holds Euler angles, the joint solver writes a column-major `localMatrix` and the renderer applies it with `setMatrix()`; quaternions never round-trip through Euler angles.
 
 ### Macro / micro dual-engine handoff
+
+**Status: not implemented — P2.** The steps below describe the intended contract; no CesiumJS layer ships today.
 
 1. **Macro:** CesiumJS renders tilted photogrammetry, 3D Tiles and the plant network.
 2. **Locate:** Each twin publishes an ENU (East-North-Up) anchor relative to its parent geodetic position.

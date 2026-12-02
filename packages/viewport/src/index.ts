@@ -7,9 +7,11 @@
 export type { Backend, RenderDevice } from './device.js';
 export { createRenderDevice } from './device.js';
 export { configureDraco } from './draco.js';
+export { FlowExecutor } from './flow-executor.js';
+export type { FlowComputeOptions, FlowResult, FlowWorkerFactory } from './flow-executor.js';
 export { PressureExecutor } from './pressure-executor.js';
 export type { PressureComputeOptions, PressureResult } from './pressure-executor.js';
-export { PRESSURE_GRID_DEFAULT, PRESSURE_GRID_RESOLUTIONS, pressureColor, pressureGrid, pressureRange } from './pressure-grid.js';
+export { FLOW_GRID_MAX, PRESSURE_GRID_DEFAULT, PRESSURE_GRID_RESOLUTIONS, flowGrid, flowSpeeds, pressureColor, pressureGrid, pressureRange } from './pressure-grid.js';
 
 export type { LoadedAsset, ViewportAsset } from './assets.js';
 export { loadViewportAsset } from './assets.js';
@@ -62,7 +64,7 @@ export { Stage } from './stage.js';
 export type { OverlayView, SectionState, StageNode, StageOptions } from './stage.js';
 
 export { ToolRail } from './rail.js';
-export type { RailPressureTarget, RailTarget } from './rail.js';
+export type { PressureFieldMode, RailPressureTarget, RailTarget } from './rail.js';
 
 export { ViewCube } from './view-cube.js';
 export type { ViewCubeOptions } from './view-cube.js';

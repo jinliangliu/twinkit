@@ -35,8 +35,9 @@
     "viewer:build": "pnpm --filter @twinkit/viewer build",
     "dev:stack": "node scripts/dev-stack.mjs",
     "dev:stack:registry": "node scripts/dev-stack.mjs --with-registry",
-    "test:pressure": "pnpm --filter @twinkit/viewport... build && node --test packages/core/test/pressure-field.test.mjs scripts/test/pressure-executor.test.mjs",
+    "test:pressure": "pnpm --filter @twinkit/viewport... build && node --test packages/core/test/pressure-field.test.mjs packages/core/test/flow-field.test.mjs scripts/test/pressure-executor.test.mjs scripts/test/flow-executor.test.mjs scripts/test/pressure-overlay.test.mjs",
     "test:pressure:browser": "pnpm --filter @twinkit/viewport... build && node scripts/test/pressure-webgpu.browser.mjs",
+    "test:flow:browser": "pnpm --filter @twinkit/viewport... build && node scripts/test/flow-webgpu.browser.mjs",
     "bench:pressure": "pnpm --filter @twinkit/viewport... build && node scripts/test/pressure-webgpu.browser.mjs --benchmark"
   },
   "devDependencies": {

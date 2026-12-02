@@ -140,6 +140,14 @@ Both are presentation state: the draft, the published document and the twin neve
 the same maths as the viewer (`@twinkit/core` presentation helpers), so a cut designed here looks the
 same to an operator.
 
+**Field** (`P`) is a third rail tool with two modes. **Scalar** interpolates pressure in Pa and draws colour dots;
+**Vector** interpolates velocity in m/s and draws arrows whose direction is the projected velocity and whose colour
+is its speed. Switching mode clears the previous field because the two cannot be mixed. The vector grid defaults to
+8³ and is capped at 16³ — arrows are much denser than dots, and a 32³ arrow field hides the assembly. The viewport
+HUD keeps a persistent colour scale, range, point count and backend, plus **Reduce density** to halve the grid in
+place, **Adjust** to reopen the panel, and **Hide field**. Both modes are IDW visualisation previews, not CFD, and
+never enter the document.
+
 **Pressure** (`P`) is a third rail tool, but unlike Section and Explode it does not change the document or
 the twin. Its fly-out starts with four sample positions derived from the assembled bounding box; replace
 them with a JSON array of `{ "position": [x, y, z], "pressure": Pa }` in world metres, choose a grid

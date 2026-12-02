@@ -97,8 +97,27 @@
 }
 
 .viewport-host .pressure-hud-swatch[hidden],
+.viewport-host .pressure-hud-adjust[hidden],
+.viewport-host .pressure-hud-density[hidden],
 .viewport-host .pressure-hud-hide[hidden] {
   display: none;
+}
+
+.pressure-hud-adjust,
+.pressure-hud-density {
+  border: 1px solid var(--vp-line, #1f2833);
+  border-radius: 3px;
+  background: none;
+  color: var(--vp-text-dim, #93a3b6);
+  font: 600 10px/1.3 var(--vp-mono, ui-monospace, monospace);
+  padding: 2px 5px;
+  cursor: pointer;
+}
+
+.pressure-hud-adjust:hover,
+.pressure-hud-density:hover {
+  color: var(--vp-accent, #5eead4);
+  border-color: var(--vp-accent, #5eead4);
 }
 
 .pressure-hud-hide {
@@ -293,10 +312,10 @@
   position: absolute;
   left: 0;
   bottom: 0;
-  width: 45%;
-  height: 3px;
+  width: 60%;
+  height: 4px;
   background: var(--vp-accent);
-  box-shadow: 0 0 8px var(--vp-accent);
+  box-shadow: 0 0 10px var(--vp-accent);
   animation: pressure-progress 900ms ease-in-out infinite;
 }
 
@@ -381,6 +400,10 @@
   cursor: default;
 }
 
+.pressure-modes {
+  grid-column: 1 / -1;
+}
+
 .pressure-opacity {
   width: 64px;
 }
@@ -417,10 +440,10 @@
 .pressure-bar .stage-bar-note {
   grid-column: 1 / -1;
   white-space: normal;
-  padding: 3px 5px;
+  padding: 4px 6px;
   border-left: 2px solid var(--vp-warn);
   color: var(--vp-warn);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 .pressure-bar .stage-bar-note.is-error {
