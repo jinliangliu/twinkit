@@ -344,6 +344,14 @@ active 不在集合里，按"从外部改了选择"的规则重置成 `{active}`
 
 ---
 
+## 十六、写文件前先确认基线，Write 会静默删掉已提交的实现
+
+**症状**：同一路径的 `handoff.ts` 被整文件重写，`classifyView` / `handoffBlend` / `localCamera` 连同 8 项测试一起消失；全仓测试仍然 382 项全绿，因为测试文件也被同一份新实现换掉了。
+**原因**：两次会话之间 `main` 前进了一个提交（`b769db7`，按场景半径切换 + smoothstep），本轮没有先看 `git log` / `git status` 就直接 `Write`。覆盖是静默的，`tsc` 也不会报错——被删的 API 没有任何调用方。
+**做法**：每轮动手前先 `git log -1` 与 `git status`；对已存在路径先用 `Read` 或 `git log -- <path>` 确认归属；需要替换时用 `git show <sha>:<path>` 对比，而不是凭记忆重写。**"测试全绿"不能证明没删东西**：若测试与被测代码被同一次覆盖替换，绿灯只说明新代码自洽。删除公开 API 要在提交说明里显式写出。
+
+---
+
 ## 改完一个功能的检查单
 
 1. `pnpm -r build`（含 apps；docs 被 safe-delete 拦住时先清 `.vitepress/.temp`）

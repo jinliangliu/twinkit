@@ -73,11 +73,11 @@ Because `ScenegraphNode.rotation` holds Euler angles, the joint solver writes a 
 
 **Status: coordinate contract implemented; CesiumJS layer not shipped.**
 
-`@twinkit/runtime` converts a WGS84 origin into the scene→ECEF matrix and back (`sceneToEcefMatrix`, `ecefToSceneMatrix`, `parseGeodeticOrigin`). The origin is deployment configuration, not a document field, so definitions stay location-free. The camera half is there too: `cameraEcefToScene` / `cameraSceneToEcef` convert a global look-at pose, and `evaluateHandoff` adds the enter/exit hysteresis that stops the view flickering at the boundary. Drawing the macro view with CesiumJS is still P2.
+`@twinkit/runtime` converts a WGS84 origin into the scene→ECEF matrix and back (`sceneToEcefMatrix`, `ecefToSceneMatrix`, `parseGeodeticOrigin`), and decides when to switch engines (`classifyView`, `handoffBlend`, `localCamera`, with both thresholds as multiples of the scene radius). It also converts a full camera pose (`cameraEcefToScene`, `cameraSceneToEcef`) so both engines look at the same point, not just stand the same distance away. The origin is deployment configuration, not a document field, so definitions stay location-free. Drawing the macro view is still P2.
 
 1. **Macro:** CesiumJS renders tilted photogrammetry, 3D Tiles and the plant network.
 2. **Locate:** The deployment supplies each twin's WGS84 origin — latitude, longitude, height above the ellipsoid, and a heading that is a *bearing*: the direction the scene's -Z axis faces, clockwise from true north.
-3. **Transition:** On camera approach, the runtime builds an ENU-to-local transform matrix and aligns the TwinKit scene origin with the Cesium camera frame.
+3. **Transition:** The runtime classifies each frame by camera distance over the scene radius — micro at or below 2 radii, macro at or above 4 — and keeps the current engine until the *other* threshold is crossed, so a camera hovering at the boundary cannot flip engines every frame. It also reports a smoothstep blend so a host can cross-fade rather than cut, and `localCamera()` puts the global camera into scene metres for the micro camera.
 4. **Micro:** The WebGPU viewport takes over rendering of the equipment; the Cesium layer stays as a background or is suspended when fully zoomed in.
 
 The handoff is a coordinate-frame problem, not a model conversion problem. Both engines render the same asset definitions; only the camera and coordinate frames change.
