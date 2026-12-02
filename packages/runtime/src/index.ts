@@ -210,6 +210,8 @@ export class TwinRuntime {
 export * from './telemetry.js';
 // The macro/micro coordinate contract: WGS84 site → scene → ECEF, and back.
 export * from './georeference.js';
+// When to stop drawing a globe and start drawing parts.
+export * from './handoff.js';
 // Hosts may need the same deterministic sampling the Studio preview uses
 // (for example a twin service broadcasting a published clip). Keep one math
 // implementation instead of re-deriving motion in every process.
