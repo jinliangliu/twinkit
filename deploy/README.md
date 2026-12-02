@@ -109,6 +109,24 @@ becomes stale; a connected stream is not proof of recent data. Send strictly inc
 retrying it with a rewritten timestamp. Twin remembers the last accepted timestamp in memory across
 scene reloads, not across process restarts.
 
+### Placing the twin on the Earth (optional)
+
+Set `TWINKIT_SITE` to a JSON WGS84 origin when the plant has been surveyed:
+
+```text
+TWINKIT_SITE={"latitude":31.2304,"longitude":121.4737,"height":4,"heading":0}
+```
+
+`heading` is a bearing — the direction the scene's `-Z` axis faces, clockwise
+from true north — and defaults to `0` (north). The twin validates the origin at
+startup and refuses to start on a latitude of 91 rather than clamping it. The
+placement is deployment configuration, not a document field: the same published
+version can serve several surveyed sites, and definitions stay location-free.
+`GET /geo` returns the origin plus the column-major `sceneToEcef` and
+`ecefToScene` matrices; without `TWINKIT_SITE` it answers `{"configured":false}`
+and `/health` reports `geoConfigured: false`. No CesiumJS layer ships yet: the
+contract is ready, the macro view is not.
+
 ## Testing from a workstation without a GPU
 
 The server renders nothing, so the browser has to run somewhere else. The nginx

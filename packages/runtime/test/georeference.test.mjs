@@ -85,6 +85,10 @@ test('a longitude wraps at the antimeridian and a heading into [0, 360)', () => 
   close(normalizeHeading(-90), 270, 1e-12, '-90');
   close(normalizeHeading(360), 0, 1e-12, '360');
   close(normalizeHeading(725), 5, 1e-12, '725');
+  // In range, the value comes back exactly: a configuration echo must match
+  // what the operator wrote, not a modulo round-trip with a 1e-14 tail.
+  assert.equal(normalizeLongitude(121.4737), 121.4737);
+  assert.equal(normalizeHeading(45), 45);
 });
 
 test('the ENU basis is orthonormal and right handed', () => {

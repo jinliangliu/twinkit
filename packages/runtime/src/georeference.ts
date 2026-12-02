@@ -54,12 +54,16 @@ export type Geodetic = Pick<GeodeticOrigin, 'latitude' | 'longitude' | 'height'>
 
 /** Wrap a longitude into [-180, 180). 190° and -170° are the same meridian. */
 export function normalizeLongitude(degrees: number): number {
-  const wrapped = ((degrees + 180) % 360 + 360) % 360 - 180;
-  return wrapped;
+  // Values already in range come back untouched: the modulo round-trip adds a
+  // 1e-14 tail (121.4737 becomes 121.47370000000001), and a configuration
+  // echo that does not match what the operator wrote reads like a bug.
+  if (degrees >= -180 && degrees < 180) return degrees;
+  return ((degrees + 180) % 360 + 360) % 360 - 180;
 }
 
 /** Wrap a bearing into [0, 360). */
 export function normalizeHeading(degrees: number): number {
+  if (degrees >= 0 && degrees < 360) return degrees;
   const wrapped = degrees % 360;
   return wrapped < 0 ? wrapped + 360 : wrapped;
 }

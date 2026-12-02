@@ -1112,6 +1112,11 @@ rebuilding.
   transport, never over the network via plain HTTP. The reference nginx Twin path denies writes;
   a gateway or operator uses a separate internal channel. The Twin never sends commands to equipment.
 - Bodies are capped (2 MiB for definitions, 256 KiB for frames) and parsed as JSON only.
+- Placement is deployment configuration, never a document field. Set `TWINKIT_SITE` to a JSON WGS84
+  origin (`latitude`, `longitude`, `height`, optional `heading` as a bearing) to place this twin on the
+  Earth; `GET /geo` then serves the column-major `sceneToEcef` / `ecefToScene` matrices. Left unset,
+  `/geo` answers `{"configured":false}` and the definition is simply not georeferenced. The twin
+  refuses to start on an impossible latitude instead of clamping it.
 
 ## A worked example: one box, four pieces
 

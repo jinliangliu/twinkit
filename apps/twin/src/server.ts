@@ -25,7 +25,14 @@ import {
   type ControlRequestPayload,
   type TelemetryPayload,
 } from '@twinkit/protocol';
-import { sampleMotionClip, TwinRuntime } from '@twinkit/runtime';
+import {
+  ecefToSceneMatrix,
+  parseGeodeticOrigin,
+  sceneToEcefMatrix,
+  sampleMotionClip,
+  TwinRuntime,
+  type GeodeticOrigin,
+} from '@twinkit/runtime';
 import type { MotionLoop } from '@twinkit/protocol';
 
 export interface TwinInput {
@@ -82,6 +89,22 @@ export interface TwinOptions {
    * somewhere else.
    */
   libraryDir?: string;
+  /**
+   * WGS84 placement of this twin, from deployment configuration. Untrusted:
+   * validated at startup so a bad origin stops the service instead of serving
+   * a plausible-looking but wrong frame. Omit for a model that is not on the
+   * Earth; the definition itself never carries a site.
+   */
+  origin?: unknown;
+}
+
+/** The placement contract, resolved once at startup. */
+interface TwinGeoFrame {
+  readonly origin: GeodeticOrigin;
+  /** Column-major 4×4: scene local → ECEF. */
+  readonly sceneToEcef: number[];
+  /** Column-major 4×4: ECEF → scene local. */
+  readonly ecefToScene: number[];
 }
 
 interface SceneSnapshot {
@@ -276,6 +299,7 @@ export class TwinService {
     private snapshot: SceneSnapshot,
     private readonly writeAccess: ReturnType<typeof compileWriteAccess>,
     private readonly telemetryStaleAfterMs: number,
+    private readonly geo: TwinGeoFrame | undefined,
     private readonly control?: TwinControlOptions,
   ) {
     this.origin = options.allowOrigin ?? '*';
@@ -302,7 +326,18 @@ export class TwinService {
       options.libraryDir,
       options.control?.transport,
     );
-    return new TwinService(options, snapshot, writeAccess, telemetryStaleAfterMs, options.control);
+    let geo: TwinGeoFrame | undefined;
+    if (options.origin !== undefined) {
+      try {
+        const origin = parseGeodeticOrigin(options.origin);
+        geo = { origin, sceneToEcef: sceneToEcefMatrix(origin), ecefToScene: ecefToSceneMatrix(origin) };
+      } catch (error) {
+        // Fail at startup: a twin serving the wrong planet position is worse
+        // than a twin that refuses to start.
+        throw new Error(`Twin origin is invalid: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    return new TwinService(options, snapshot, writeAccess, telemetryStaleAfterMs, geo, options.control);
   }
 
   /** Definition the twin is running, including its identity. */
@@ -368,7 +403,7 @@ export class TwinService {
           assemblyId: this.definition.assemblyId,
           version: this.definition.version,
           health: '/health',
-          routes: ['/scene', '/definition', '/catalog.json', '/state', '/events', '/telemetry', '/reload', '/control'],
+          routes: ['/scene', '/definition', '/catalog.json', '/state', '/geo', '/events', '/telemetry', '/reload', '/control'],
         });
         return;
       }
@@ -388,6 +423,29 @@ export class TwinService {
           lastFrameAt: this.lastFrameAt,
           telemetryStatus: this.telemetryStatus,
           controlEnabled: Boolean(this.control),
+          geoConfigured: this.geo !== undefined,
+        });
+        return;
+      }
+
+      if (method === 'GET' && url.pathname === '/geo') {
+        // Placement is startup configuration; it cannot change while serving.
+        res.setHeader('cache-control', 'no-store');
+        if (!this.geo) {
+          sendJson(res, 200, {
+            configured: false,
+            reason: 'This twin was started without TWINKIT_SITE, so its definition is not placed on the Earth.',
+          });
+          return;
+        }
+        sendJson(res, 200, {
+          configured: true,
+          units: 'metres',
+          frame: 'WGS84 geodetic to ECEF (EPSG:4978); scene local is Y-up, -Z forward, right handed',
+          headingIs: 'a bearing: the direction the scene -Z axis faces, clockwise from true north',
+          origin: this.geo.origin,
+          sceneToEcef: this.geo.sceneToEcef,
+          ecefToScene: this.geo.ecefToScene,
         });
         return;
       }

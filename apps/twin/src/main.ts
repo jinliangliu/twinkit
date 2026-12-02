@@ -22,6 +22,8 @@
  *   TWIN_CONTROL_BACKEND_URL  business backend /control endpoint (enables POST /control)
  *   TWIN_CONTROL_TOKEN      server-side bearer token for that backend
  *   TWIN_CONTROL_NODES      optional comma-separated allow-list of node ids
+ *   TWINKIT_SITE            JSON origin: {"latitude":..,"longitude":..,"height":..,"heading":..}
+ *                           omitted means the assembly is not placed on the Earth
  */
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -45,6 +47,7 @@ Options:
       --definition <file> Load a definition from disk instead of the registry
       --library <file>    catalog.json describing the assets (default: the studio library)
       --token <value>     Bearer token for the registry
+      --site <json>       WGS84 origin {latitude, longitude, height, heading}; or TWINKIT_SITE
   -h, --help              Show this help
 `;
 
@@ -150,6 +153,7 @@ async function main(): Promise<void> {
       definition: { type: 'string' },
       library: { type: 'string' },
       token: { type: 'string' },
+      site: { type: 'string' },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
@@ -221,12 +225,25 @@ async function main(): Promise<void> {
     process.stdout.write(`serving ${assemblyId} from ${registry}\n`);
   }
 
+  // Placement comes from deployment configuration, not from the document, so
+  // one published definition can serve different surveyed sites.
+  const rawSite = values.site ?? process.env.TWINKIT_SITE;
+  let site: unknown;
+  if (rawSite !== undefined) {
+    try {
+      site = JSON.parse(rawSite);
+    } catch (error) {
+      throw new Error(`TWINKIT_SITE must be JSON: {"latitude":31.23,"longitude":121.47,"height":4}. ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   // Serve asset manifests and GLBs on the same origin as the definition.
   const libraryDir = libraryPath ? path.dirname(path.resolve(libraryPath)) : undefined;
   const timeout = process.env.TWIN_TELEMETRY_STALE_AFTER_MS;
   const twin = await TwinService.create({
     load, writeAccess,
     ...(libraryDir ? { libraryDir } : {}),
+    ...(site === undefined ? {} : { origin: site }),
     ...(control
       ? { control: { transport: controlTransport(control), ...(control.nodes ? { nodes: control.nodes } : {}) } }
       : {}),
@@ -246,8 +263,9 @@ async function main(): Promise<void> {
   server.listen(port, host, () => {
     process.stdout.write(
       `TwinKit twin ${twin.definition.assemblyId} v${twin.definition.version} on http://${host}:${port}\n` +
-        `  GET /health  GET /scene  GET /definition  GET /state  GET /events  POST /telemetry  POST /reload` +
-        `${control ? '  POST /control' : ''}\n`,
+        `  GET /health  GET /scene  GET /definition  GET /state  GET /geo  GET /events  POST /telemetry  POST /reload` +
+        `${control ? '  POST /control' : ''}\n` +
+        `  geo: ${site === undefined ? 'not placed on the Earth (set TWINKIT_SITE)' : 'placed — GET /geo for the scene→ECEF matrix'}\n`,
     );
   });
 
