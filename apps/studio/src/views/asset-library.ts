@@ -8,12 +8,22 @@ import { formatCount, occurrenceCode, partDisplayName, type CatalogPart } from '
 
 import type { StudioApp } from '../app';
 import type { LibraryAsset } from '../library';
+import { REMOVED_ASSETS_KEY, readRemovedAssets, writeRemovedAssets } from '../removed-assets';
+import { confirmPopover, dismissConfirm } from '../ui/confirm';
 import { badge, button, clear, el, formatBytes } from '../ui/dom';
 import { PartPreviewCard } from '../ui/part-preview';
 
 export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void {
   const { store } = app;
-  let selectedId = store.state.catalog[0]?.assetId;
+  const storageError = el('p', { class: 'issue asset-storage-error', role: 'alert' });
+  storageError.hidden = true;
+  let removedIds = new Set<string>();
+  try {
+    removedIds = readRemovedAssets();
+  } catch {
+    showStorageError('Could not read removed assets in this browser. No saved removals have been applied.');
+  }
+  let selectedId = availableEntries()[0]?.assetId;
   let filter = '';
   /** Per-asset part filter. Reset on selection: a query from another asset's parts means nothing here. */
   let partFilter = '';
@@ -57,7 +67,15 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
 
   const list = el('div', { class: 'asset-list' });
   const details = el('div', { class: 'asset-details' });
-  const search = el('input', { class: 'input', type: 'search', placeholder: 'Filter assets…' });
+  const search = el('input', { class: 'input', type: 'search', placeholder: 'Filter assets…', 'aria-label': 'Filter assets' });
+  const assetCount = badge('', 'accent');
+  const restoreRemoved = button('Restore removed', () => {
+    if (!persistRemoved(new Set())) return;
+    refreshRemoved();
+    search.focus();
+    app.toast('Removed assets restored in this browser.');
+  }, 'ghost');
+  restoreRemoved.classList.add('asset-restore');
   search.addEventListener('input', () => {
     filter = search.value.trim().toLowerCase();
     renderList();
@@ -70,8 +88,8 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
       el(
         'aside',
         { class: 'panel panel-side' },
-        el('header', { class: 'panel-head' }, el('h2', { text: 'Asset library' }), badge(String(store.state.catalog.length), 'accent')),
-        el('div', { class: 'panel-body' }, search,
+        el('header', { class: 'panel-head' }, el('h2', { text: 'Asset library' }), assetCount),
+        el('div', { class: 'panel-body' }, search, restoreRemoved, storageError,
           el('div', { class: 'asset-bulk-actions' }, selectVisible, clearSelection, selectionCount), list),
       ),
       el('section', { class: 'panel panel-main' },
@@ -83,9 +101,77 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
     ),
   );
 
+  function showStorageError(message: string): void {
+    storageError.textContent = message;
+    storageError.hidden = false;
+  }
+
+  function persistRemoved(next: Set<string>): boolean {
+    try {
+      writeRemovedAssets(next);
+    } catch {
+      showStorageError('Could not save removed assets in this browser. Nothing was changed. Check browser storage permissions and try again.');
+      return false;
+    }
+    removedIds = next;
+    storageError.hidden = true;
+    return true;
+  }
+
+  function availableEntries(): LibraryAsset[] {
+    return store.state.catalog.filter((entry) => !removedIds.has(entry.assetId));
+  }
+
   function visibleEntries(): LibraryAsset[] {
-    return store.state.catalog.filter((entry) => !filter ||
+    return availableEntries().filter((entry) => !filter ||
       `${entry.assetId} ${entry.displayName}`.toLowerCase().includes(filter));
+  }
+
+  function reconcileSelection(): void {
+    const available = availableEntries();
+    for (const id of checkedIds) {
+      if (!available.some((entry) => entry.assetId === id)) checkedIds.delete(id);
+    }
+    if (!available.some((entry) => entry.assetId === selectedId)) {
+      selectedId = available[0]?.assetId;
+      partFilter = '';
+    }
+  }
+
+  function refreshRemoved(): void {
+    dismissConfirm();
+    partFilter = '';
+    reconcileSelection();
+    renderList();
+    renderDetails();
+  }
+
+  function removeAsset(entry: LibraryAsset, anchor: HTMLButtonElement): void {
+    confirmPopover({
+      anchor,
+      title: `Remove ${entry.displayName}?`,
+      message: `Remove “${entry.displayName}” from the Asset Library in this browser on this device only?`,
+      detail: 'Files and existing assemblies stay unchanged. Use Restore removed to bring it back.',
+      confirmLabel: 'Remove',
+      onConfirm: () => {
+        const entries = visibleEntries();
+        const nextId = entries[entries.findIndex((item) => item.assetId === entry.assetId) + 1]?.assetId;
+        let next: Set<string>;
+        try {
+          next = readRemovedAssets();
+        } catch {
+          showStorageError('Could not read removed assets in this browser. Nothing was changed. Check browser storage permissions and saved data before trying again.');
+          return;
+        }
+        next.add(entry.assetId);
+        if (!persistRemoved(next)) return;
+        refreshRemoved();
+        const nextCard = [...list.querySelectorAll<HTMLButtonElement>('.asset-card')]
+          .find((card) => card.dataset.assetId === nextId);
+        (nextCard ?? search).focus();
+        app.toast(`${entry.displayName} removed in this browser only.`);
+      },
+    });
   }
 
   function syncChecks(): void {
@@ -104,17 +190,23 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
   function renderList(): void {
     clear(list);
     const entries = visibleEntries();
+    assetCount.textContent = String(availableEntries().length);
+    restoreRemoved.hidden = removedIds.size === 0;
+    restoreRemoved.textContent = `Restore removed (${removedIds.size})`;
     syncChecks();
 
     if (entries.length === 0) {
-      list.append(el('p', { class: 'muted', text: 'No assets match.' }));
+      const message = store.state.catalog.length === 0 ? 'No asset catalog.'
+        : availableEntries().length === 0 ? 'All assets removed in this browser. Use Restore removed to bring them back.'
+          : 'No assets match.';
+      list.append(el('p', { class: 'muted', text: message }));
       return;
     }
 
     for (const entry of entries) {
       const card = el(
         'button',
-        { class: `asset-card${entry.assetId === selectedId ? ' is-active' : ''}`, type: 'button' },
+        { class: `asset-card${entry.assetId === selectedId ? ' is-active' : ''}`, type: 'button', 'data-asset-id': entry.assetId },
         el('div', { class: 'asset-card-title', text: entry.displayName }),
         el(
           'div',
@@ -149,8 +241,11 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
         else checkedIds.delete(entry.assetId);
         syncChecks();
       });
+      const remove = button('Remove', () => removeAsset(entry, remove), 'ghost');
+      remove.classList.add('asset-remove');
+      remove.setAttribute('aria-label', `Remove ${entry.displayName} (${entry.assetId}) from this browser's Asset Library`);
       list.append(el('div', { class: `asset-item${check.checked ? ' is-checked' : ''}` },
-        el('label', { class: 'asset-check-hit', title: `Select ${entry.displayName}` }, check), card));
+        el('label', { class: 'asset-check-hit', title: `Select ${entry.displayName}` }, check), card, remove));
     }
   }
 
@@ -394,7 +489,14 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
     // no longer exists.
     partPreview.hide();
     clear(details);
-    const entry = store.state.catalog.find((item) => item.assetId === selectedId);
+    const entry = availableEntries().find((item) => item.assetId === selectedId);
+
+    if (!entry && store.state.catalog.length > 0) {
+      details.append(el('div', { class: 'empty-state' },
+        el('h2', { text: 'All assets removed in this browser' }),
+        el('p', { text: 'Files and existing assemblies are unchanged. Use Restore removed to show these assets again.' })));
+      return;
+    }
 
     if (!entry) {
       details.append(
@@ -484,18 +586,35 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
     // fresh list.
     if (store.state.catalog !== lastCatalog) {
       lastCatalog = store.state.catalog;
-      for (const id of checkedIds) {
-        if (!store.state.catalog.some((entry) => entry.assetId === id)) checkedIds.delete(id);
-      }
-      if (!store.state.catalog.some((entry) => entry.assetId === selectedId)) {
-        selectedId = store.state.catalog[0]?.assetId;
-      }
+      dismissConfirm();
+      const hadFocus = list.contains(document.activeElement);
+      reconcileSelection();
       renderList();
+      if (hadFocus) search.focus();
     }
     renderDetails();
   });
 
+  function onStorage(event: StorageEvent): void {
+    if (event.key !== null && event.key !== REMOVED_ASSETS_KEY) return;
+    try {
+      if (event.storageArea !== localStorage) return;
+      removedIds = readRemovedAssets();
+    } catch {
+      showStorageError('Could not sync removed assets from this browser. The current view was kept unchanged.');
+      return;
+    }
+    storageError.hidden = true;
+    dismissConfirm();
+    const hadFocus = list.contains(document.activeElement) || details.contains(document.activeElement) || document.activeElement === restoreRemoved;
+    refreshRemoved();
+    if (hadFocus) search.focus();
+  }
+  window.addEventListener('storage', onStorage);
+
   return () => {
+    dismissConfirm();
+    window.removeEventListener('storage', onStorage);
     unsubscribe();
     partPreview.destroy();
   };
