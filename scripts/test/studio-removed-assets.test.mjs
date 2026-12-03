@@ -75,7 +75,31 @@ class TestElement extends EventTarget {
   contains(node) { return this === node || this.children.some(child => child.contains(node)); }
   get isConnected() { return document.body.contains(this); }
   focus() { document.activeElement = this; }
-  click() { if (!this.disabled) { this.focus(); this.dispatchEvent(new Event('click')); } }
+  click() {
+    if (this.disabled) return;
+    this.focus();
+    this.dispatchEvent(new Event('click'));
+    if (this.tagName === 'button' && this.getAttribute('type') === 'submit') {
+      const form = this.closest('form');
+      if (form?.getAttribute('method') === 'dialog') this.closest('dialog')?.close(this.getAttribute('value') ?? '');
+    }
+  }
+  // Minimal native-dialog contract for this DOM double. Actual modality,
+  // keyboard containment and focus return are covered by real Edge QA.
+  showModal() {
+    assert.equal(this.tagName, 'dialog');
+    this.open = true;
+    this.returnValue = '';
+    this.invoker = document.activeElement;
+    this.querySelectorAll('button').find(button => button.getAttribute('autofocus') !== null)?.focus();
+  }
+  close(value = '') {
+    if (!this.open) return;
+    this.open = false;
+    this.returnValue = value;
+    if (this.invoker?.isConnected) this.invoker.focus();
+    this.dispatchEvent(new Event('close'));
+  }
   getBoundingClientRect() { return { top: 0, bottom: 20, right: 300, width: 268, height: 150 }; }
 }
 class TestInput extends TestElement { constructor() { super('input'); this.value = ''; } }

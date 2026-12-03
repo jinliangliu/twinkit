@@ -80,7 +80,7 @@
   border-radius: 4px;
   background: rgba(12, 17, 22, 0.88);
   color: var(--vp-text, #dce5ef);
-  font: 10px/1.3 var(--vp-mono, ui-monospace, monospace);
+  font: 11px/1.35 var(--vp-mono, ui-monospace, monospace);
   pointer-events: auto;
 }
 
@@ -88,12 +88,53 @@
   display: none;
 }
 
+/* Survives the HUD, which only exists while the field is drawn. */
+.viewport-host .pressure-hidden-badge {
+  position: absolute;
+  left: 12px;
+  bottom: 30px;
+  z-index: 2;
+  padding: 3px 8px;
+  border: 1px dashed var(--vp-line, #1f2833);
+  border-radius: 4px;
+  background: rgba(12, 17, 22, 0.8);
+  color: var(--vp-text-dim, #93a3b6);
+  font: 10.5px/1.3 var(--vp-mono, ui-monospace, monospace);
+  cursor: pointer;
+}
+
+.viewport-host .pressure-hidden-badge:hover {
+  color: var(--vp-accent, #5eead4);
+  border-color: var(--vp-accent, #5eead4);
+}
+
+.viewport-host .pressure-hidden-badge[hidden] { display: none; }
+
 .pressure-hud-swatch {
-  width: 64px;
+  width: 56px;
   height: 8px;
   border: 1px solid var(--vp-line, #1f2833);
   border-radius: 2px;
   background: linear-gradient(90deg, hsl(240, 85%, 55%), hsl(180, 85%, 55%), hsl(120, 85%, 55%), hsl(60, 85%, 55%), hsl(0, 85%, 55%));
+}
+
+/* The ramp with its two ends labelled: min on the cold end, max on the hot
+   end, so a colour can be turned back into a number without opening a panel. */
+.pressure-hud-scale {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* `display: inline-flex` beats the hidden attribute, so a cleared field kept
+   its old 80–967 Pa legend on screen above the "Field cleared" line. */
+.pressure-hud-scale[hidden] { display: none; }
+
+.pressure-hud-tick {
+  color: var(--vp-text-dim, #93a3b6);
+  font: 9.5px/1.2 var(--vp-mono, ui-monospace, monospace);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .viewport-host .pressure-hud-swatch[hidden],
@@ -109,9 +150,19 @@
   border-radius: 3px;
   background: none;
   color: var(--vp-text-dim, #93a3b6);
-  font: 600 10px/1.3 var(--vp-mono, ui-monospace, monospace);
-  padding: 2px 5px;
+  font: 600 11px/1.3 var(--vp-mono, ui-monospace, monospace);
+  padding: 3px 6px;
   cursor: pointer;
+}
+
+/* A rule between the reading and the three controls: "80–967 Pa · 4096 pts"
+   and "Reduce density" are not the same kind of thing. */
+.pressure-hud-density {
+  margin-left: 4px;
+  border-left: 1px solid var(--vp-line, #1f2833);
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  padding-left: 9px;
 }
 
 .pressure-hud-adjust:hover,
@@ -120,13 +171,15 @@
   border-color: var(--vp-accent, #5eead4);
 }
 
+/* Hiding is an exit, not the goal: the three controls in this strip share one
+   weight, so the eye lands on "make it readable" before "turn it off". */
 .pressure-hud-hide {
-  border: 1px solid #2f8f88;
+  border: 1px solid var(--vp-line, #1f2833);
   border-radius: 3px;
-  background: #173f3d;
-  color: #bff7ef;
-  font: 600 10px/1.3 var(--vp-mono, ui-monospace, monospace);
-  padding: 2px 6px;
+  background: none;
+  color: var(--vp-text-dim, #93a3b6);
+  font: 600 11px/1.3 var(--vp-mono, ui-monospace, monospace);
+  padding: 3px 7px;
   cursor: pointer;
 }
 
@@ -175,8 +228,10 @@
 }
 
 .stage-tool-label {
-  color: var(--vp-muted);
-  font: 8.5px/1.1 var(--vp-mono);
+  color: var(--vp-text);
+  /* 9.5 px muted still read as an anonymous square in the viewer. The rail is
+     the only visible label for Section/Explode, so it has to be legible. */
+  font: 10.5px/1.1 var(--vp-mono);
   letter-spacing: 0.02em;
 }
 
@@ -217,6 +272,15 @@
   transform: translateY(-50%);
 }
 
+/* Aligned to the icon, not centred on it: the field panel is taller than the
+   space above and below the icon, and the difference is the close button. */
+.stage-flyout-pressure {
+  top: 0;
+  transform: none;
+  max-height: calc(100vh - 72px);
+  overflow: auto;
+}
+
 .stage-bar {
   display: flex;
   align-items: center;
@@ -249,7 +313,7 @@
 .stage-bar-label {
   padding-right: 2px;
   color: var(--vp-muted);
-  font: 9.5px/1 var(--vp-mono);
+  font: 10px/1 var(--vp-mono);
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
@@ -292,19 +356,78 @@
 
 .stage-bar-note {
   color: var(--vp-warn);
-  font-size: 10px;
-  line-height: 1.25;
-  white-space: nowrap;
+  font-size: 11px;
+  line-height: 1.3;
+  /* A one-line note said nothing useful: it was cut at "or press P". Two lines
+     at 11 px read as the instruction it is. */
+  white-space: normal;
+  max-width: 300px;
 }
 
-/* Pressure panel: a wide, deliberate fly-out. A 300px textarea would make
-   JSON samples look like a scratchpad, so it gets its own grid row. */
+/* 常用操作保持紧凑，只有展开 JSON 编辑器时才增加面板宽度。 */
 .pressure-bar {
   position: relative;
   display: grid;
-  grid-template-columns: auto auto 1fr;
-  width: min(420px, calc(100vw - 90px));
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  width: min(300px, calc(100vw - 90px));
+  box-sizing: border-box;
   overflow: hidden;
+}
+
+.pressure-bar:has(.pressure-advanced[open]) {
+  width: min(420px, calc(100vw - 90px));
+}
+
+.pressure-advanced {
+  grid-column: 1 / -1;
+  min-width: 0;
+  border-top: 1px solid var(--vp-line);
+}
+
+.pressure-advanced-summary {
+  padding: 7px 0;
+  color: var(--vp-text-dim);
+  font: 11px/1.3 var(--vp-sans);
+  cursor: pointer;
+}
+
+.pressure-advanced-summary::marker {
+  color: var(--vp-accent);
+}
+
+.pressure-advanced-summary:focus-visible,
+.pressure-actions button:focus-visible,
+.pressure-editor button:focus-visible {
+  outline: 1px solid var(--vp-accent);
+  outline-offset: 1px;
+}
+
+.pressure-editor {
+  display: grid;
+  gap: 6px;
+  padding: 2px 1px 5px;
+}
+
+.pressure-editor .pressure-format {
+  justify-self: start;
+}
+
+.pressure-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.pressure-actions button,
+.pressure-editor button {
+  min-height: 24px;
+  font-size: 11px;
+}
+
+.pressure-actions .pressure-clear {
+  margin-left: auto;
 }
 
 .pressure-bar.is-busy::after {
@@ -334,8 +457,12 @@
 
 .pressure-samples {
   grid-column: 1 / -1;
-  min-height: 72px;
-  max-height: 116px;
+  /* Six rows of real JSON, not a three-line scratchpad: the operator has to be
+     able to see a sample's shape without scrolling sideways inside 72 px. */
+  min-height: 116px;
+  max-height: 280px;
+  width: 100%;
+  box-sizing: border-box;
   resize: vertical;
   padding: 6px 7px;
   border: 1px solid var(--vp-line);
@@ -350,10 +477,31 @@
   outline-offset: 1px;
 }
 
+/* The count of what was pasted, on its own line under the box: the operator
+   asks "did all of it land?" before asking "is it valid?" */
+.pressure-sample-count {
+  grid-column: 1 / -1;
+  color: var(--vp-muted);
+  font: 10px/1.2 var(--vp-mono);
+  letter-spacing: 0.02em;
+}
+
+.pressure-sample-count[data-state='error'] { color: var(--vp-warn); }
+.pressure-sample-count[data-state='ok'] { color: var(--vp-text-dim); }
+
 .pressure-controls {
   grid-column: 1 / -1;
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 5px;
+}
+
+/* Format is a text operation, not a compute one: it sits with the input it
+   rewrites, separated from Compute by a slight gap. */
+.pressure-format {
+  margin-right: 4px;
+  color: var(--vp-text-dim);
 }
 
 .stage-select,
@@ -404,8 +552,10 @@
   grid-column: 1 / -1;
 }
 
-.pressure-opacity {
-  width: 64px;
+.pressure-controls .pressure-opacity {
+  width: 72px;
+  min-width: 0;
+  flex: 1;
 }
 
 .pressure-legend {

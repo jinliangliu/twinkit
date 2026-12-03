@@ -1,5 +1,15 @@
 export const REMOVED_ASSETS_KEY = 'twinkit.studio.removedAssets.v1';
 
+/**
+ * Same-window change notification.
+ *
+ * `storage` only fires in *other* tabs, so a view that writes while unmounted
+ * (an Undo clicked in a toast that outlived the route) would leave the mounted
+ * list stale until the next reload. The detail carries the writer's instance id
+ * so the writer does not refresh twice.
+ */
+export const REMOVED_ASSETS_CHANGED = 'twinkit:removed-assets-changed';
+
 type AssetStorage = Pick<Storage, 'getItem' | 'setItem'>;
 
 export function readRemovedAssets(storage: AssetStorage = localStorage): Set<string> {

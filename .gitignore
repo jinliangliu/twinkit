@@ -29,3 +29,9 @@ models/
 # Draco decoder, copied from @loaders.gl/draco by scripts/copy-draco-decoder.js
 apps/studio/public/draco/
 apps/viewer/public/draco/
+
+# Cesium static assets, copied from the installed package by scripts/copy-cesium-assets.js
+apps/viewer/public/cesium/
+
+# Local QA builds (kept out of the way of the sandbox's bulk-delete guard)
+apps/viewer/.qa-dist/

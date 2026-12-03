@@ -25,15 +25,17 @@ export {
   fitDistance,
   FOV,
   HOME_ORBIT,
+  orbitFromPose,
   OrbitCamera,
   ORBIT_SENSITIVITY,
   PITCH_RANGE,
+  poseFromOrbit,
   shortestAngleDelta,
   thumbnailOrbit,
   VIEW_ANGLES,
   ZOOM_SENSITIVITY,
 } from './camera.js';
-export type { OrbitGoal, OrbitState, StandardView } from './camera.js';
+export type { CameraPose, OrbitGoal, OrbitState, StandardView } from './camera.js';
 
 export {
   niceNumber,

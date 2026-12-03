@@ -8,16 +8,37 @@ import { formatCount, occurrenceCode, partDisplayName, type CatalogPart } from '
 
 import type { StudioApp } from '../app';
 import type { LibraryAsset } from '../library';
-import { REMOVED_ASSETS_KEY, readRemovedAssets, writeRemovedAssets } from '../removed-assets';
+import { REMOVED_ASSETS_CHANGED, REMOVED_ASSETS_KEY, readRemovedAssets, writeRemovedAssets } from '../removed-assets';
 import { confirmPopover, dismissConfirm } from '../ui/confirm';
 import { badge, button, clear, el, formatBytes } from '../ui/dom';
 import { PartPreviewCard } from '../ui/part-preview';
 
-export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void {
-  const { store } = app;
-  const storageError = el('p', { class: 'issue asset-storage-error', role: 'alert' });
+/** Bumped per mount; see REMOVED_ASSETS_CHANGED. */
+let libraryMounts = 0;
+
+export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void {  const { store } = app;
+  // The alert names the action that failed, so "Nothing was changed" can only
+  // ever be read against the thing the operator just tried to do.
+  const storageErrorText = el('span', { class: 'asset-storage-error-text' });
+  const dismissStorageError = button('Dismiss', () => { storageError.hidden = true; }, 'ghost');
+  dismissStorageError.classList.add('btn-compact');
+  // "…and try again" has to be a control, not an instruction to open another
+  // panel: Retry repeats the exact write that just failed.
+  let retryStorage: (() => void) | undefined;
+  const retryStorageError = button('Retry', () => retryStorage?.(), 'ghost');
+  retryStorageError.classList.add('btn-compact');
+  retryStorageError.hidden = true;
+  const storageError = el(
+    'div',
+    { class: 'issue asset-storage-error', role: 'alert' },
+    storageErrorText,
+    el('div', { class: 'asset-storage-error-actions' }, retryStorageError, dismissStorageError),
+  );
   storageError.hidden = true;
   let removedIds = new Set<string>();
+  // Identifies this mount in REMOVED_ASSETS_CHANGED, so a write made here does
+  // not render the list twice (once by the caller, once by the listener).
+  const instanceId = ++libraryMounts;
   try {
     removedIds = readRemovedAssets();
   } catch {
@@ -40,7 +61,7 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
       selectionError.textContent = error instanceof Error ? error.message : String(error);
       selectionError.hidden = false;
     }
-  }, 'primary');
+  }, 'ghost');
   createSelected.disabled = true;
   const selectVisible = button('Select visible', () => {
     for (const entry of visibleEntries()) checkedIds.add(entry.assetId);
@@ -67,18 +88,18 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
 
   const list = el('div', { class: 'asset-list' });
   const details = el('div', { class: 'asset-details' });
+  /** The scope pill in the details header; kept in sync without rebuilding it. */
+  let scopeBadge: HTMLElement | undefined;
   const search = el('input', { class: 'input', type: 'search', placeholder: 'Filter assets…', 'aria-label': 'Filter assets' });
   const assetCount = badge('', 'accent');
-  const restoreRemoved = button('Restore removed', () => {
-    if (!persistRemoved(new Set())) return;
-    refreshRemoved();
-    search.focus();
-    app.toast('Removed assets restored in this browser.');
-  }, 'ghost');
+  const restoreRemoved = button('Restore removed', () => restoreAll(), 'ghost');
   restoreRemoved.classList.add('asset-restore');
   search.addEventListener('input', () => {
     filter = search.value.trim().toLowerCase();
     renderList();
+    // The preview says whether it survived the filter and whether its bulk
+    // action is still allowed; both are decided from `filter`.
+    renderDetails();
   });
 
   root.append(
@@ -102,20 +123,41 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
   );
 
   function showStorageError(message: string): void {
-    storageError.textContent = message;
+    storageErrorText.textContent = message;
+    retryStorageError.hidden = !retryStorage;
     storageError.hidden = false;
   }
 
-  function persistRemoved(next: Set<string>): boolean {
+  function persistRemoved(next: Set<string>, action: 'remove' | 'restore', retry?: () => void): boolean {
     try {
       writeRemovedAssets(next);
     } catch {
-      showStorageError('Could not save removed assets in this browser. Nothing was changed. Check browser storage permissions and try again.');
+      retryStorage = retry;
+      showStorageError(action === 'restore'
+        ? 'Could not save the restore in this browser. The asset list is unchanged.'
+        : 'Could not save the removal in this browser. Nothing was changed.');
       return false;
     }
     removedIds = next;
+    retryStorage = undefined;
     storageError.hidden = true;
+    // Another mount may be holding the list on screen — an Undo in a toast
+    // outlives its view. Tell it; `storage` does not fire in this window.
+    window.dispatchEvent(new CustomEvent(REMOVED_ASSETS_CHANGED, { detail: instanceId }));
     return true;
+  }
+
+  /**
+   * Put every hidden asset back. One path for the sidebar button and the empty
+   * state: an empty state that names the way out has to offer it, not describe
+   * a button in another panel.
+   */
+  function restoreAll(): void {
+    const count = removedIds.size;
+    if (!persistRemoved(new Set(), 'restore', () => restoreAll())) return;
+    refreshRemoved();
+    search.focus();
+    app.toast(`Restored ${count} ${count === 1 ? 'asset' : 'assets'} on this device.`);
   }
 
   function availableEntries(): LibraryAsset[] {
@@ -146,31 +188,56 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
     renderDetails();
   }
 
+  function restoreOne(entry: LibraryAsset): void {
+    let next: Set<string>;
+    try {
+      next = readRemovedAssets();
+    } catch {
+      showStorageError('Could not read removed assets in this browser. Nothing was changed.');
+      return;
+    }
+    next.delete(entry.assetId);
+    if (!persistRemoved(next, 'restore', () => restoreOne(entry))) return;
+    refreshRemoved();
+    app.toast(`Restored “${entry.displayName}” on this device only.`);
+  }
+
+  function performRemove(entry: LibraryAsset): void {
+    const entries = visibleEntries();
+    const nextId = entries[entries.findIndex((item) => item.assetId === entry.assetId) + 1]?.assetId;
+    let next: Set<string>;
+    try {
+      next = readRemovedAssets();
+    } catch {
+      showStorageError('Could not read removed assets in this browser. Nothing was changed.');
+      return;
+    }
+    next.add(entry.assetId);
+    if (!persistRemoved(next, 'remove', () => performRemove(entry))) return;
+    refreshRemoved();
+    const nextCard = [...list.querySelectorAll<HTMLButtonElement>('.asset-card')]
+      .find((card) => card.dataset.assetId === nextId);
+    (nextCard ?? search).focus();
+    // The way back belongs on the message that reports the change; the sidebar
+    // button restores everything, which is not what a single mistake needs.
+    app.toast(`Removed “${entry.displayName}” on this device only.`, 'info', { label: 'Undo', run: () => restoreOne(entry) });
+  }
+
   function removeAsset(entry: LibraryAsset, anchor: HTMLButtonElement): void {
+    const alsoChecked = [...checkedIds].filter((id) => id !== entry.assetId).length;
     confirmPopover({
       anchor,
       title: `Remove ${entry.displayName}?`,
-      message: `Remove “${entry.displayName}” from the Asset Library in this browser on this device only?`,
-      detail: 'Files and existing assemblies stay unchanged. Use Restore removed to bring it back.',
+      // The name is already the title; repeating it here doubled the height of
+      // the question and pushed the buttons out of the popover.
+      message: 'Remove this asset from the Asset Library in this browser on this device only?',
+      // Say what the question does *not* cover: with two assets ticked, the
+      // operator has to be able to tell "remove this one" from "remove both".
+      detail: `${alsoChecked
+        ? `Only this asset is removed — the other ${alsoChecked} checked ${alsoChecked === 1 ? 'asset stays' : 'assets stay'} checked. `
+        : ''}Files and existing assemblies stay unchanged; Restore removed brings it back.`,
       confirmLabel: 'Remove',
-      onConfirm: () => {
-        const entries = visibleEntries();
-        const nextId = entries[entries.findIndex((item) => item.assetId === entry.assetId) + 1]?.assetId;
-        let next: Set<string>;
-        try {
-          next = readRemovedAssets();
-        } catch {
-          showStorageError('Could not read removed assets in this browser. Nothing was changed. Check browser storage permissions and saved data before trying again.');
-          return;
-        }
-        next.add(entry.assetId);
-        if (!persistRemoved(next)) return;
-        refreshRemoved();
-        const nextCard = [...list.querySelectorAll<HTMLButtonElement>('.asset-card')]
-          .find((card) => card.dataset.assetId === nextId);
-        (nextCard ?? search).focus();
-        app.toast(`${entry.displayName} removed in this browser only.`);
-      },
+      onConfirm: () => performRemove(entry),
     });
   }
 
@@ -183,6 +250,22 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
     selectionCount.textContent = `${checkedIds.size} selected${hiddenCount ? ` · ${hiddenCount} hidden by filter` : ''}`;
     createSelected.textContent = checkedIds.size ? `Create document (${checkedIds.size})` : 'Create document';
     createSelected.disabled = checkedIds.size === 0;
+    // Two jobs live on this page: adding to the open draft (browse mode) and
+    // importing assets into a new one (create mode). Only the mode's own job
+    // gets the accent, so the two never compete for the same click.
+    const creating = app.creatingDocument && checkedIds.size > 0;
+    createSelected.classList.toggle('btn-primary', creating);
+    createSelected.classList.toggle('btn-ghost', !creating);
+    createSelected.title = checkedIds.size === 0
+      ? 'Tick at least one asset to import its parts into a new document'
+      : `Create a document from ${checkedIds.size} asset${checkedIds.size === 1 ? '' : 's'}`;
+    // Ticking a box is exactly the moment the previewed asset changes meaning;
+    // the pill must follow without waiting for the next details render.
+    if (scopeBadge && selectedId) {
+      const isSelected = checkedIds.has(selectedId);
+      scopeBadge.textContent = isSelected ? 'Selected — will be imported' : 'Preview only — not selected';
+      scopeBadge.classList.toggle('is-selected', isSelected);
+    }
     clearSelection.disabled = checkedIds.size === 0;
     selectVisible.disabled = visibleEntries().length === 0;
   }
@@ -197,9 +280,21 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
 
     if (entries.length === 0) {
       const message = store.state.catalog.length === 0 ? 'No asset catalog.'
-        : availableEntries().length === 0 ? 'All assets removed in this browser. Use Restore removed to bring them back.'
-          : 'No assets match.';
-      list.append(el('p', { class: 'muted', text: message }));
+        : availableEntries().length === 0 ? 'All assets removed.'
+          : `No assets match — ${availableEntries().length} in the library.`;
+      list.append(el('div', { class: 'asset-list-empty' },
+        el('p', { class: 'muted', text: message }),
+        // The list is where the assets went away; the way back belongs here
+        // too, not only in the empty state on the other side of the window.
+        availableEntries().length === 0
+          ? button(`Restore ${removedIds.size} removed`, () => restoreAll(), 'ghost')
+          : filter ? button('Clear filter', () => {
+            filter = '';
+            search.value = '';
+            renderList();
+            renderDetails();
+            search.focus();
+          }, 'ghost') : null));
       return;
     }
 
@@ -207,7 +302,7 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
       const card = el(
         'button',
         { class: `asset-card${entry.assetId === selectedId ? ' is-active' : ''}`, type: 'button', 'data-asset-id': entry.assetId },
-        el('div', { class: 'asset-card-title', text: entry.displayName }),
+        el('div', { class: 'asset-card-title', text: entry.displayName, title: entry.displayName }),
         el(
           'div',
           { class: 'asset-card-meta' },
@@ -296,7 +391,7 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
     return part.id.startsWith('occ_') ? `occ_${occurrenceCode(part.id)}` : part.id;
   }
 
-  function partRow(entry: LibraryAsset, part: CatalogPart, query: string, depth: number): HTMLElement {
+  function partRow(entry: LibraryAsset, part: CatalogPart, query: string, depth: number, paused = false): HTMLElement {
     const hasChildren = entry.manifest.nodes.some((node) => node.parentId === part.id);
     // One GLB node cannot be rendered twice: `publish` rejects a second
     // reference. Say so on the row instead of letting the click create a
@@ -309,12 +404,16 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
       () => addPart(entry, part),
       'ghost',
     );
-    add.disabled = app.creatingDocument || placed;
-    add.title = placed
-      ? 'Already placed in this document. Select it in the scene tree to edit it.'
-      : hasChildren
-        ? 'Add this subtree as one scene node. Use Add all parts for an exploded view of individual parts.'
-        : 'Add this part to the assembly';
+    // A row whose asset is hidden by the filter must not stay clickable: the
+    // bulk button is paused for that reason, and per-row Add is the same scope.
+    add.disabled = app.creatingDocument || placed || paused;
+    add.title = paused
+      ? 'Hidden by the asset filter — clear the filter to add parts'
+      : placed
+        ? 'Already placed in this document. Select it in the scene tree to edit it.'
+        : hasChildren
+          ? 'Add this subtree as one scene node. Use Add all parts for an exploded view of individual parts.'
+          : 'Add this part to the assembly';
     add.classList.add('btn-compact');
     // A CAD export repeats names and writes `unnamed` where it has none, so the
     // occurrence id is the only thing that tells those rows apart. It gets its
@@ -335,7 +434,10 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
       el('td', {}, badge(part.kind, part.kind === 'part' ? 'neutral' : 'accent')),
       el('td', { class: 'num', text: part.offset.map((value) => value.toFixed(2)).join(', ') }),
       el('td', { class: 'num', text: part.meshIndex === null ? '—' : String(part.meshIndex) }),
-      el('td', { class: 'right' }, add),
+      el('td', { class: 'right' },
+        paused
+          ? el('span', { class: 'part-action-paused', text: 'Paused', title: 'Hidden by the asset filter' })
+          : add),
     );
   }
 
@@ -347,7 +449,7 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
    * filter matches the occurrence id as well as the name, so a part pasted
    * from a script or an issue can be located here.
    */
-  function partsSection(entry: LibraryAsset): HTMLElement {
+  function partsSection(entry: LibraryAsset, paused = false): HTMLElement {
     const parts = entry.parts;
     const body = el('tbody', {});
     const count = el('span', { class: 'tree-result-count', role: 'status', 'aria-live': 'polite' });
@@ -390,7 +492,7 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
         : parts;
       // Indentation describes ownership, so it only makes sense while the
       // parents are on screen. A filtered row is not "under" anything visible.
-      body.append(...rows.map((part) => partRow(entry, part, query, query ? 0 : depthOf(part.id))));
+      body.append(...rows.map((part) => partRow(entry, part, query, query ? 0 : depthOf(part.id), paused)));
       if (rows.length === 0) {
         body.append(
           el(
@@ -494,7 +596,8 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
     if (!entry && store.state.catalog.length > 0) {
       details.append(el('div', { class: 'empty-state' },
         el('h2', { text: 'All assets removed in this browser' }),
-        el('p', { text: 'Files and existing assemblies are unchanged. Use Restore removed to show these assets again.' })));
+        el('p', { text: 'Files and existing assemblies are unchanged. Restoring brings the list back; the scene tree and open documents are untouched.' }),
+        button(`Restore ${removedIds.size} removed ${removedIds.size === 1 ? 'asset' : 'assets'}`, () => restoreAll(), 'primary')));
       return;
     }
 
@@ -515,6 +618,9 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
     }
 
     const compression = entry.compression?.reductionPercent;
+    // A filter narrows the list, not the preview. Say which one is on screen
+    // when it is not in the filtered list, or the two panels contradict.
+    const filteredOut = !!filter && !visibleEntries().some((item) => item.assetId === entry.assetId);
 
     details.append(
       el(
@@ -523,8 +629,18 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
         el(
           'div',
           {},
-          el('h2', { text: entry.displayName }),
-          el('code', { class: 'muted', text: entry.assetId }),
+          el('h2', { text: entry.displayName, title: entry.displayName }),
+          el('div', { class: 'asset-scope-row' },
+            el('code', { class: 'muted', text: entry.assetId }),
+            // "0 selected" next to a full detail panel reads as a contradiction
+            // unless the panel says which of the two states it is in.
+            scopeBadge = el('span', {
+              class: `asset-scope${checkedIds.has(entry.assetId) ? ' is-selected' : ''}`,
+              text: checkedIds.has(entry.assetId) ? 'Selected — will be imported' : 'Preview only — not selected',
+            })),
+          filteredOut
+            ? el('p', { class: 'muted note', text: 'Shown here, but hidden from the list by the current filter.' })
+            : null,
           store.state.selectedId && !app.creatingDocument
             ? el('p', { class: 'muted note', text: `New parts are added under "${store.state.selectedId}".` })
             : null,
@@ -532,7 +648,7 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
         el(
           'div',
           { class: 'details-actions' },
-          ...(!app.creatingDocument ? [(() => {
+          ...(!app.creatingDocument && !filteredOut ? [(() => {
             // Say the number out loud: with the parts filter showing 31 of 95,
             // a bare "Add all parts" reads as "add what I see".
             const addAll = button(`Add all ${entry.parts.length} parts`, () => {
@@ -542,6 +658,17 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
             addAll.title = `Adds every part in ${entry.displayName}, ignoring the parts filter.`;
             return addAll;
           })()] : []),
+          // Two different jobs sit under one heading; the caption says which
+          // asset the accent button touches, so "0 selected" and a live
+          // "Add all" stop reading as a contradiction.
+          !app.creatingDocument
+            ? el('p', {
+              class: 'muted note details-action-note',
+              text: filteredOut
+                ? 'Hidden by the filter, so its bulk add is paused.'
+                : 'Add all touches this asset only; ticked assets become a new document.',
+            })
+            : null,
         ),
       ),
       el(
@@ -561,7 +688,7 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
         ),
         detailRow('Source', `${entry.manifest.source.type} · ${entry.manifest.source.name}`),
       ),
-      partsSection(entry),
+      partsSection(entry, filteredOut),
     );
 
     if (entry.compression) {
@@ -612,9 +739,27 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
   }
   window.addEventListener('storage', onStorage);
 
+  /** A write from another mount in this window: adopt it, keep focus in place. */
+  function onRemovedChanged(event: Event): void {
+    if ((event as CustomEvent<number>).detail === instanceId) return;
+    try {
+      removedIds = readRemovedAssets();
+    } catch {
+      showStorageError('Could not sync removed assets from this browser. The current view was kept unchanged.');
+      return;
+    }
+    storageError.hidden = true;
+    dismissConfirm();
+    const hadFocus = list.contains(document.activeElement) || details.contains(document.activeElement) || document.activeElement === restoreRemoved;
+    refreshRemoved();
+    if (hadFocus) search.focus();
+  }
+  window.addEventListener(REMOVED_ASSETS_CHANGED, onRemovedChanged);
+
   return () => {
     dismissConfirm();
     window.removeEventListener('storage', onStorage);
+    window.removeEventListener(REMOVED_ASSETS_CHANGED, onRemovedChanged);
     unsubscribe();
     partPreview.destroy();
   };

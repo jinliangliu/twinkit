@@ -65,7 +65,12 @@ export class StudioViewport extends Stage {
 
   private readonly pressureLayer: HTMLCanvasElement;
   private readonly pressureHud: HTMLDivElement;
+  /** Persistent marker for a computed field that is hidden or not drawn. */
+  private readonly pressureHiddenBadge: HTMLButtonElement;
   private readonly pressureHudSwatch: HTMLSpanElement;
+  private readonly pressureHudScale: HTMLSpanElement;
+  private readonly pressureHudMin: HTMLSpanElement;
+  private readonly pressureHudMax: HTMLSpanElement;
   private readonly pressureHudText: HTMLSpanElement;
   private readonly pressureHudHide: HTMLButtonElement;
   private readonly pressureHudAdjust: HTMLButtonElement;
@@ -85,7 +90,7 @@ export class StudioViewport extends Stage {
   private flowMagnitudes: Float32Array = new Float32Array();
   private pressureBounds: [number, number] = [0, 1];
   private pressureResolution = PRESSURE_GRID_DEFAULT;
-  private pressureOpacity = 0.65;
+  private pressureOpacity = 0.55;
   private pressureBusy = false;
   private pressureSummary = 'No field';
   private pressureBackend = '—';
@@ -117,6 +122,11 @@ export class StudioViewport extends Stage {
     this.pressureLayer.className = 'pressure-layer';
     this.pressureLayer.hidden = true;
     this.pressureHudSwatch = el('span', { class: 'pressure-hud-swatch' });
+    // The numbers belong to the two ends of the ramp, not to a sentence beside
+    // it: a colour nobody can convert to pascals is decoration.
+    this.pressureHudMin = el('span', { class: 'pressure-hud-tick', text: '—' });
+    this.pressureHudMax = el('span', { class: 'pressure-hud-tick', text: '—' });
+    this.pressureHudScale = el('span', { class: 'pressure-hud-scale' }, this.pressureHudMin, this.pressureHudSwatch, this.pressureHudMax);
     this.pressureHudText = el('span', { class: 'pressure-hud-text' });
     this.pressureHudHide = el('button', { class: 'pressure-hud-hide', type: 'button', text: 'Hide field' });
     this.pressureHudHide.title = 'Hide the overlay; click Field or press P to show it again';
@@ -127,13 +137,24 @@ export class StudioViewport extends Stage {
     this.pressureHudDensity = el('button', { class: 'pressure-hud-density', type: 'button', text: 'Reduce density' });
     this.pressureHudDensity.title = 'Halve the grid resolution and recompute the current samples';
     this.pressureHudDensity.addEventListener('click', () => {
-      if (!this.lastFieldSamples.length) return;
-      const next = this.pressureResolution >= 32 ? 16 : this.pressureResolution >= 16 ? 8 : 8;
+      if (this.pressureBusy || !this.lastFieldSamples.length) return;
+      // Both directions, because "Reduce density" alone was a one-way door:
+      // one click too many and the only way back was to close and redo it.
+      const ceiling = this.pressureMode === 'flow' ? FLOW_GRID_MAX : 32;
+      const next = this.pressureResolution <= 8
+        ? Math.min(ceiling, this.pressureResolution * 2)
+        : this.pressureResolution >= 32 ? 16 : this.pressureResolution >= 16 ? 8 : 8;
       this.setPressureResolution(next);
       void this.computePressure(this.lastFieldSamples);
     });
-    this.pressureHud = el('div', { class: 'pressure-hud', hidden: true }, this.pressureHudSwatch, this.pressureHudText, this.pressureHudDensity, this.pressureHudAdjust, this.pressureHudHide);
-    host.append(this.pressureLayer, this.measureLayer, this.measureLabel, this.pressureHud);
+    this.pressureHud = el('div', { class: 'pressure-hud', hidden: true }, this.pressureHudScale, this.pressureHudText, this.pressureHudDensity, this.pressureHudAdjust, this.pressureHudHide);
+    // Hiding the overlay and clearing it looked identical once the HUD was
+    // gone: one line that survives both says the field is still here, how big
+    // it is, and that it is not part of the document.
+    this.pressureHiddenBadge = el('button', { class: 'pressure-hidden-badge', type: 'button', hidden: true });
+    this.pressureHiddenBadge.title = 'The computed field is not drawn. Click to show it again.';
+    this.pressureHiddenBadge.addEventListener('click', () => this.setPressureActive(true));
+    host.append(this.pressureLayer, this.measureLayer, this.measureLabel, this.pressureHud, this.pressureHiddenBadge);
     const self = this;
     this.pressureController = {
       get mode() { return self.pressureMode; },
@@ -156,6 +177,7 @@ export class StudioViewport extends Stage {
       compute: (samples) => self.computePressure(samples),
       clear: () => self.clearPressure(),
       template: () => self.pressureTemplate(),
+      dismissNotice: () => self.dismissPressureNotice(),
     };
     this.hideMeasure();
   }
@@ -251,7 +273,9 @@ export class StudioViewport extends Stage {
     this.pressureStateValue = {
       ...this.pressureStateValue,
       active,
-      status: active ? this.pressureSummary : 'Overlay hidden · click Field or press P',
+      // A status chip has room for a state, not a sentence: the instruction
+      // lives in the note under the controls, which has the width for it.
+      status: active ? this.pressureSummary : 'Hidden',
     };
     this.updatePressureLayer();
     this.onPressureChange?.();
@@ -318,7 +342,6 @@ export class StudioViewport extends Stage {
   }
 
   async computePressure(samples: readonly PressureSample[] | readonly FlowSample[]): Promise<void> {
-    this.lastFieldSamples = samples;
     const run = ++this.pressureRun;
     window.clearTimeout(this.pressureClearNotice);
     this.pressureNoticeUntil = 0;
@@ -350,6 +373,9 @@ export class StudioViewport extends Stage {
         this.pressureBounds = pressureRange((samples as readonly PressureSample[]).map((sample) => sample.pressure));
         this.pressureBackend = result.backend === 'webgpu' ? 'WebGPU' : 'CPU fallback';
       }
+      // Remember what is actually drawn. A failed run must not replace these:
+      // the density button recomputes the field on screen, not the rejected one.
+      this.lastFieldSamples = samples;
       // Count the active mode's grid: the other one is always empty here, but
       // summing both would silently drift if that ever changes.
       const pointCount = this.pressureMode === 'flow' ? this.flowPoints.length : this.pressurePoints.length;
@@ -367,7 +393,25 @@ export class StudioViewport extends Stage {
     }
   }
 
-  clearPressure(): void {
+  /**
+   * Withdraw the transient "Field cleared" notice.
+   *
+   * It explains an empty box; the moment the operator types or pastes a
+   * sample it is describing a state that no longer exists.
+   */
+  dismissPressureNotice(): void {
+    if (this.hasPressureField) return;
+    window.clearTimeout(this.pressureClearNotice);
+    this.pressureNoticeUntil = 0;
+    this.pressureHud.hidden = true;
+  }
+
+  /**
+   * Drop the field. `notice` is for the Clear button, which has to explain an
+   * empty overlay; a document switch needs no such sentence, the new assembly
+   * is the explanation.
+   */
+  clearPressure(notice = true): void {
     this.pressureRun++;
     window.clearTimeout(this.pressureClearNotice);
     this.pressureBusy = false;
@@ -379,11 +423,17 @@ export class StudioViewport extends Stage {
     this.flowMagnitudes = new Float32Array();
     this.pressureSummary = 'No field';
     this.pressureBackend = '—';
-    this.pressureStateValue = { active: false, status: 'Field cleared — click Field to paste samples', resolution: this.pressureResolution };
+    this.pressureStateValue = { active: false, status: 'No field', resolution: this.pressureResolution };
     this.updatePressureLayer();
+    if (!notice) {
+      this.pressureNoticeUntil = 0;
+      this.pressureHud.hidden = true;
+      this.onPressureChange?.();
+      return;
+    }
     this.pressureNoticeUntil = performance.now() + 2200;
-    this.pressureHudText.textContent = 'Field cleared — click Field to paste samples';
-    this.pressureHudSwatch.hidden = true;
+    this.pressureHudText.textContent = 'Field cleared — open Field to compute again';
+    this.pressureHudScale.hidden = true;
     this.pressureHudHide.hidden = true;
     this.pressureHud.hidden = false;
     this.pressureClearNotice = window.setTimeout(() => {
@@ -426,10 +476,16 @@ export class StudioViewport extends Stage {
         ? this.overlayView()
         : undefined;
     const points: readonly (readonly [number, number, number])[] = flow ? this.flowPoints : this.pressurePoints;
+    if (hasValues && !this.pressureStateValue.active && points.length > 0) {
+      this.pressureHiddenBadge.textContent = `Field hidden · ${points.length} pts · not saved`;
+      this.pressureHiddenBadge.hidden = false;
+    } else {
+      this.pressureHiddenBadge.hidden = true;
+    }
     if (!view || !points.length) {
       this.pressureLayer.hidden = true;
       if (this.pressureNoticeUntil > performance.now() && !hasValues) {
-        this.pressureHudSwatch.hidden = true;
+        this.pressureHudScale.hidden = true;
         this.pressureHudHide.hidden = true;
         this.pressureHudAdjust.hidden = true;
         this.pressureHudDensity.hidden = true;
@@ -457,7 +513,9 @@ export class StudioViewport extends Stage {
     const dense = count > 10000;
     // Draw a readable subset of a dense grid; the computed values stay complete.
     const stride = count > 20000 ? 8 : dense ? 4 : count > 4000 ? 2 : 1;
-    const radius = dense ? 1.3 : count > 4000 ? 1.9 : 2.4;
+    // Dense grids draw smaller dots: at 32³ the dots used to fuse into a wall
+    // that hid the assembly the field is supposed to annotate.
+    const radius = dense ? 1 : count > 4000 ? 1.6 : 2.2;
     const box = this.bounds ?? this.visibleBounds();
     const arrowWorld = box
       ? Math.max(Math.abs(box.max[0] - box.min[0]), Math.abs(box.max[1] - box.min[1]), Math.abs(box.max[2] - box.min[2]), 1e-6) * 0.08
@@ -491,31 +549,50 @@ export class StudioViewport extends Stage {
       if (!tip) continue;
       const dx = tip.x - projected.x;
       const dy = tip.y - projected.y;
-      const length = Math.hypot(dx, dy);
-      if (length < 1) continue;
-      const ux = dx / length;
-      const uy = dy / length;
+      const projectedLength = Math.hypot(dx, dy);
+      if (projectedLength < 1) continue;
+      const ux = dx / projectedLength;
+      const uy = dy / projectedLength;
       const nx = -uy;
       const ny = ux;
-      const head = Math.min(5, length * 0.45);
+      // Arrow length encodes speed on a fixed 7–20 px ramp rather than the
+      // world-space offset: at 8 m/s the old arrows were 100 px of "rain" that
+      // hid the geometry and made every direction look vertical.
+      const span = max > min ? (speed - min) / (max - min) : 0.5;
+      const length = 7 + 13 * Math.max(0, Math.min(1, span));
+      const endX = projected.x + ux * length;
+      const endY = projected.y + uy * length;
+      const head = Math.max(3, Math.min(5.5, length * 0.42));
       context.strokeStyle = color;
       context.lineWidth = 1.4;
       context.beginPath();
       context.moveTo(projected.x, projected.y);
-      context.lineTo(tip.x, tip.y);
+      context.lineTo(endX, endY);
       context.stroke();
       context.fillStyle = color;
       context.beginPath();
-      context.moveTo(tip.x, tip.y);
-      context.lineTo(tip.x - ux * head + nx * head * 0.5, tip.y - uy * head + ny * head * 0.5);
-      context.lineTo(tip.x - ux * head - nx * head * 0.5, tip.y - uy * head - ny * head * 0.5);
+      context.moveTo(endX, endY);
+      context.lineTo(endX - ux * head + nx * head * 0.55, endY - uy * head + ny * head * 0.55);
+      context.lineTo(endX - ux * head - nx * head * 0.55, endY - uy * head - ny * head * 0.55);
       context.closePath();
       context.fill();
     }
     context.globalAlpha = 1;
     this.pressureLayer.hidden = false;
-    this.pressureHudText.textContent = `${min.toFixed(1)} – ${max.toFixed(1)} ${flow ? 'm/s' : 'Pa'} · ${count} pts · ${this.pressureBackend}`;
-    this.pressureHudSwatch.hidden = false;
+    const unit = flow ? 'm/s' : 'Pa';
+    this.pressureHudMin.textContent = `${min.toFixed(1)} ${unit}`;
+    this.pressureHudMax.textContent = `${max.toFixed(1)} ${unit}`;
+    this.pressureHudText.textContent = `${stride > 1 ? `${Math.ceil(count / stride)} of ${count}` : count} pts · ${this.pressureBackend}`;
+    this.pressureHudText.title = stride > 1
+      ? `Drawing every ${stride}th point so the assembly stays readable; all ${count} computed values are kept.`
+      : `All ${count} computed points are drawn.`;
+    // The density control says which way it will go, so one click too many is
+    // recoverable without closing the panel.
+    this.pressureHudDensity.textContent = this.pressureResolution <= 8 ? 'More density' : 'Less density';
+    this.pressureHudDensity.title = this.pressureResolution <= 8
+      ? `Double the grid (${this.pressureResolution}³ now) and recompute`
+      : `Halve the grid (${this.pressureResolution}³ now) and recompute`;
+    this.pressureHudScale.hidden = false;
     this.pressureHudHide.hidden = false;
     this.pressureHudAdjust.hidden = false;
     this.pressureHudDensity.hidden = false;

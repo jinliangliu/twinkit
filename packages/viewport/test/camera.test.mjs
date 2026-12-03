@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { clampTarget, FOV, OrbitCamera, TARGET_RANGE } from '../dist/camera.js';
+import { clampTarget, FOV, orbitFromPose, OrbitCamera, poseFromOrbit, TARGET_RANGE } from '../dist/camera.js';
 
 const close = (actual, expected, epsilon = 1e-9) => {
   assert.ok(Math.abs(actual - expected) <= epsilon, `expected ${actual} to be within ${epsilon} of ${expected}`);
@@ -80,4 +80,25 @@ test('one pixel is worth more the further the camera stands back', () => {
   near.panBy(30, 0, 1 * (2 * Math.tan(FOV / 2)) / 800);
   far.panBy(30, 0, 10 * (2 * Math.tan(FOV / 2)) / 800);
   close(far.current.target[0] / near.current.target[0], 10, 1e-6);
+});
+
+test('an eye/target pose converts to the orbit that reproduces it', () => {
+  const pose = { position: [-2, 3, 4], target: [0.5, 0, -0.5] };
+  const back = poseFromOrbit(orbitFromPose(pose));
+  for (let axis = 0; axis < 3; axis += 1) {
+    close(back.position[axis], pose.position[axis], 1e-9);
+    close(back.target[axis], pose.target[axis], 1e-9);
+  }
+});
+
+test('a pose below the horizon keeps its negative pitch and rejects bad input', () => {
+  const orbit = orbitFromPose({ position: [0, -5, 3], target: [0, 0, 0] });
+  assert.ok(orbit.pitch < 0);
+  close(Math.abs(orbit.yaw), 0, 1e-9);
+  close(poseFromOrbit(orbit).position[1], -5, 1e-9);
+  assert.throws(() => orbitFromPose({ position: [0, 0, 0], target: [0, 0, 0] }), /must differ/);
+  assert.throws(
+    () => orbitFromPose({ position: [Number.NaN, 0, 0], target: [0, 0, 0] }),
+    /finite/,
+  );
 });

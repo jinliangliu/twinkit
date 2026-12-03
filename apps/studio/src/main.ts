@@ -13,7 +13,7 @@ import type { StudioViewport } from './render/viewport';
 import { StudioStore } from './store';
 import { dismissConfirm } from './ui/confirm';
 import { deleteDocument } from './ui/document-actions';
-import { el } from './ui/dom';
+import { el, button } from './ui/dom';
 import { documentMinusIcon } from './ui/icons';
 import { mountAssetLibrary } from './views/asset-library';
 import { mountCadImport } from './views/cad-import';
@@ -59,19 +59,37 @@ async function main(): Promise<void> {
 
   const toastHost = el('div', { class: 'toasts' });
 
-  function toast(message: string, tone: 'info' | 'warn' | 'error' = 'info'): void {
+  function toast(message: string, tone: 'info' | 'warn' | 'error' = 'info', action?: { label: string; run(): void }): void {
     // Info toasts report a result, and a result is only true until the next one:
     // two "renamed" lines stacked read as a log, and on this panel they also
     // cover the registry form underneath. Warnings and errors can accumulate —
     // they are separate problems, not superseded states.
     if (tone === 'info') {
-      for (const stale of toastHost.querySelectorAll('.toast-info')) stale.remove();
+      // A result is superseded by the next result, but an offer to undo is not:
+      // a later "Copied id" must not remove the only way back from a removal.
+      for (const stale of toastHost.querySelectorAll('.toast-info:not(.toast-with-action)')) stale.remove();
     }
-    const item = el('div', { class: `toast toast-${tone}`, text: message });
+    const item = el('div', { class: `toast toast-${tone}`, title: message });
+    // The clamp lives on the text, not the toast: a toast with an action is a
+    // flex row, and clamping the row would clip the button with the name.
+    item.append(el('span', { class: 'toast-text', text: message }));
+    if (action) {
+      // A result that can be undone must offer it before it disappears; the
+      // keyboard route (Ctrl+Z) does not cover a removal from this list.
+      item.classList.add('toast-with-action');
+      const run = button(action.label, () => {
+        item.remove();
+        action.run();
+      }, 'ghost');
+      run.classList.add('toast-action');
+      item.append(run);
+    }
     toastHost.append(item);
     while (toastHost.children.length > 3) toastHost.firstElementChild?.remove();
-    window.setTimeout(() => item.classList.add('is-out'), 2800);
-    window.setTimeout(() => item.remove(), 3400);
+    // An action needs time to be read and hit; a statement does not.
+    const life = action ? 7000 : 2800;
+    window.setTimeout(() => item.classList.add('is-out'), life);
+    window.setTimeout(() => item.remove(), life + 600);
   }
 
   const statusText = el('span', { class: 'status-text' });
@@ -289,6 +307,10 @@ async function main(): Promise<void> {
   // operator means, so the shortcut deliberately stays out of the way there.
   window.addEventListener('keydown', (event) => {
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+    // A modal owns the keyboard while it is open. Without this, Ctrl+Z under
+    // "Remove this asset?" undoes a document edit behind the question, and the
+    // document change dismisses the confirmation the operator was reading.
+    if (document.querySelector('dialog[open]')) return;
     const target = event.target instanceof HTMLElement ? event.target : undefined;
     if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
 

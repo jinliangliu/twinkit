@@ -122,8 +122,57 @@ export interface OrbitState {
   distance: number;
 }
 
+/** A look-at pose: where the camera stands and what it looks at. */
+export interface CameraPose {
+  /** Read-only so a pose from the georeference contract can be handed over directly. */
+  position: readonly [number, number, number];
+  target: readonly [number, number, number];
+}
+
 /** A partial orbit: only the parts named change. */
 export type OrbitGoal = Partial<Omit<OrbitState, 'target'>> & { target?: Vec3 };
+
+/**
+ * Convert a world-space eye/target pair into the orbit `eye()` reproduces.
+ *
+ * This is the inverse of `poseFromOrbit`, using the same yaw/pitch convention:
+ * yaw 0 looks from +Z, pitch is measured up from the horizon. The distance is
+ * deliberately *not* clamped — a macro camera can be kilometres away, and a
+ * clamp here would silently move the handoff target rather than report it.
+ */
+export function orbitFromPose(pose: CameraPose): OrbitState {
+  const [px, py, pz] = pose.position;
+  const [tx, ty, tz] = pose.target;
+  const delta: Vec3 = [px - tx, py - ty, pz - tz];
+  const distance = Math.hypot(...delta);
+  if (![...delta].every(Number.isFinite)) {
+    throw new RangeError('Camera pose must contain finite coordinates.');
+  }
+  if (distance < 1e-9) {
+    throw new RangeError('Camera position and target must differ; there is no view direction.');
+  }
+  return {
+    target: [...pose.target] as Vec3,
+    yaw: (Math.atan2(delta[0], delta[2]) * 180) / Math.PI,
+    pitch: (Math.asin(delta[1] / distance) * 180) / Math.PI,
+    distance,
+  };
+}
+
+/** The eye/target pair an orbit draws, for handing a view to another engine. */
+export function poseFromOrbit(orbit: OrbitState): CameraPose {
+  const yaw = (orbit.yaw * Math.PI) / 180;
+  const pitch = (orbit.pitch * Math.PI) / 180;
+  const horizontal = Math.cos(pitch) * orbit.distance;
+  return {
+    position: [
+      orbit.target[0] + Math.sin(yaw) * horizontal,
+      orbit.target[1] + Math.sin(pitch) * orbit.distance,
+      orbit.target[2] + Math.cos(yaw) * horizontal,
+    ],
+    target: [...orbit.target] as Vec3,
+  };
+}
 
 /** The camera never goes under the floor far enough to see the stage edge-on. */
 export const PITCH_RANGE = { min: -15, max: 85 } as const;

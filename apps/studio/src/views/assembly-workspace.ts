@@ -1844,14 +1844,17 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     // button competing for the same action.
     renderOutHint(summary);
     if (!filter && allFolded()) {
-      treeBody.append(
-        el(
-          'div',
-          { class: 'tree-collapsed-hint' },
-          el('strong', { text: `${total} nodes collapsed` }),
-          el('span', { class: 'muted', text: 'Use “Expand” above to reveal them.' }),
-        ),
-      );
+      // The card says what happened and does the one thing there is to do:
+      // a hint that names a button in the header is a riddle at 300 px wide.
+      const expand = el('button', { class: 'tree-collapsed-hint', type: 'button', title: `Expand all ${total} nodes` },
+        el('strong', { text: `${total} nodes hidden` }),
+        el('span', { class: 'muted', text: 'Expand' }));
+      expand.addEventListener('click', () => {
+        folded.clear();
+        renderTree();
+        syncFoldAllButton();
+      });
+      treeBody.append(expand);
     }
   }
 
@@ -2396,12 +2399,15 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     if (!clip) {
       // One entry point, not two: the same button under Joint starts a
       // sequence, and duplicating it here made the panel look like it had two
-      // different actions with one name.
+      // different actions with one name. When the joint is fixed there is no
+      // such button, so the paragraph must not send anyone looking for it.
       return section(
         'Action sequence',
         el('p', {
           class: 'muted note',
-          text: 'Keyframe this joint over time to preview a preset motion. Start with Animate this joint above; the sequence travels with the published document as data, and nothing is sent to equipment.',
+          text: node.constraint === 'fixed'
+            ? 'This joint is Fixed, so there is nothing to keyframe. Change Joint type to revolute or prismatic to animate it; the sequence travels with the published document as data, and nothing is sent to equipment.'
+            : 'Keyframe this joint over time to preview a preset motion. Start with Animate this joint above; the sequence travels with the published document as data, and nothing is sent to equipment.',
         }),
       );
     }
@@ -3471,6 +3477,9 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       viewport?.showAllNodes();
       // Poses and the playhead belong to the document that authored them.
       previews.clear();
+      // So does a computed field: its samples were placed against the geometry
+      // that is no longer on screen, and an in-flight run must not land on it.
+      viewport?.clearPressure(false);
       if (motionUi.frame !== 0) cancelAnimationFrame(motionUi.frame);
       motionUi.frame = 0;
       motionUi.playing = false;
@@ -3495,6 +3504,11 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       knownNodeIds = new Set(current.map((node) => node.id));
     }
     lastActiveId = store.state.activeId;
+    // Adopt the document this view opened with. Until this was set, the first
+    // switch after mount compared against '' and took the import path, so the
+    // presentation state of the previous assembly (including a computed field)
+    // survived one document change.
+    if (treeView.activeId === '') treeView.activeId = store.state.activeId;
     treeView.knownNodeIds = knownNodeIds;
 
     previews.forEach((_, nodeId) => {

@@ -44,7 +44,17 @@ import {
 import type { AssetManifestNode, Quat, Vec3 } from '@twinkit/protocol';
 
 import { loadViewportAsset, type LoadedAsset, type ViewportAsset } from './assets.js';
-import { FOV, FIT_MARGIN, fitDistance, OrbitCamera, type OrbitState, type StandardView } from './camera.js';
+import {
+  FOV,
+  FIT_MARGIN,
+  fitDistance,
+  orbitFromPose,
+  OrbitCamera,
+  poseFromOrbit,
+  type CameraPose,
+  type OrbitState,
+  type StandardView,
+} from './camera.js';
 import { createRenderDevice, type Backend } from './device.js';
 import { partColor, partIndex, pixelScale, STAGE_CLEAR_COLOR, STAGE_LIGHTING } from './look.js';
 import { SelectionOutline } from './outline.js';
@@ -855,6 +865,22 @@ export class Stage {
   /** The named view currently in effect, if the camera has not been moved since. */
   get view(): StandardView | undefined {
     return this.camera.view;
+  }
+
+  /** The current camera as an eye/target pair, for handing to a global view. */
+  get cameraPose(): CameraPose {
+    return poseFromOrbit(this.camera.current);
+  }
+
+  /**
+   * Adopt a camera pose from another view without clamping its distance.
+   *
+   * The handoff camera can be kilometres away — that is the point of a globe —
+   * and `zoomBy` would clamp it if we stored it through the normal orbit path.
+   * Zooming in brings it back into `DISTANCE_RANGE` the usual way.
+   */
+  setCameraPose(pose: CameraPose): void {
+    this.camera.set(orbitFromPose(pose));
   }
 
   /** Frame every part that is not hidden. */

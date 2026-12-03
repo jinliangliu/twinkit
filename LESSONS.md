@@ -352,6 +352,39 @@ active 不在集合里，按"从外部改了选择"的规则重置成 `{active}`
 
 ---
 
+## 十七、原生对话框不是"焦点陷阱"就完事，也不是同步关闭
+
+**症状**：资产移除确认框打开时按 `Ctrl+Z`，背后的装配被撤销、确认框随之消失；改成 `<dialog>` 后，浏览器测试在点击 Remove 后立即断言列表，读到点击前的旧 DOM 而误报失败。
+**原因**：`showModal()` 只让页面 inert 并限制 Tab，挂在 `window` 上的全局快捷键仍会收到事件；`dialog.close()` 的 `close` 事件是异步派发的，点击完成不等于业务回调已执行。
+**做法**：全局快捷键在处理前检查 `document.querySelector('dialog[open]')`；测试等待业务结果（目标行消失或错误条出现），不要等点击或 `open` 属性。原生模态不写 `role="dialog"`、`aria-modal`、手工 focus trap 或遮罩点击关闭，取消键 `autofocus`。跨路由的 Undo 要在写入后派发同窗口事件（`storage` 只发给其他标签页），否则新挂载的视图看不到写入。
+
+---
+
+## 十八、一次切换要按"会话状态"重置，不能靠空字符串推断
+
+**症状**：从装配 A 切到 B 后，A 上算出的压力场仍画在 B 上；切走再切回资产库，旧 toast 的 Undo 显示"已恢复"但列表没变。
+**原因**：文档切换用 `treeView.activeId !== ''` 判断，而该字段只在"检测到切换"时才赋值，首次挂载后仍为空，第一次切换走了导入分支，剖切、爆炸、隐藏和场的重置全被跳过；toast 里的 Undo 捕获的是已卸载视图的闭包，`storage` 事件又不会回到写入方。
+**做法**：挂载后把当前文档 id 作为基线写入模块级记忆，再比较后续变化；与文档绑定的视图状态（场、隐藏集、预览位姿）在切换时显式清空，清场不要沿用"手动 Clear"的提示语。跨视图写入用带实例 id 的自定义事件广播，写入方按 id 跳过自身，避免重复渲染。
+
+
+---
+
+## 十九、Cesium 不是"导入即可用"：样式、容器、基址要一起落地
+
+**症状**：Viewer 的宏观层已创建、canvas 也在 DOM 里，但 canvas 高度只有 586px（舞台 856px），地球只占上方一块；换成离线 Natural Earth 影像后，默认视距下整屏是一块纯色。
+**原因**：Cesium 的 ESM 包不注入 `widgets.css`，canvas 退回普通流布局；Viewer 在 host `hidden` 时构造会固化零尺寸；`window.CESIUM_BASE_URL` 必须在模块求值前设置，否则 Worker / Widgets 404。低缩放级别的 Natural Earth II 在几公里视距会被拉成单色瓦片，在洲际视距才有可辨认海岸线。
+**做法**：`import 'cesium/Source/Widgets/widgets.css'`；构造时先取消 host 的 `hidden`，构造完再隐藏；用 `new URL(`${import.meta.env.BASE_URL}cesium/`, location.href)` 设置 `CESIUM_BASE_URL`，绝不硬编码绝对部署路径；静态资源由脚本从安装包复制，不批量删除。底图仅作概览时降低 `alpha` 并叠加经纬网/状态标识，不把它包装成详细地形。
+
+---
+
+## 二十、相机交接要回到"用户能看懂的画面"，不是坐标变换正确就够
+
+**症状**：从 globe 返回 assembly 后视口全空；自动返回后模型贴脸放大；手动与自动进入切换在画面上无法区分。
+**原因**：把 Cesium ECEF 相机直接经 `cameraEcefToScene` 写回 luma.gl，方向来自远离站点的 globe 相机，微观相机盯住空处；自动进入前相机已被滚轮拉到阈值外，原样恢复等于把远处视角带回微观层；没有状态条，manual/auto 两种路径画面相同。
+**做法**：进入宏观层时保存微观相机位姿；手动返回恢复保存的位姿，滚轮自动进入则返回时 `frameAll()`；`followSite` 用 `camera.lookAt(target, HeadingPitchRange)` 并 `lookAtTransform(Matrix4.IDENTITY)` 才能居中；`Camera.setView({destination})` 不传 orientation 时会保持旧方向且看似"没移动"，`setDistance` 必须同时传 `direction`/`up`。状态条明确标注 manual/auto 与离线概览，宏观态隐藏微观控件并显示徽标图例。
+
+---
+
 ## 改完一个功能的检查单
 
 1. `pnpm -r build`（含 apps；docs 被 safe-delete 拦住时先清 `.vitepress/.temp`）

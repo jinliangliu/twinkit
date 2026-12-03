@@ -17,7 +17,10 @@
  *
  *   http://127.0.0.1:5182/?twin=http://127.0.0.1:8791
  */
-import { ToolRail, ViewCube, type StandardView } from '@twinkit/viewport';
+import { boundsRadius, classifyView } from '@twinkit/runtime';
+import { ToolRail, ViewCube, type CameraPose, type StandardView } from '@twinkit/viewport';
+import { fetchViewerGeo, type ViewerGeo } from './geo';
+import { createMacroLayer, type MacroLayer } from './macro';
 import { parseSceneSnapshot, parseTwinState, SceneSync, type TwinState } from './scene-sync';
 
 import { TwinControls } from './controls';
@@ -80,10 +83,16 @@ async function main(): Promise<void> {
 
   const header = el('header', 'hud');
   const title = el('div', 'hud-title');
+  const viewSwitch = el('div', 'view-switch');
+  const assemblyTab = el('button', 'view-tab is-active', 'Assembly');
+  const globeTab = el('button', 'view-tab is-entry', 'Globe ↗');
+  for (const tab of [assemblyTab, globeTab]) tab.type = 'button';
+  viewSwitch.append(assemblyTab, globeTab);
   title.append(
     el('span', 'hud-mark', 'TK'),
     el('span', 'hud-name', 'TwinKit viewer'),
-    el('span', 'hud-readonly', 'No editing'),
+    el('span', 'hud-readonly', 'Local preview'),
+    viewSwitch,
     label,
   );
 
@@ -101,9 +110,33 @@ async function main(): Promise<void> {
   const stageError = el('div', 'stage-error-panel');
   stageError.hidden = true;
 
+  // The globe is an optional overlay: a twin without a site never loads Cesium.
+  const macroHost = el('div', 'macro-host');
+  macroHost.hidden = true;
+  const macroToggle = el('button', 'macro-toggle', 'Globe');
+  macroToggle.type = 'button';
+  macroToggle.hidden = true;
+  macroToggle.title = 'Show the site on a globe (G)';
+
+  const macroHud = el('div', 'macro-hud', 'Assembly');
+  macroHud.hidden = true;
+  const macroNav = el('div', 'macro-nav');
+  macroNav.hidden = true;
+  for (const [label, title, action] of [
+    ['+', 'Zoom in', 'in'],
+    ['−', 'Zoom out', 'out'],
+    ['⌂', 'Frame the site', 'home'],
+  ] as const) {
+    const navButton = el('button', 'macro-nav-button', label);
+    navButton.type = 'button';
+    navButton.title = title;
+    navButton.dataset.action = action;
+    macroNav.append(navButton);
+  }
+
   mount.append(header, workspace);
   workspace.append(stage);
-  stage.append(hint, selectionLine, stageError);
+  stage.append(hint, selectionLine, stageError, macroHost, macroHud, macroNav, macroToggle);
 
   let selectedId: string | undefined;
 
@@ -150,10 +183,188 @@ async function main(): Promise<void> {
   const focusButton = button('Focus', 'focus', 'Frame the selected part (F)');
   actions.append(hideButton, isolateButton, showButton, focusButton);
   tree.element.append(actions);
+  const treeLegend = el('div', 'tree-legend', '≈ derived · R revolute · P prismatic\nS section · ⚡ telemetry\nClick a part to select');
+  tree.element.insertBefore(treeLegend, actions);
+  const treeMacroNote = el('div', 'tree-macro-note');
+  treeMacroNote.hidden = true;
+  treeMacroNote.append(
+    el('span', undefined, 'Globe mode hides the parts. Return to Assembly to inspect them.'),
+  );
+  const treeMacroBack = el('button', 'tree-macro-back', 'Return to Assembly');
+  treeMacroBack.type = 'button';
+  treeMacroNote.append(treeMacroBack);
+  tree.element.insertBefore(treeMacroNote, treeLegend);
+  const treeHeading = tree.element.querySelector<HTMLElement>('.tree-heading');
 
   // The rail owns the section / explode reporting; the cube follows the camera.
   rail.follow(scene);
   scene.onCameraChange = (camera) => cube.update(camera.yaw, camera.pitch);
+
+  // ------------------------------------------------------------- macro view
+  // The site comes from the twin, never from the document. Without it there is
+  // no honest way to draw the assembly on a globe, so the controls stay absent
+  // and the micro view behaves exactly as before.
+  const geo: ViewerGeo | undefined = await fetchViewerGeo(twinUrl).catch(() => undefined);
+  macroToggle.hidden = !geo;
+  globeTab.disabled = !geo;
+  macroHud.hidden = !geo;
+  macroHud.textContent = 'Assembly · select GLOBE above to see the site\nWheel out over the model for auto handoff';
+  if (!geo) {
+    macroToggle.title = 'This twin was started without a site origin.';
+    globeTab.title = 'This twin was started without a site origin.';
+  }
+
+  let macro: MacroLayer | undefined;
+  let viewMode: 'micro' | 'macro' = 'micro';
+  let switching = false;
+  // The globe camera is ECEF and looks kilometres from the site; converting it
+  // straight back put the micro view on empty space. Keep the framed micro pose
+  // we left and restore it, so returning always shows the assembly.
+  let savedMicroPose: CameraPose | undefined;
+  let autoMacro = false;
+  let macroHudTimer: number | undefined;
+
+  const sceneRadius = (): number => {
+    const box = scene.bounds;
+    return box ? boundsRadius({ min: box.min, max: box.max }) : 1;
+  };
+
+  async function ensureMacro(): Promise<MacroLayer> {
+    if (!geo) throw new Error('This twin has no site origin.');
+    if (!macro) macro = await createMacroLayer(macroHost, geo.origin, sceneRadius());
+    return macro;
+  }
+
+  function enterMacro(): void {
+    if (!geo || switching || viewMode === 'macro') return;
+    switching = true;
+    savedMicroPose = scene.cameraPose;
+    window.clearTimeout(macroHudTimer);
+    void ensureMacro().then((layer) => {
+      layer.onCameraChange = (distance) => {
+        if (viewMode === 'macro' && classifyView(distance, sceneRadius(), 'macro') === 'micro') {
+          exitMacro();
+        }
+      };
+      layer.setVisible(true);
+      layer.focusSite();
+      stage.classList.add('is-macro');
+      workspace.classList.add('is-macro');
+      viewMode = 'macro';
+      macroToggle.textContent = 'Assembly';
+      macroToggle.title = 'Return to the assembly (G)';
+      macroHud.classList.toggle('is-auto', autoMacro);
+      macroHud.classList.toggle('is-manual', !autoMacro);
+      macroHud.textContent =
+        `GLOBE · ${autoMacro ? 'AUTO' : 'MANUAL'}\n` +
+        'Offline overview · no live imagery\n' +
+        `N up · grid 5 deg · ${geo.origin.latitude.toFixed(4)}N ${geo.origin.longitude.toFixed(4)}E\n` +
+        (autoMacro
+          ? 'Shortcut: wheel in on the globe to return'
+          : 'Manual view · select ASSEMBLY above or Return to leave');
+      globeTab.textContent = autoMacro ? 'GLOBE · AUTO' : 'GLOBE · MANUAL';
+      macroNav.hidden = false;
+      treeMacroNote.hidden = false;
+      const noteLine = treeMacroNote.firstElementChild;
+      if (noteLine) {
+        noteLine.textContent =
+          `Site ${geo.origin.latitude.toFixed(4)}°N ${geo.origin.longitude.toFixed(4)}°E · ` +
+          `heading ${geo.origin.heading ?? 0}° · offline overview. ` +
+          'No site geometry published; return to inspect parts.';
+      }
+      if (treeHeading) treeHeading.textContent = 'GLOBE';
+      assemblyTab.classList.remove('is-active');
+      globeTab.classList.add('is-active');
+      hint.hidden = true;
+    }).catch((error: unknown) => {
+      macroToggle.title = error instanceof Error ? error.message : 'Could not start the globe.';
+      macroToggle.hidden = true;
+    }).finally(() => { switching = false; });
+  }
+
+  function exitMacro(): void {
+    if (!geo || !macro || switching || viewMode === 'micro') return;
+    switching = true;
+    const wasAuto = autoMacro;
+    try {
+      // A wheel handoff starts from an arbitrarily zoomed-out pose; reframing
+      // on return is more predictable than restoring that far-away view. A
+      // deliberate Globe click restores the pose the operator left behind.
+      if (wasAuto) scene.frameAll();
+      else if (savedMicroPose) scene.setCameraPose(savedMicroPose);
+      else scene.frameAll();
+      autoMacro = false;
+      macro.setVisible(false);
+      stage.classList.remove('is-macro');
+      workspace.classList.remove('is-macro');
+      viewMode = 'micro';
+      macroToggle.textContent = 'Globe';
+      macroToggle.title = 'Show the site on a globe (G)';
+      macroHud.classList.remove('is-auto', 'is-manual');
+      macroHud.textContent = wasAuto
+        ? 'Assembly · returned automatically'
+        : 'Assembly · returned from Globe';
+      macroHudTimer = window.setTimeout(() => {
+        if (viewMode === 'micro') {
+          macroHud.textContent = 'Assembly · select GLOBE above to see the site\nWheel out over the model for auto handoff';
+        }
+      }, 3500);
+      macroNav.hidden = true;
+      treeMacroNote.hidden = true;
+      if (treeHeading) treeHeading.textContent = 'ASSEMBLY';
+      assemblyTab.classList.add('is-active');
+      globeTab.classList.remove('is-active');
+      globeTab.textContent = 'Globe ↗';
+      macroToggle.blur();
+      hint.hidden = false;
+    } catch {
+      // The camera was in a degenerate pose; hold the macro view rather than
+      // dropping the operator at an arbitrary orientation.
+      macro.focusSite();
+    } finally {
+      switching = false;
+    }
+  }
+
+  macroToggle.addEventListener('click', () => {
+    autoMacro = false;
+    if (viewMode === 'macro') exitMacro();
+    else enterMacro();
+  });
+
+  assemblyTab.addEventListener('click', () => {
+    autoMacro = false;
+    if (viewMode === 'macro') exitMacro();
+  });
+  globeTab.addEventListener('click', () => {
+    autoMacro = false;
+    if (viewMode === 'micro') enterMacro();
+  });
+  treeMacroBack.addEventListener('click', () => {
+    autoMacro = false;
+    exitMacro();
+  });
+
+  macroNav.addEventListener('click', (event) => {
+    const target = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-action]');
+    if (!macro || viewMode !== 'macro' || !target) return;
+    if (target.dataset.action === 'in') macro.zoom(0.5);
+    else if (target.dataset.action === 'out') macro.zoom(2);
+    else macro.focusSite();
+  });
+
+  // Stage's wheel handler runs first, so the distance read here is the one the
+  // operator just asked for. Hysteresis lives in `classifyView`, not here: the
+  // return threshold is deliberately closer in than the entry threshold.
+  stage.addEventListener('wheel', () => {
+    if (viewMode === 'micro' && geo) {
+      const distance = scene.cameraState.distance;
+      if (classifyView(distance, sceneRadius(), 'micro') === 'macro') {
+        autoMacro = true;
+        enterMacro();
+      }
+    }
+  }, { passive: true });
 
   function refresh(): void {
     const skipped = new Set(scene.skippedNodes);
@@ -233,6 +444,11 @@ async function main(): Promise<void> {
     } else if (VIEW_KEYS[event.key]) {
       scene.setView(VIEW_KEYS[event.key]!);
       event.preventDefault();
+    } else if ((event.key === 'g' || event.key === 'G') && geo) {
+      autoMacro = false;
+      if (viewMode === 'macro') exitMacro();
+      else enterMacro();
+      event.preventDefault();
     } else if (event.key === 'Escape') {
       if (scene.isolated) scene.clearIsolation();
       else select(undefined);
@@ -276,9 +492,10 @@ async function main(): Promise<void> {
     controls.receive(pose);
     displayed = pose;
     const detail = pose.telemetryStatus === 'idle'
-      ? 'no bound telemetry yet'
+      ? 'no telemetry'
       : `${pose.frames} frame${pose.frames === 1 ? '' : 's'}`;
     counter.textContent = `${pose.joints.length} nodes · ${detail}`;
+    counter.title = `${pose.joints.length} nodes · telemetry ${pose.telemetryStatus} · ${pose.frames} frames`;
   }
 
   const sync = new SceneSync({
@@ -369,6 +586,14 @@ async function main(): Promise<void> {
     section: () => scene.sectionState,
     explode: () => scene.explode,
     controls: () => controls.snapshot(),
+    geo: () => geo,
+    viewMode: () => viewMode,
+    sceneRadius: () => sceneRadius(),
+    macroDistance: () => macro?.distanceToSite(),
+    setMacroDistance: (metres: number) => macro?.setDistance(metres),
+    macroDebug: () => macro?.debugState(),
+    enterMacro,
+    exitMacro,
   };
   await sync.retry();
 }
