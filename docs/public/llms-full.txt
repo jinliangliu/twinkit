@@ -1150,7 +1150,9 @@ rebuilding.
   `event`, `requestId`, method, path and status. The Registry emits one `request` line per request
   (including reads) with `requestId`, method, path, status and `durationMs`, under
   `service: "twinkit-registry"`. Ship stdout to journald, Loki, or the platform log sink; do not parse
-  prose.
+  prose. A working Vector pipeline for the two systemd units, with Loki and a
+  local JSONL sink, is in [`deploy/logging/vector.toml`](../../deploy/logging/vector.toml);
+  its README covers installation, verification, and first queries.
 - `GET /health` on the twin includes `assetResolution` (`resolved` / `unresolved` / `served`),
   `metrics` (`requests`, `telemetryAccepted`, `telemetryRejected`, `telemetryStale`, `reloads`,
   `reloadFailures`, `controlRequests`, `controlFailures`), freshness and `geoConfigured`. Registry

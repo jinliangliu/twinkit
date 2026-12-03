@@ -79,6 +79,15 @@ database container only once, applies the schema, installs both units, reloads
 nginx and prints the health of each service. Re-running it after an upload is
 how you deploy a new build.
 
+## Logs
+
+Both units write one JSON object per line to stdout, which systemd captures in
+the journal. `logging/vector.toml` is a working Vector example that reads both
+units, parses the JSON into fields, and writes Loki plus a local
+`/var/log/twinkit/combined.jsonl` sink. See [`logging/README.md`](logging/README.md)
+for installation, verification, and LogQL queries. The services do not need to
+know where the sink is; changing collectors does not require restarting them.
+
 ## Secrets
 
 `/opt/twinkit/twinkit.env`, mode `0600`, generated on the host:
@@ -88,10 +97,13 @@ DATABASE_URL=postgres://twinkit:<32 hex>@127.0.0.1:5434/twinkit
 REGISTRY_TOKEN=<32 hex>
 ```
 
-`REGISTRY_TOKEN` protects registry reads and writes. Studio stores it in the
-browser's `localStorage`, not in the assembly document. Use the SSH tunnel or a
-TLS ingress for Studio operations that send this token. To rotate the token,
-edit the file and restart both units (Twin also reads it to fetch definitions).
+`REGISTRY_TOKEN` protects registry reads and writes. Studio stores the registry
+URL in `localStorage` and the token in `sessionStorage`: the token dies with the
+tab and is not copied to new tabs. That is containment, not protection from XSS
+on the Studio origin; use the SSH tunnel or a TLS ingress for Studio operations
+that send this token, and treat the Studio origin as trusted code only. To
+rotate the token, edit the file and restart both units (Twin also reads it to
+fetch definitions).
 
 Twin starts with both write routes disabled. To enable internal writes, add
 `TWIN_TELEMETRY_TOKEN` and `TWIN_TELEMETRY_SIGNALS` (comma-separated exact point

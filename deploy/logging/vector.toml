@@ -1,0 +1,46 @@
+# TwinKit log pipeline.
+#
+# The registry and twin already write one JSON object per line to stdout; systemd
+# captures it in the journal. This collects both units, keeps only low-cardinality
+# labels, and ships the original JSON line to Loki. The file sink is useful when
+# there is no Loki yet: `tail -f /var/log/twinkit/combined.jsonl` shows the same
+# stream without changing the service units.
+
+data_dir = "/var/lib/vector"
+
+[sources.twinkit_journal]
+type = "journald"
+units = ["twinkit-registry.service", "twinkit-twin.service"]
+current_boot_only = false
+
+# Parse the message as JSON so `event`, `status` and `requestId` stay queryable
+# fields instead of living inside a string. A malformed line is kept as `message`
+# rather than dropped.
+[transforms.twinkit_json]
+type = "remap"
+inputs = ["twinkit_journal"]
+source = '''
+  parsed = parse_json(.message) ?? {}
+  . = merge(., parsed)
+  .service = .service ?? "twinkit"
+  .host = .host ?? get_hostname!()
+'''
+
+[sinks.loki]
+type = "loki"
+inputs = ["twinkit_json"]
+endpoint = "http://127.0.0.1:3100"
+encoding.codec = "json"
+
+# Labels are intentionally low cardinality. Do not add requestId, path or status
+# here; those remain fields and belong in the query, not the index.
+[sinks.loki.labels]
+service = "{{ service }}"
+host = "{{ host }}"
+unit = "{{ _SYSTEMD_UNIT }}"
+
+[sinks.local_json]
+type = "file"
+inputs = ["twinkit_json"]
+path = "/var/log/twinkit/combined.jsonl"
+encoding.codec = "json"
