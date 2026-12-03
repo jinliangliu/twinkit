@@ -1,21 +1,15 @@
 import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { launchBrowser } from './browser-runtime.mjs';
 const require = createRequire(import.meta.url);
 const { createServer } = await import(pathToFileURL(require.resolve('vite', { paths: ['apps/viewer'] }).replace(/index\.cjs$/, 'dist/node/index.js')).href);
-let playwright;
-try {
-  playwright = process.env.PLAYWRIGHT_CORE_PATH
-    ? await import(pathToFileURL(process.env.PLAYWRIGHT_CORE_PATH).href)
-    : await import('playwright-core');
-} catch (cause) {
-  throw new Error('缺少浏览器测试依赖：请安装 playwright-core，或设置 PLAYWRIGHT_CORE_PATH；测试需要已安装 Microsoft Edge。', { cause });
-}
-const { chromium } = playwright;
-const server = await createServer({ configFile: false, root: process.cwd(), server: { host: '127.0.0.1', port: 0 }, plugins: [{ name: 'isolated-flow-compute', configureServer(s) { s.middlewares.use('/flow-test', (_req, res) => { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><title>独立流场 compute 数值测试</title>'); }); } }] });
+const server = await createServer({ configFile: false, root: process.cwd(), cacheDir: path.join(os.tmpdir(), `twinkit-browser-${process.pid}`), server: { host: '127.0.0.1', port: 0 }, plugins: [{ name: 'isolated-flow-compute', configureServer(s) { s.middlewares.use('/flow-test', (_req, res) => { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><title>独立流场 compute 数值测试</title>'); }); } }] });
 let browser;
 try {
   await server.listen();
-  browser = await chromium.launch({ channel: 'msedge', headless: true });
+  browser = await launchBrowser();
   const page = await browser.newPage();
   const workerRequests = [];
   page.on('console', m => console.log('浏览器:', m.text()));

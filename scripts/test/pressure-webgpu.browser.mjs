@@ -1,28 +1,22 @@
 import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { launchBrowser } from './browser-runtime.mjs';
 const require = createRequire(import.meta.url);
 const { createServer } = await import(pathToFileURL(require.resolve('vite', { paths: ['apps/viewer'] }).replace(/index\.cjs$/, 'dist/node/index.js')).href);
-// 默认标准包解析；覆盖变量须指向已安装包的入口文件。
-let playwright;
-try {
-  playwright = process.env.PLAYWRIGHT_CORE_PATH
-    ? await import(pathToFileURL(process.env.PLAYWRIGHT_CORE_PATH).href)
-    : await import('playwright-core');
-} catch (cause) {
-  throw new Error('缺少浏览器测试依赖：请安装 playwright-core，或设置 PLAYWRIGHT_CORE_PATH 为其入口文件路径；测试需要已安装 Microsoft Edge。', { cause });
-}
-const { chromium } = playwright;
-const server = await createServer({ configFile: false, root: process.cwd(), server: { host: '127.0.0.1', port: 0 }, plugins: [{ name: 'isolated-compute', configureServer(s) { s.middlewares.use('/pressure-test', (_req, res) => { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><title>独立 compute 数值测试</title>'); }); } }] });
+const allowGpuFallback = process.env.ALLOW_GPU_FALLBACK === '1';
+const server = await createServer({ configFile: false, root: process.cwd(), cacheDir: path.join(os.tmpdir(), `twinkit-browser-${process.pid}`), server: { host: '127.0.0.1', port: 0 }, plugins: [{ name: 'isolated-compute', configureServer(s) { s.middlewares.use('/pressure-test', (_req, res) => { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><title>独立 compute 数值测试</title>'); }); } }] });
 let browser;
 try {
   await server.listen();
-  browser = await chromium.launch({ channel: 'msedge', headless: true });
+  browser = await launchBrowser();
   const page = await browser.newPage();
   const workerRequests = [];
   page.on('console', m => console.log('浏览器:', m.text()));
   page.on('request', request => { if (request.url().includes('pressure-worker')) workerRequests.push(request.url()); });
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/pressure-test`);
-  const report = await page.evaluate(async (benchmark) => {
+  const report = await page.evaluate(async ({ benchmark, allowGpuFallback }) => {
     // Import the built package so `new URL('./pressure-worker.js', import.meta.url)`
     // resolves to dist/pressure-worker.js, the same path production bundling uses.
     const { PressureExecutor } = await import('/packages/viewport/dist/index.js');
@@ -38,7 +32,7 @@ try {
         let absolute = 0, relative = 0;
         result.values.forEach((v, i) => { absolute = Math.max(absolute, Math.abs(v - cpu[i])); relative = Math.max(relative, Math.abs(v - cpu[i]) / Math.max(1, Math.abs(cpu[i]))); });
         results.push({ name, backend: result.backend, reason: result.fallbackReason, count: queries.length, maxAbsoluteError: absolute, maxRelativeError: relative });
-        if (result.backend !== 'webgpu') throw Error(JSON.stringify(results));
+        if (result.backend !== 'webgpu' && !(allowGpuFallback && result.fallbackReason)) throw Error(JSON.stringify(results));
         if (relative > 2e-5 || (name === '精确命中' && absolute !== 0)) throw Error(`数值不匹配: ${JSON.stringify(results)}`);
       }
       // 用独立的 setTimeout 心跳测 compute 期间最长主线程间隙；间隙越小，UI 越不被 CPU 回退卡住。
@@ -110,7 +104,7 @@ try {
       const info = adapter?.info;
       return { userAgent: navigator.userAgent, hardwareConcurrency: navigator.hardwareConcurrency, adapter: info ? { vendor: info.vendor, architecture: info.architecture, device: info.device, description: info.description } : null, results, workerProbe, benchmark: benchmark ? { dataset: '固定整数模序列 v1', warmup: 2, repetitions: 3, timing: 'performance.now，完整 compute 含验证、快照、打包；GPU 含上传、提交、读回，不是纯 kernel 时间；不含设备初始化，管线已预热', cpuChunking: chunkOptions, responsiveness: '独立 setTimeout(0) 心跳记录 compute 期间最长主线程间隙；越小表示 UI 越不被阻塞', reference: '相同 f32 输入、双精度累加 CPU IDW；不是物理真值或 CFD', limits: PRESSURE_FIELD_LIMITS, benchmarks } : undefined };
     } finally { await executor.destroy(); }
-  }, process.argv.includes('--benchmark'));
+  }, { benchmark: process.argv.includes('--benchmark'), allowGpuFallback });
   report.worker = { requests: workerRequests.length, probe: report.workerProbe };
   delete report.workerProbe;
   if (!report.worker.requests) throw Error('CPU 回退未创建 Web Worker');
