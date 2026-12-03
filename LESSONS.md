@@ -137,6 +137,11 @@ GPU readback 能到三角形精度，但要额外 framebuffer 和一次管线停
 - **pg-mem 覆盖不到的是服务器行为**（锁、时区、`bigserial` 并发）：它跑通语法与语义，
   真库留给 `pnpm registry:smoke`，文档里要写清楚这条边界。
 - **Vite 默认 target 不支持 top-level await**：入口包进 `async function main()`。
+- **CI 里 pin 的是 playwright-core 的版本，不是 runner 的版本**：`playwright@1.52.0` 没有
+  ubuntu 26.04 的 chromium 构建，而 `ubuntu-latest` 已经滚到 26.04，于是"和浏览器无关的
+  构建"挂在一个下载步骤上。两件事一起做：需要浏览器的 job 显式 `runs-on: ubuntu-24.04`，
+  安装命令的版本用 `node -p "require('./node_modules/playwright-core/package.json').version"`
+  从已装包读取，不再在工作流里抄一份版本号。**只改一边等于把失败往后推。**
 
 ---
 
@@ -148,6 +153,12 @@ GPU readback 能到三角形精度，但要额外 framebuffer 和一次管线停
   如果只在代码里派生、不标记来源，用户会把猜测当配合面。
 - 验证记录要写**具体数字**（`0, 0.44, 0`、10.5% 受光像素、168 个测试），
   不写"已验证可用"。
+- **VitePress 解析不了 `docs/` 之外的相对链接**：`../../deploy/logging/vector.toml`
+  不是"点进去看源码"的链接，是构建期的死链，`vitepress build` 直接 exit 1。要么把文件
+  搬进 `docs/`，要么写成指向仓库的绝对 URL（外部链接不参与死链检查）。别关
+  `ignoreDeadLinks`——那等于让所有链接慢慢烂掉。
+- **写仓库外链接时核对 org**：`https://github.com/twinkit/twinkit/...` 这种看起来很像
+  官方路径的 URL 是手抄出来的，从来没有生效过。改任何一条绝对链接，顺带核对旁边的。
 
 ---
 

@@ -58,7 +58,12 @@ jobs:
   # otherwise the Worker CPU fallback, with the backend recorded in the output.
   # Set ALLOW_GPU_FALLBACK=0 on a GPU worker to make WebGPU a hard gate.
   browser:
-    runs-on: ubuntu-latest
+    # Pinned, not `ubuntu-latest`. The browser jobs are the only ones that need a
+    # Playwright build, and playwright-core 1.52 ships none for ubuntu 26.04,
+    # which `ubuntu-latest` now resolves to. Bumping this line without bumping
+    # playwright-core just moves the failure. The `build` job stays on
+    # `ubuntu-latest` so a new image still surfaces there first.
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
       ALLOW_GPU_FALLBACK: '1'
@@ -77,8 +82,14 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @twinkit/viewport... build
       - run: pnpm --filter @twinkit/studio... build
+      # The browser build must match the driver the test scripts import, which is
+      # `playwright-core` in the root package.json. Reading the version from the
+      # installed package leaves one place to bump instead of two that can drift.
       - name: Install Chromium
-        run: npx --yes playwright@1.52.0 install --with-deps chromium
+        run: |
+          version=$(node -p "require('./node_modules/playwright-core/package.json').version")
+          echo "playwright-core $version on $(. /etc/os-release && echo "$PRETTY_NAME")"
+          npx --yes "playwright@$version" install --with-deps chromium
       - name: Pressure and flow compute in a browser
         run: |
           node scripts/test/pressure-webgpu.browser.mjs

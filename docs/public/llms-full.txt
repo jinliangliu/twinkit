@@ -1180,8 +1180,11 @@ rebuilding.
   (including reads) with `requestId`, method, path, status and `durationMs`, under
   `service: "twinkit-registry"`. Ship stdout to journald, Loki, or the platform log sink; do not parse
   prose. A working Vector pipeline for the two systemd units, with Loki and a
-  local JSONL sink, is in [`deploy/logging/vector.toml`](../../deploy/logging/vector.toml);
+  local JSONL sink, is in
+  [`deploy/logging/vector.toml`](https://github.com/jinliangliu/twinkit/blob/main/deploy/logging/vector.toml);
   its README covers installation, verification, and first queries.
+  (The link is absolute because VitePress cannot resolve a path that leaves the
+  `docs/` root; a relative one fails the build as a dead link.)
 - `GET /health` on the twin includes `assetResolution` (`resolved` / `unresolved` / `served`),
   `metrics` (`requests`, `telemetryAccepted`, `telemetryRejected`, `telemetryStale`, `reloads`,
   `reloadFailures`, `controlRequests`, `controlFailures`), freshness and `geoConfigured`. Registry
@@ -1195,7 +1198,7 @@ rebuilding.
 
 ## A worked example: one box, four pieces
 
-[`deploy/`](https://github.com/twinkit/twinkit/tree/main/deploy) holds the configuration this project
+[`deploy/`](https://github.com/jinliangliu/twinkit/tree/main/deploy) holds the configuration this project
 actually runs on: two systemd units, an nginx block and an idempotent `install.sh`. It is worth
 reading even if you deploy differently, because it records the decisions that were not obvious:
 
