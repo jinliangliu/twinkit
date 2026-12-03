@@ -136,7 +136,10 @@ test('partial and ambiguous write policies are rejected before loading the twin'
 test('the CLI rejects incomplete credentials and reuse of the registry token', () => {
   const cli = fileURLToPath(new URL('../dist/main.js', import.meta.url));
   const { TWIN_TELEMETRY_TOKEN, TWIN_TELEMETRY_SIGNALS, TWIN_RELOAD_TOKEN, REGISTRY_TOKEN, ...env } = process.env;
-  const run = (vars) => spawnSync(process.execPath, [cli], { env: { ...env, ...vars }, encoding: 'utf8', timeout: 5_000 });
+  // spawnSync's timeout kills the child, so a slow cold start on a loaded runner
+  // is reported as a test failure rather than a slow test. The CLI exits in
+  // milliseconds once it starts, so a generous ceiling costs nothing.
+  const run = (vars) => spawnSync(process.execPath, [cli], { env: { ...env, ...vars }, encoding: 'utf8', timeout: 30_000 });
   const incomplete = run({ TWIN_TELEMETRY_TOKEN: telemetryToken });
   assert.equal(incomplete.status, 1);
   assert.match(incomplete.stderr, /set TWIN_TELEMETRY_TOKEN and TWIN_TELEMETRY_SIGNALS together/i);
@@ -169,14 +172,19 @@ test('telemetry moves only the bound joint and is counted', async (t) => {
   assert.equal(state.body.frames, 2);
 });
 
-test('freshness expires with SSE open, ignores unbound frames, and leaves the pose intact', { timeout: 5_000 }, async (t) => {
+// The SSE watchdog is a wall-clock budget, not an assertion: this body finishes
+// in well under a second, but a loaded CI runner can starve the event loop long
+// enough that a 5 s test budget (or a 4 s stream budget) fires mid-read and
+// reports a false failure on `expected another SSE event`. Every assertion below
+// still has to pass — only the deadlines are loosened.
+test('freshness expires with SSE open, ignores unbound frames, and leaves the pose intact', { timeout: 30_000 }, async (t) => {
   const abort = new AbortController();
   t.after(() => abort.abort());
   let next = definition();
   const { base, call, post } = await startTwin(t, async () => ({ definition: next }), {
     writeAccess, telemetryStaleAfterMs: 350,
   });
-  const stream = await fetch(`${base}/events`, { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(4_000)]) });
+  const stream = await fetch(`${base}/events`, { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(25_000)]) });
   const decoder = stream.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = '';
   const readEvent = async () => {
@@ -283,7 +291,7 @@ test('rejects invalid telemetry timeouts before loading a scene', async () => {
 test('the CLI rejects an invalid telemetry freshness setting', () => {
   const cli = fileURLToPath(new URL('../dist/main.js', import.meta.url));
   const result = spawnSync(process.execPath, [cli, '--definition', 'unused.json'], {
-    env: { ...process.env, TWIN_TELEMETRY_STALE_AFTER_MS: '1e3' }, encoding: 'utf8', timeout: 5_000,
+    env: { ...process.env, TWIN_TELEMETRY_STALE_AFTER_MS: '1e3' }, encoding: 'utf8', timeout: 30_000,
   });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /TWIN_TELEMETRY_STALE_AFTER_MS/);
