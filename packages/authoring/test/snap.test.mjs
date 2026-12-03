@@ -184,3 +184,51 @@ test('socket anchors align a plug against the opposite port axis', () => {
   })();
   assertPoint(axis, [0, -1, 0], 'plug axis opposes the port axis');
 });
+
+test('a plug cannot mate with a plug, and a refused mate moves nothing', () => {
+  const plugOnly = {
+    ...manifest,
+    anchors: [
+      { id: 'plug_a', nodeId: 'root', name: 'A', kind: 'mount', position: [0, 1, 0], axis: [0, 1, 0], socket: { role: 'plug', radius: 0.05 } },
+      { id: 'plug_b', nodeId: 'root', name: 'B', kind: 'mount', position: [0, 1, 0], axis: [0, 1, 0], socket: { role: 'plug', radius: 0.05 } },
+    ],
+  };
+  const draft = draftWith([
+    { id: 'body', position: [0, 0, 0] },
+    { id: 'wheel', position: [1, 2, 3] },
+  ]);
+  const before = worldPose(draft, 'wheel');
+
+  assert.throws(
+    () => snapAnchor(draft, [plugOnly], { nodeId: 'wheel', anchorId: 'plug_a' }, { nodeId: 'body', anchorId: 'plug_b' }),
+    /one port and one plug/,
+  );
+  // The editor wraps snap in workspace.edit, so a throw must not leave a
+  // half-rotated part behind for the caller to undo.
+  assert.deepEqual(worldPose(draft, 'wheel'), before, 'a refused mate leaves the pose alone');
+});
+
+test('a socket only mates with a socket; a bare anchor still translates', () => {
+  const mixed = {
+    ...manifest,
+    anchors: [
+      { id: 'port', nodeId: 'root', name: 'Port', kind: 'mount', position: [0, 1, 0], axis: [0, 1, 0], socket: { role: 'port', radius: 0.05 } },
+      { id: 'bare', nodeId: 'root', name: 'Bare', kind: 'mount', position: [1, 0, 0], axis: [1, 0, 0] },
+    ],
+  };
+  const draft = draftWith([
+    { id: 'body', position: [0, 0, 0] },
+    { id: 'wheel', position: [1, 2, 3], rotation: [0, 0, 0.3826834, 0.9238795] },
+  ]);
+  const rotationBefore = worldPose(draft, 'wheel').rotation;
+  const result = snapAnchor(
+    draft,
+    [mixed],
+    { nodeId: 'wheel', anchorId: 'port' },
+    { nodeId: 'body', anchorId: 'bare' },
+  );
+
+  assert.equal(result.rotation, undefined, 'a one-sided socket is translation only');
+  assert.deepEqual(worldPose(draft, 'wheel').rotation, rotationBefore, 'the authored rotation survives');
+  assertPoint(anchorWorldPosition(draft, [mixed], 'wheel', 'port'), [1, 0, 0], 'centres coincide');
+});
