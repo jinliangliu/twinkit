@@ -171,6 +171,11 @@ rebuilding.
   Earth; `GET /geo` then serves the column-major `sceneToEcef` / `ecefToScene` matrices. Left unset,
   `/geo` answers `{"configured":false}` and the definition is simply not georeferenced. The twin
   refuses to start on an impossible latitude instead of clamping it.
+- The Viewer's macro globe draws a self-contained 5° graticule and site marker by default, with no
+  third-party map tiles. Optional imagery comes only from Tianditu (National Geomatics Center of
+  China): set `VITE_TIANDITU_TOKEN` at Viewer build time after applying for a token at the Tianditu
+  open platform, and never commit the token. Do not substitute Google Maps, Bing, Mapbox,
+  OpenStreetMap tiles, or other non-qualified map sources.
 
 ## A worked example: one box, four pieces
 

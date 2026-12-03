@@ -66,6 +66,7 @@ export async function createMacroLayer(
     HorizontalOrigin,
     LabelStyle,
     Matrix4,
+    UrlTemplateImageryProvider,
     VerticalOrigin,
     Viewer,
     Math: CesiumMath,
@@ -94,6 +95,21 @@ export async function createMacroLayer(
     selectionIndicator: false,
     shouldAnimate: false,
   });
+
+  // Imagery, when enabled, comes only from Tianditu (NASG), a compliant
+  // domestic source. The token is build-time configuration, never embedded in
+  // source; without one the schematic graticule remains the whole view.
+  const tiandituToken = import.meta.env.VITE_TIANDITU_TOKEN;
+  if (typeof tiandituToken === 'string' && tiandituToken.length > 0) {
+    viewer.imageryLayers.addImageryProvider(new UrlTemplateImageryProvider({
+      url: `https://t{0}.tianditu.gov.cn/img_w/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0` +
+        '&LAYER=img&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles' +
+        `&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&tk=${encodeURIComponent(tiandituToken)}`,
+      subdomains: ['0', '1', '2', '3', '4', '5', '6', '7'],
+      maximumLevel: 18,
+      credit: 'Tianditu, National Geomatics Center of China',
+    }));
+  }
 
   viewer.scene.globe.baseColor = Color.fromCssColorString('#17324d') ?? Color.DARKGRAY;
   viewer.scene.backgroundColor = Color.fromCssColorString('#070c12') ?? Color.BLACK;
