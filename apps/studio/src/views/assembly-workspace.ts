@@ -25,6 +25,7 @@ import {
 import type { ConstraintKind, DraftNode } from '@twinkit/authoring';
 import {
   axisAngleToQuaternion,
+  composeLocalMatrix,
   conjugateQuaternion,
   rotateVectorByQuaternion,
   sampleMotionClip,
@@ -504,6 +505,14 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         if (local) pivotLive?.(local);
       };
       created.onPivotMoveEnd = (point) => commitPivotWorld(point, 'Pivot moved to');
+      created.onNodePlaceMove = (nodeId, delta) => previewNodePlacement(nodeId, delta);
+      created.onNodePlaceEnd = (nodeId, delta) => {
+        const moved = commitNodePlacement(nodeId, delta);
+        created.armNodePlacement(false);
+        renderInspector();
+        if (moved) app.toast(`Moved ${nodeId}`);
+      };
+      created.onNodePlaceCancel = () => applyScene();
       created.onPivotPick = (point) => {
         pivotPickArmed = false;
         created.armPivotPick(false);
@@ -1991,15 +2000,18 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       position[index] = next;
       store.setPosition(node.id, position);
     };
+    // Match the world readout's millimetre precision. Showing more digits in
+    // the input than in the readout two lines below looked like two positions.
+    const shown = (value: number): string => String(Number(value.toFixed(3)));
     const axisInput = (axis: string, input: HTMLInputElement): HTMLElement =>
       el('label', { class: 'axis-input' }, el('span', { text: axis }), input);
 
     return el(
       'div',
       { class: 'triplet' },
-      axisInput('X', numberInput(x, (next) => write(0, next))),
-      axisInput('Y', numberInput(y, (next) => write(1, next))),
-      axisInput('Z', numberInput(z, (next) => write(2, next))),
+      axisInput('X', numberInput(Number(shown(x)), (next) => write(0, next), 0.001)),
+      axisInput('Y', numberInput(Number(shown(y)), (next) => write(1, next), 0.001)),
+      axisInput('Z', numberInput(Number(shown(z)), (next) => write(2, next), 0.001)),
     );
   }
 
@@ -2093,6 +2105,35 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       `${action} X ${local[0].toFixed(3)} · Y ${local[1].toFixed(3)} · Z ${local[2].toFixed(3)} m`,
     );
     store.setConstraint(store.state.selectedId!, { pivot: local });
+  }
+
+  /**
+   * A world-space drag becomes a local translation. The parent's rotation is
+   * the only thing between the two frames; a root node has no parent.
+   */
+  function nodePlacementLocal(nodeId: string, delta: Vec3): Vec3 | undefined {
+    const draft = store.state.draft;
+    const node = draft.nodes.find((item) => item.id === nodeId);
+    if (!node) return undefined;
+    const parent = node.parentId ? worldPose(draft, node.parentId) : undefined;
+    const local = parent
+      ? rotateVectorByQuaternion(conjugateQuaternion(parent.rotation), delta)
+      : delta;
+    return [node.position[0] + local[0], node.position[1] + local[1], node.position[2] + local[2]];
+  }
+
+  function previewNodePlacement(nodeId: string, delta: Vec3): void {
+    const node = store.state.draft.nodes.find((item) => item.id === nodeId);
+    const position = nodePlacementLocal(nodeId, delta);
+    if (!node || !position) return;
+    viewport?.setNodeMatrix(nodeId, composeLocalMatrix(position, node.rotation));
+  }
+
+  function commitNodePlacement(nodeId: string, delta: Vec3): boolean {
+    const position = nodePlacementLocal(nodeId, delta);
+    if (!position) return false;
+    store.setPosition(nodeId, position);
+    return true;
   }
 
   function pivotEditor(node: DraftNode): HTMLElement {
@@ -2573,6 +2614,26 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         el(
           'div',
           { class: 'button-row' },
+          (() => {
+            const armed = viewport?.isNodePlacementArmed ?? false;
+            const move = button(
+              'Move',
+              () => {
+                const next = !(viewport?.isNodePlacementArmed ?? false);
+                viewport?.armNodePlacement(next);
+                app.toast(next
+                  ? 'Move mode on — drag the part; empty space still orbits'
+                  : 'Move mode off');
+                renderInspector();
+              },
+              armed ? 'primary' : 'ghost',
+              armed
+                ? 'Move mode is on: drag the part, or click to cancel'
+                : 'Drag the selected part on a horizontal plane; its rotation is kept',
+            );
+            move.setAttribute('aria-pressed', String(armed));
+            return move;
+          })(),
           button('Focus', () => viewport?.focusPoint(focusPointOf(node), 0.55), 'ghost', 'Frame this part where its geometry is'),
           // The eye is a hover control on the row; these are where an operator
           // who has never hovered finds the same two actions, with their keys.

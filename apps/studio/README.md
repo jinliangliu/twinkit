@@ -34,8 +34,10 @@ authored offsets and their mesh indices; a part can be added individually or the
   than from the GLB hierarchy, so the picture always matches the document being edited. Reparenting a
   part moves it in the tree, not across the scene.
 - *Inspector* — parent, numeric position, authored rotation (axis + degrees, with a world position
-  readout), joint type, joint axis, travel limits and telemetry signal. A revolute or prismatic joint
-  also gets a **preview slider**: it poses the part in the viewport — rotating in degrees, sliding in
+  readout), joint type, joint axis, travel limits and telemetry signal. **Move** turns the selected
+  part into a drag handle: a left-drag translates it on a horizontal plane, a drag on empty space
+  still orbits, and the drop is one undo step. A revolute or prismatic joint also gets a **preview
+  slider**: it poses the part in the viewport — rotating in degrees, sliding in
   metres — and is never written into the published document. Below it, **Snap** places the selected
   part so one of its anchors meets an anchor on another part; the moved part keeps its rotation, and
   anchors computed from geometry are marked `≈`.

@@ -3404,3 +3404,16 @@ input[type="number"].input {
   border: 1px solid var(--line);
   background: var(--line-soft);
 }
+
+/* The position triplet must show a sign, a decimal point and three digits;
+   the number spinner used to eat enough width that -0.150 rendered as -0.1. */
+.triplet .axis-input .input {
+  min-width: 72px;
+  padding-inline: 6px;
+}
+
+.triplet .axis-input .input::-webkit-inner-spin-button,
+.triplet .axis-input .input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}

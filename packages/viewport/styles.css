@@ -798,3 +798,8 @@
   width: 15px;
   height: 15px;
 }
+
+/* Explicit Move mode: the selected part is the handle, empty space still orbits. */
+.viewport-host.is-placing canvas {
+  cursor: move;
+}

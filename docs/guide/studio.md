@@ -104,6 +104,11 @@ losing the angle you set up. A pan keeps the centre of the assembly on screen �
 and it stops there, which is the difference between "I can move the view" and "the parts vanished" —
 and `Home` (or the cube's fit icon) frames everything again.
 
+**Move** sits under the node editor. Press it, then drag the selected part: it translates on a
+horizontal plane through its current centre, keeps its rotation, and the drop is one undo step.
+A drag that starts on empty space still orbits, so the camera remains available. Press **Move**
+again to leave the mode.
+
 **Snap** sits under the node editor and appears when the selected part has anchors. Choose one of its
 anchors, choose an anchor on another part, press **Snap**: the part moves so the two points coincide
 and keeps its rotation. Anchors come from the asset manifest — derived from the part's own bounds

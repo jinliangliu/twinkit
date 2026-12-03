@@ -194,8 +194,11 @@ export class Stage {
   private usePartColors = true;
   private dragging = false;
   /** What the current drag is doing. A gesture picks its mode on pointerdown. */
-  private dragMode: 'orbit' | 'pan' | undefined;
+  private dragMode: 'orbit' | 'pan' | 'place' | undefined;
   private lastPointer = { x: 0, y: 0 };
+  /** Explicit move mode: a left-drag on the selected part translates it. */
+  private nodePlacementArmed = false;
+  private placement: { nodeId: string; planeY: number; start: Vec3 } | undefined;
   private pressAt: { x: number; y: number } | undefined;
   private pivotPickArmed = false;
   /** A completed pick must not leave a "drag" hint under the pointer. */
@@ -208,6 +211,12 @@ export class Stage {
 
   /** Called when the viewport itself changes the selection (a click on the canvas). */
   onSelect: ((nodeId: string | undefined) => void) | undefined;
+  /** Live translation while Move mode drags the selected part, in world metres. */
+  onNodePlaceMove: ((nodeId: string, delta: Vec3) => void) | undefined;
+  /** One final translation when the Move drag ends. */
+  onNodePlaceEnd: ((nodeId: string, delta: Vec3) => void) | undefined;
+  /** The gesture was cancelled, so any live preview must be rebuilt from the draft. */
+  onNodePlaceCancel: ((nodeId: string) => void) | undefined;
   /** Dragging the pivot marker reports a new world position. */
   onPivotMove: ((point: Vec3) => void) | undefined;
   /** Fires once per drag, so an editor can write one undoable value. */
@@ -576,6 +585,25 @@ export class Stage {
         }
       : undefined;
     if (!this.pivotPoint) this.pivotMarker.style.display = 'none';
+  }
+
+  /** True while a left-drag on the selected part moves it instead of orbiting. */
+  get isNodePlacementArmed(): boolean {
+    return this.nodePlacementArmed;
+  }
+
+  /**
+   * Arm Move mode. A left-drag that starts on the selected part translates it
+   * on a horizontal plane through its world box; a drag anywhere else still
+   * orbits, so the camera is never trapped.
+   */
+  armNodePlacement(armed: boolean): void {
+    this.nodePlacementArmed = armed;
+    this.element.classList.toggle('is-placing', armed);
+    const canvas = this.device.canvasContext?.canvas;
+    if (canvas instanceof HTMLCanvasElement && !this.pivotPickArmed) {
+      canvas.style.cursor = armed ? 'move' : '';
+    }
   }
 
   /** True while the next canvas click will place the pivot. */
@@ -1360,6 +1388,28 @@ export class Stage {
     this.onHover?.(nodeId);
   }
 
+  /** Ray-cast a pointer onto a horizontal plane at `planeY`, in world metres. */
+  private pointOnPlane(clientX: number, clientY: number, planeY: number): Vec3 | undefined {
+    const canvas = this.device.canvasContext?.canvas;
+    if (!(canvas instanceof HTMLCanvasElement)) return undefined;
+    const rect = canvas.getBoundingClientRect();
+    const { viewProjection } = this.cameraMatrices(rect.width, rect.height);
+    const ray = viewRay(
+      viewProjection,
+      ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+      1 - ((clientY - rect.top) / Math.max(1, rect.height)) * 2,
+      Math.max(0.01, this.camera.current.distance / 500),
+    );
+    if (!ray || Math.abs(ray.direction[1]) < 1e-6) return undefined;
+    const t = (planeY - ray.origin[1]) / ray.direction[1];
+    if (!Number.isFinite(t)) return undefined;
+    return [
+      ray.origin[0] + ray.direction[0] * t,
+      ray.origin[1] + ray.direction[1] * t,
+      ray.origin[2] + ray.direction[2] * t,
+    ];
+  }
+
   private attachInput(): void {
     const canvas = this.device.canvasContext?.canvas;
     if (!(canvas instanceof HTMLCanvasElement)) return;
@@ -1368,6 +1418,29 @@ export class Stage {
     canvas.addEventListener('contextmenu', (event) => event.preventDefault());
 
     canvas.addEventListener('pointerdown', (event) => {
+      // Move mode is explicit: only a primary drag that starts on the selected
+      // part translates it. Every other gesture keeps the camera contract.
+      if (this.nodePlacementArmed && event.button === 0 && !event.shiftKey && this.selection) {
+        const hit = this.pick(event.clientX, event.clientY);
+        const box = hit && hit === this.selection ? this.worldBox(hit) : undefined;
+        if (hit && box) {
+          const planeY = (box.min[1] + box.max[1]) / 2;
+          const start = this.pointOnPlane(event.clientX, event.clientY, planeY);
+          if (start) {
+            this.placement = { nodeId: hit, planeY, start };
+            this.dragMode = 'place';
+            this.dragging = true;
+            this.lastPointer = { x: event.clientX, y: event.clientY };
+            this.pressAt = { x: event.clientX, y: event.clientY };
+            canvas.setPointerCapture(event.pointerId);
+            canvas.classList.add('is-dragging');
+            this.camera.interrupt();
+            this.reportView();
+            return;
+          }
+        }
+      }
+
       // Taking over the camera mid-flight is what an operator expects; the
       // transition must not fight the pointer.
       // Middle and right drag pan, as in every CAD viewer; Shift+left does the
@@ -1394,6 +1467,17 @@ export class Stage {
       const dx = event.clientX - this.lastPointer.x;
       const dy = event.clientY - this.lastPointer.y;
       this.lastPointer = { x: event.clientX, y: event.clientY };
+      if (this.dragMode === 'place' && this.placement) {
+        const point = this.pointOnPlane(event.clientX, event.clientY, this.placement.planeY);
+        if (point) {
+          this.onNodePlaceMove?.(this.placement.nodeId, [
+            point[0] - this.placement.start[0],
+            point[1] - this.placement.start[1],
+            point[2] - this.placement.start[2],
+          ]);
+        }
+        return;
+      }
       if (this.dragMode === 'pan') {
         const rect = canvas.getBoundingClientRect();
         // One pixel at the target's depth: the same projection the ground grid
@@ -1416,7 +1500,21 @@ export class Stage {
 
     canvas.addEventListener('pointerup', (event) => {
       const mode = this.dragMode;
+      const placement = this.placement;
       endDrag(event);
+      this.placement = undefined;
+
+      if (mode === 'place' && placement) {
+        const point = this.pointOnPlane(event.clientX, event.clientY, placement.planeY);
+        if (point) {
+          this.onNodePlaceEnd?.(placement.nodeId, [
+            point[0] - placement.start[0],
+            point[1] - placement.start[1],
+            point[2] - placement.start[2],
+          ]);
+        }
+        return;
+      }
 
       // An orbit ends with the pointer far from where it started; a click does not.
       const press = this.pressAt;
@@ -1470,6 +1568,8 @@ export class Stage {
 
     canvas.addEventListener('pointercancel', (event) => {
       this.pressAt = undefined;
+      if (this.placement) this.onNodePlaceCancel?.(this.placement.nodeId);
+      this.placement = undefined;
       endDrag(event);
     });
 

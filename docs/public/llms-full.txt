@@ -40,7 +40,7 @@ flowchart LR
 ```
 
 1. **Asset pipeline** — parse STEP, extract the assembly tree, triangulate, then compress with Draco/KTX2. Connection sockets are not extracted yet.
-2. **Studio** — place parts in the browser, configure joint constraints and signal bindings. Placement is numeric today; dragging and socket snapping come with sockets in the manifest.
+2. **Studio** — place parts in the browser, configure joint constraints and signal bindings. Placement is numeric or by dragging the selected part on a horizontal plane; socket snapping comes with sockets in the manifest.
 3. **Publishing** — emit and version only the assembly definition. Binary assets are referenced, never regenerated.
 4. **Runtime** — load the definition and assets, drive joints from telemetry, and send user actions through a guarded backend.
 
@@ -446,6 +446,11 @@ pan: the assembly follows the pointer, so a run of pipe can be followed across t
 losing the angle you set up. A pan keeps the centre of the assembly on screen — push it to the edge
 and it stops there, which is the difference between "I can move the view" and "the parts vanished" —
 and `Home` (or the cube's fit icon) frames everything again.
+
+**Move** sits under the node editor. Press it, then drag the selected part: it translates on a
+horizontal plane through its current centre, keeps its rotation, and the drop is one undo step.
+A drag that starts on empty space still orbits, so the camera remains available. Press **Move**
+again to leave the mode.
 
 **Snap** sits under the node editor and appears when the selected part has anchors. Choose one of its
 anchors, choose an anchor on another part, press **Snap**: the part moves so the two points coincide
