@@ -137,11 +137,21 @@ GPU readback 能到三角形精度，但要额外 framebuffer 和一次管线停
 - **pg-mem 覆盖不到的是服务器行为**（锁、时区、`bigserial` 并发）：它跑通语法与语义，
   真库留给 `pnpm registry:smoke`，文档里要写清楚这条边界。
 - **Vite 默认 target 不支持 top-level await**：入口包进 `async function main()`。
-- **CI 里 pin 的是 playwright-core 的版本，不是 runner 的版本**：`playwright@1.52.0` 没有
-  ubuntu 26.04 的 chromium 构建，而 `ubuntu-latest` 已经滚到 26.04，于是"和浏览器无关的
-  构建"挂在一个下载步骤上。两件事一起做：需要浏览器的 job 显式 `runs-on: ubuntu-24.04`，
-  安装命令的版本用 `node -p "require('./node_modules/playwright-core/package.json').version"`
-  从已装包读取，不再在工作流里抄一份版本号。**只改一边等于把失败往后推。**
+- **`ubuntu-latest` 滚到新 LTS 时，先查 Playwright 平台表，再决定 pin 不 pin runner**：
+  `playwright-core@1.52` 的平台表只到 `ubuntu24.04`，26.04 是 1.61 才加的，于是"和浏览器
+  无关的构建"挂在一个下载步骤上。当时的处置是给浏览器 job 钉 `runs-on: ubuntu-24.04`——
+  那是止血，不是修复：钉住 runner 只是把下一次滚动的失败推迟，而且会让一个过期的依赖
+  以"环境问题"的样子活下去。
+  正解是**升依赖 + 解除 pin**：安装命令的版本用
+  `node -p "require('./node_modules/playwright-core/package.json').version"` 从已装包读，
+  工作流里不再抄版本号；runner 回到 `ubuntu-latest`，让下一次滚动画面上就红。
+  判断依据可以直接 grep 包：`grep -rho "ubuntu[0-9]*\.[0-9]*" <pkg>/lib | sort -u`。
+- **升 Playwright 之前，先量一下它能被本地验证到什么程度**：`chromium.launch` 的
+  `executablePath` / `channel` / `headless` / `args` 十年没变，API 兼容性通常不是风险；
+  风险在**内置 Chromium 的大版本跳变**（1.52→1.65 是 136→159）。本地能覆盖启动、强制
+  WebGL2、错误态；覆盖不到的是 Linux + SwiftShader 的 WebGPU 计算路径，只能交给 CI。
+  做 A/B 时用 junction 临时替换 `node_modules/playwright-core` 跑两遍，**不要为了评估去改
+  lockfile**——Windows 上不允许创建符号链接，但 `New-Item -ItemType Junction` 可以。
 
 ---
 

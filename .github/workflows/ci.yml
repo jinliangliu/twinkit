@@ -58,12 +58,11 @@ jobs:
   # otherwise the Worker CPU fallback, with the backend recorded in the output.
   # Set ALLOW_GPU_FALLBACK=0 on a GPU worker to make WebGPU a hard gate.
   browser:
-    # Pinned, not `ubuntu-latest`. The browser jobs are the only ones that need a
-    # Playwright build, and playwright-core 1.52 ships none for ubuntu 26.04,
-    # which `ubuntu-latest` now resolves to. Bumping this line without bumping
-    # playwright-core just moves the failure. The `build` job stays on
-    # `ubuntu-latest` so a new image still surfaces there first.
-    runs-on: ubuntu-24.04
+    # Back on `ubuntu-latest` (26.04) with playwright-core 1.65: 26.04 support
+    # arrived in 1.61, so the runner pin that used to sit here was treating a
+    # stale dependency as an environment problem. Pinning the image again is the
+    # wrong fix for that — it hides the next rollover instead of failing on it.
+    runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
       ALLOW_GPU_FALLBACK: '1'
@@ -137,7 +136,7 @@ jobs:
   # images and then *runs* the stack: an image that builds but cannot serve
   # /health, /twinkit/ or a 404 for a missing GLB is not a working image.
   images:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4

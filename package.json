@@ -46,7 +46,7 @@
   },
   "devDependencies": {
     "@gltf-transform/core": "^4.5.1",
-    "playwright-core": "1.52.0",
+    "playwright-core": "1.65.2",
     "step2glb": "^0.2.0",
     "typescript": "^5.7.3"
   }
