@@ -12,7 +12,7 @@
   "scripts": {
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm --filter \"./packages/*\" --filter \"./apps/*\" build && node --test packages/*/test/*.test.mjs apps/*/test/*.test.mjs scripts/test/*.test.mjs",
+    "test": "pnpm --filter \"./packages/*\" --filter \"./apps/*\" build && node --test --test-concurrency=1 packages/*/test/*.test.mjs apps/*/test/*.test.mjs scripts/test/*.test.mjs",
     "convert": "node scripts/convert.js",
     "asset": "node scripts/asset.js",
     "cad": "node scripts/import-cad.mjs",

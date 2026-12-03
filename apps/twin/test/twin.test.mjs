@@ -47,6 +47,20 @@ async function startTwin(t, load, options = {}) {
 
 const frame = (value, signal = 'PLC.valve_01_status') => ({ type: 'telemetry', signal, value, ts: Date.now() });
 
+test('health carries a trace id, asset resolution and bounded counters', async (t) => {
+  const { call, post } = await startTwin(t, async () => ({ definition: definition(), assets: [manifest] }), { writeAccess });
+  const health = await call('/health');
+  assert.match(health.headers.get('x-request-id') ?? '', /^[A-Za-z0-9._:-]{8,128}$/);
+  assert.deepEqual(health.body.assetResolution, { resolved: 1, unresolved: 0, served: 0 });
+  assert.equal(typeof health.body.metrics.requests, 'number');
+  assert.equal(health.body.metrics.telemetryRejected, 0);
+
+  const rejected = post({ type: 'telemetry', signal: 'PLC.not_authorized', value: 1, ts: Date.now() }, telemetryToken);
+  assert.equal((await call('/telemetry', rejected)).status, 403);
+  const after = await call('/health');
+  assert.equal(after.body.metrics.telemetryRejected, 1);
+});
+
 test('a twin serves its definition and reports what it holds', async (t) => {
   const { call } = await startTwin(t, async () => ({ definition: definition(), assets: [manifest], label: 'fixture' }));
 

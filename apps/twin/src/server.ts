@@ -12,7 +12,7 @@
  * - **Telemetry is idempotent per frame.** `TwinRuntime` derives every pose
  *   from the authored transforms, so replaying a frame cannot accumulate.
  */
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { open, realpath } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
@@ -209,6 +209,12 @@ async function loadScene(
   return { id, runtime, label, catalog, assets };
 }
 
+/** Accept a caller's trace id only when it cannot inject a header or a log field. */
+function requestId(value: string | string[] | undefined): string {
+  const candidate = typeof value === 'string' ? value : undefined;
+  return candidate && /^[A-Za-z0-9._:-]{8,128}$/.test(candidate) ? candidate : randomUUID();
+}
+
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const payload = Buffer.from(`${JSON.stringify(body)}\n`, 'utf8');
   res.writeHead(status, {
@@ -293,6 +299,26 @@ export class TwinService {
   private motionStamp = 0;
   private motionTimer: NodeJS.Timeout | undefined;
   private static readonly MOTION_TICK_MS = 1000 / 30;
+  /** Counters are process-lifetime and cheap; no per-request allocation. */
+  private readonly metrics = {
+    requests: 0,
+    telemetryAccepted: 0,
+    telemetryRejected: 0,
+    telemetryStale: 0,
+    reloads: 0,
+    reloadFailures: 0,
+    controlRequests: 0,
+    controlFailures: 0,
+  };
+
+  /** One JSON object per line: readable by journald, Loki, or a log shipper. */
+  private log(event: Record<string, unknown>): void {
+    process.stdout.write(`${JSON.stringify({
+      ts: new Date().toISOString(),
+      service: 'twinkit-twin',
+      ...event,
+    })}\n`);
+  }
 
   private constructor(
     private readonly options: TwinOptions,
@@ -381,9 +407,24 @@ export class TwinService {
   }
 
   handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const traceId = requestId(req.headers['x-request-id']);
+    res.setHeader('x-request-id', traceId);
     res.setHeader('access-control-allow-origin', this.origin);
-    res.setHeader('access-control-allow-headers', 'content-type');
+    res.setHeader('access-control-allow-headers', 'content-type, x-request-id');
+    res.setHeader('access-control-expose-headers', 'x-request-id');
     res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
+    this.metrics.requests += 1;
+    res.on('finish', () => {
+      if (res.statusCode >= 400) {
+        this.log({
+          event: 'request_rejected',
+          requestId: traceId,
+          method: req.method ?? 'GET',
+          path: new URL(req.url ?? '/', 'http://twin.local').pathname,
+          status: res.statusCode,
+        });
+      }
+    });
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
@@ -419,9 +460,15 @@ export class TwinService {
           assets: this.snapshot.runtime.assets.size,
           unresolvedAssets: this.snapshot.runtime.assetResolution.unresolved.length,
           servedAssets: this.snapshot.assets.size,
+          assetResolution: {
+            resolved: this.snapshot.runtime.assets.size,
+            unresolved: this.snapshot.runtime.assetResolution.unresolved.length,
+            served: this.snapshot.assets.size,
+          },
           frames: this.frames,
           lastFrameAt: this.lastFrameAt,
           telemetryStatus: this.telemetryStatus,
+          metrics: { ...this.metrics },
           controlEnabled: Boolean(this.control),
           geoConfigured: this.geo !== undefined,
         });
@@ -652,6 +699,7 @@ export class TwinService {
    * checks the shape, the node and its own optional allow-list.
    */
   private async controlIntent(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    this.metrics.controlRequests += 1;
     if (!this.control) {
       sendJson(res, 403, {
         error: { code: 'control_disabled', message: 'No control backend is configured.' },
@@ -697,6 +745,7 @@ export class TwinService {
       }
       sendJson(res, 200, { accepted: ack.accepted, ack, state: this.state });
     } catch (error) {
+      this.metrics.controlFailures += 1;
       sendJson(res, 502, {
         error: { code: 'control_failed', message: (error as Error).message },
       });
@@ -709,26 +758,31 @@ export class TwinService {
     if (!authorizeWrite(req, res, this.writeAccess.ingest)) return;
     const payload = await readJson(req);
     if (!isTelemetryPayload(payload)) {
+      this.metrics.telemetryRejected += 1;
       sendJson(res, 400, {
         error: { code: 'invalid', message: 'Expected { type: "telemetry", signal, value, ts }.' },
       });
       return;
     }
     if (!this.writeAccess.signals.has(payload.signal)) {
+      this.metrics.telemetryRejected += 1;
       sendJson(res, 403, { error: { code: 'signal_forbidden', message: 'This point is not authorized.' } });
       return;
     }
     if (!Number.isSafeInteger(payload.ts) || payload.ts < 0) {
+      this.metrics.telemetryRejected += 1;
       sendJson(res, 400, { error: { code: 'invalid_timestamp', message: 'ts must be a non-negative safe integer in epoch milliseconds.' } });
       return;
     }
     const previous = this.lastTsBySignal.get(payload.signal);
     if (previous !== undefined && payload.ts <= previous) {
+      this.metrics.telemetryRejected += 1;
       sendJson(res, 409, { error: { code: 'telemetry_not_newer', message: 'ts must be newer than the last accepted sample for this point.' } });
       return;
     }
     // The check and apply are synchronous once the body is read.
     const moved = this.apply(payload);
+    this.metrics.telemetryAccepted += 1;
     sendJson(res, 202, { accepted: true, moved, state: this.state });
   }
 
@@ -752,13 +806,17 @@ export class TwinService {
     this.expiryTimer = setTimeout(() => {
       this.expiryTimer = undefined;
       if (this.telemetryStatus === 'fresh') this.scheduleExpiry();
-      else this.broadcast();
+      else {
+        this.metrics.telemetryStale += 1;
+        this.broadcast();
+      }
     }, Math.max(1, Math.ceil(this.expiresAt - performance.now())));
     this.expiryTimer.unref();
   }
 
   private async reload(res: ServerResponse): Promise<void> {
     if (this.reloading) {
+      this.metrics.reloadFailures += 1;
       sendJson(res, 409, { error: { code: 'reload_in_progress', message: 'A scene reload is already in progress.' } });
       return;
     }
@@ -782,6 +840,13 @@ export class TwinService {
       clearTimeout(this.expiryTimer);
       this.expiryTimer = undefined;
     } catch (error) {
+      this.metrics.reloadFailures += 1;
+      this.log({
+        event: 'reload_failed',
+        error: error instanceof Error ? error.message : String(error),
+        serving: this.snapshot.label,
+        sceneId: this.snapshot.id,
+      });
       sendJson(res, 422, {
         error: { code: 'reload_failed', message: (error as Error).message },
         serving: this.snapshot.label,
@@ -791,6 +856,8 @@ export class TwinService {
     } finally {
       this.reloading = false;
     }
+    this.metrics.reloads += 1;
+    this.log({ event: 'scene_reloaded', sceneId: this.snapshot.id, label: this.snapshot.label, version: this.definition.version });
     this.broadcast();
     sendJson(res, 200, { reloaded: true, sceneId: this.snapshot.id, label: this.snapshot.label, version: this.definition.version });
   }

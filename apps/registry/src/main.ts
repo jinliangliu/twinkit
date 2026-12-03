@@ -15,6 +15,7 @@
  *   REGISTRY_TOKEN        bearer token required on every route but /health
  *   REGISTRY_ALLOW_ORIGIN CORS origin (defaults to *)
  */
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -123,8 +124,25 @@ async function main(): Promise<void> {
   const host = values.host ?? process.env.HOST ?? '127.0.0.1';
 
   const server = createServer((req, res) => {
+    const supplied = req.headers['x-request-id'];
+    const traceId = typeof supplied === 'string' && /^[A-Za-z0-9._:-]{8,128}$/.test(supplied)
+      ? supplied
+      : randomUUID();
+    res.setHeader('x-request-id', traceId);
+    res.on('finish', () => {
+      if (res.statusCode < 500) return;
+      process.stdout.write(`${JSON.stringify({
+        ts: new Date().toISOString(),
+        service: 'twinkit-registry',
+        event: 'request_failed',
+        requestId: traceId,
+        method: req.method ?? 'GET',
+        path: (req.url ?? '/').split('?')[0],
+        status: res.statusCode,
+      })}\n`);
+    });
     handler(req, res).catch((error: Error) => {
-      process.stderr.write(`registry request failed: ${error.message}\n`);
+      process.stderr.write(`registry request failed (${traceId}): ${error.message}\n`);
       if (!res.headersSent) res.writeHead(500);
       res.end();
     });

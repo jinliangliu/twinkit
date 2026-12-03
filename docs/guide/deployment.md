@@ -187,6 +187,23 @@ rebuilding.
   open platform, and never commit the token. Do not substitute Google Maps, Bing, Mapbox,
   OpenStreetMap tiles, or other non-qualified map sources.
 
+## Observability
+
+- Both HTTP services accept an inbound `x-request-id` when it matches
+  `[A-Za-z0-9._:-]{8,128}` and otherwise generate one; the value is returned on the response. Use it
+  to correlate an ingress trace with a service log.
+- Twin rejections and failed reloads are emitted as one JSON object per stdout line with `service`,
+  `event`, `requestId`, method, path and status. Registry 5xx responses use the same shape with
+  `service: "twinkit-registry"`. Ship stdout to journald, Loki, or the platform log sink; do not parse
+  prose.
+- `GET /health` on the twin includes `assetResolution` (`resolved` / `unresolved` / `served`),
+  `metrics` (`requests`, `telemetryAccepted`, `telemetryRejected`, `telemetryStale`, `reloads`,
+  `reloadFailures`, `controlRequests`, `controlFailures`), freshness and `geoConfigured`. These are
+  process-lifetime counters, not a time series; scrape or poll them and derive rates outside the
+  service.
+- A reload that cannot read its pinned GLB returns 422 and leaves the active scene by `sceneId`
+  unchanged; the structured `reload_failed` line carries the serving label and id.
+
 ## A worked example: one box, four pieces
 
 [`deploy/`](https://github.com/twinkit/twinkit/tree/main/deploy) holds the configuration this project
