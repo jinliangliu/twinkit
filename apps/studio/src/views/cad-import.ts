@@ -118,6 +118,13 @@ export function mountCadImport(root: HTMLElement, app: StudioApp): () => void {
   let selectedFiles: File[] = [];
   const knownSucceeded = new Set<string>();
   let refreshTimer: number | undefined;
+  /**
+   * The queue poll runs once a second and usually finds nothing new. Two things
+   * it must not do: stack requests when the service is slow (two in flight can
+   * interleave stale job lists), and redraw an unchanged list every second.
+   */
+  let polling = false;
+  let lastJobsKey = '';
 
   root.append(
     el(
@@ -282,6 +289,9 @@ export function mountCadImport(root: HTMLElement, app: StudioApp): () => void {
   }
 
   async function poll(): Promise<void> {
+    // A request that outlives the interval must not stack.
+    if (polling) return;
+    polling = true;
     try {
       const response = await request('/jobs');
       const payload = (await response.json()) as { jobs: Job[] };
@@ -294,9 +304,17 @@ export function mountCadImport(root: HTMLElement, app: StudioApp): () => void {
         }
       }
       serviceIssue.hidden = true;
+      // The poll exists to notice changes. When there are none, redrawing the
+      // whole queue is DOM churn that reads as activity in a profile and does
+      // nothing for the operator.
+      const key = JSON.stringify(payload.jobs);
+      if (key === lastJobsKey) return;
+      lastJobsKey = key;
       renderQueue();
     } catch (error) {
       reportService(error);
+    } finally {
+      polling = false;
     }
   }
 

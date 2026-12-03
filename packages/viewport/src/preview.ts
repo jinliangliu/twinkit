@@ -221,7 +221,12 @@ export class PartPreview {
     // blank card that never recovers because the CSS size does not change.
     const [cssWidth, cssHeight] = canvasContext.getCSSSize();
     if (cssWidth < 8 || cssHeight < 8) return false;
-    const ratio = canvasContext.getDevicePixelRatio() || 1;
+    // Cap the ratio, as the main viewport already does. A thumbnail is a
+    // 300 x 300 card; at devicePixelRatio 3 that is a 900 x 900 framebuffer and
+    // a depth buffer to match, per mounted card, for a picture the operator
+    // reads at a glance. Past 2 the extra pixels are not visible and the memory
+    // is: a shelf of cards multiplies the difference.
+    const ratio = Math.min(canvasContext.getDevicePixelRatio() || 1, 2);
     const width = Math.max(1, Math.round(cssWidth * ratio));
     const height = Math.max(1, Math.round(cssHeight * ratio));
     const [bufferWidth, bufferHeight] = canvasContext.getDrawingBufferSize();
