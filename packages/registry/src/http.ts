@@ -11,6 +11,7 @@
  * - If a token is configured, every route except `/health` requires it. An
  *   assembly definition is the plant's IP, not a public document.
  */
+import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import { RegistryError, type RegistryStore } from './types.js';
@@ -24,6 +25,10 @@ export interface RegistryHttpOptions {
   maxBodyBytes?: number;
   /** Reported by `/health` so an operator can see which store is live. */
   storeName?: string;
+  /** Optional structured sink; the library never writes to stdout itself. */
+  log?: (event: Record<string, unknown>) => void;
+  /** Set false to suppress per-request lines while keeping metrics. */
+  logRequests?: boolean;
 }
 
 const DEFAULT_MAX_BODY = 2 * 1024 * 1024;
@@ -35,6 +40,11 @@ class HttpError extends Error {
   ) {
     super(message);
   }
+}
+
+function requestId(value: string | string[] | undefined): string {
+  const candidate = typeof value === 'string' ? value : undefined;
+  return candidate && /^[A-Za-z0-9._:-]{8,128}$/.test(candidate) ? candidate : randomUUID();
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -82,11 +92,35 @@ export function createRegistryHandler(
   const maxBody = options.maxBodyBytes ?? DEFAULT_MAX_BODY;
   const origin = options.allowOrigin ?? '*';
   const storeName = options.storeName ?? 'unknown';
+  const metrics = { requests: 0, reads: 0, writes: 0, unauthorized: 0, notFound: 0, errors: 0 };
 
   return async function handle(req, res) {
+    const startedAt = performance.now();
+    const traceId = requestId(req.headers['x-request-id']);
+    const method = req.method ?? 'GET';
+    metrics.requests += 1;
+    if (method === 'GET' || method === 'HEAD') metrics.reads += 1;
+    else metrics.writes += 1;
+    res.setHeader('x-request-id', traceId);
+    res.setHeader('access-control-expose-headers', 'x-request-id');
     res.setHeader('access-control-allow-origin', origin);
-    res.setHeader('access-control-allow-headers', 'content-type, authorization');
+    res.setHeader('access-control-allow-headers', 'content-type, authorization, x-request-id');
     res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
+    res.on('finish', () => {
+      if (res.statusCode === 401) metrics.unauthorized += 1;
+      if (res.statusCode === 404) metrics.notFound += 1;
+      if (res.statusCode >= 500) metrics.errors += 1;
+      if (options.log && options.logRequests !== false) {
+        options.log({
+          event: 'request',
+          requestId: traceId,
+          method,
+          path: new URL(req.url ?? '/', 'http://registry.local').pathname,
+          status: res.statusCode,
+          durationMs: Math.round((performance.now() - startedAt) * 10) / 10,
+        });
+      }
+    });
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
@@ -96,11 +130,10 @@ export function createRegistryHandler(
 
     const url = new URL(req.url ?? '/', 'http://registry.local');
     const segments = url.pathname.split('/').filter((part) => part.length > 0);
-    const method = req.method ?? 'GET';
 
     try {
       if (method === 'GET' && url.pathname === '/health') {
-        sendJson(res, 200, { ok: true, store: storeName });
+        sendJson(res, 200, { ok: true, store: storeName, metrics: { ...metrics } });
         return;
       }
 

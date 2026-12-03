@@ -45,7 +45,11 @@ test('publish, list, activate over HTTP', async (t) => {
 
   const health = await call('/health');
   assert.equal(health.status, 200);
-  assert.deepEqual(health.body, { ok: true, store: 'memory' });
+  assert.deepEqual(health.body, {
+    ok: true,
+    store: 'memory',
+    metrics: { requests: 1, reads: 1, writes: 0, unauthorized: 0, notFound: 0, errors: 0 },
+  });
 
   const first = await call('/assemblies', post(definition('1.0.0')));
   assert.equal(first.status, 201);
@@ -121,6 +125,23 @@ test('unknown routes, versions and methods answer distinctly', async (t) => {
 
   const put = await call('/assemblies', { method: 'PUT' });
   assert.equal(put.status, 405);
+});
+
+test('read requests carry trace ids, structured events and counters', async (t) => {
+  const events = [];
+  const { call } = await start(t, { log: (event) => events.push(event) });
+  const list = await call('/assemblies', { headers: { 'x-request-id': 'trace-read-12345678' } });
+  assert.equal(list.status, 200);
+  assert.equal(list.headers.get('x-request-id'), 'trace-read-12345678');
+  assert.ok(events.some((event) => event.event === 'request'
+    && event.path === '/assemblies'
+    && event.status === 200
+    && event.requestId === 'trace-read-12345678'
+    && typeof event.durationMs === 'number'));
+
+  const health = await call('/health');
+  assert.ok(health.body.metrics.reads >= 2);
+  assert.equal(health.body.metrics.writes, 0);
 });
 
 test('a configured token guards everything but health', async (t) => {
