@@ -72,11 +72,15 @@ services:
       postgres:
         condition: service_healthy
     healthcheck:
+      # Quoted on purpose: an unquoted `r.ok ? 0 : 1` contains "` : `", which
+      # YAML reads as mapping syntax, so the item stops being a string and
+      # Compose rejects the whole file with "test.3 must be a string". The
+      # quote is the fix, not the expression.
       test:
         - CMD
         - node
         - -e
-        - fetch('http://127.0.0.1:8790/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))
+        - "fetch('http://127.0.0.1:8790/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
       interval: 10s
       timeout: 5s
       retries: 12
@@ -119,11 +123,12 @@ services:
       registry:
         condition: service_healthy
     healthcheck:
+      # Same quoting rule as the registry above.
       test:
         - CMD
         - node
         - -e
-        - fetch('http://127.0.0.1:8791/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))
+        - "fetch('http://127.0.0.1:8791/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
       interval: 10s
       timeout: 5s
       retries: 12

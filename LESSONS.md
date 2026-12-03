@@ -137,6 +137,12 @@ GPU readback 能到三角形精度，但要额外 framebuffer 和一次管线停
 - **pg-mem 覆盖不到的是服务器行为**（锁、时区、`bigserial` 并发）：它跑通语法与语义，
   真库留给 `pnpm registry:smoke`，文档里要写清楚这条边界。
 - **Vite 默认 target 不支持 top-level await**：入口包进 `async function main()`。
+- **YAML 列表项里的 `: ` 会把字符串变成映射**：`compose.yml` 的 healthcheck 写成
+  `- fetch(...).then(r => process.exit(r.ok ? 0 : 1))`，因为三元表达式里有 ` : `，YAML 把这一项
+  解析成 `{key: value}`，Compose 报 `test.3 must be a string`，整个文件被拒。**加引号即可**，
+  不要为了绕开它去改写表达式——表达式本身没错。这类错误在本地无从复现（没有 docker daemon），
+  所以 CI 里要在构建镜像**之前**先跑 `docker compose config --quiet`：几秒内失败，而不是等两个
+  镜像构建完。
 - **`ubuntu-latest` 滚到新 LTS 时，先查 Playwright 平台表，再决定 pin 不 pin runner**：
   `playwright-core@1.52` 的平台表只到 `ubuntu24.04`，26.04 是 1.61 才加的，于是"和浏览器
   无关的构建"挂在一个下载步骤上。当时的处置是给浏览器 job 钉 `runs-on: ubuntu-24.04`——
