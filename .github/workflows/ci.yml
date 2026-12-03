@@ -85,3 +85,5 @@ jobs:
           node scripts/test/flow-webgpu.browser.mjs
       - name: Studio interaction regression
         run: node scripts/test/studio-interactions.browser.mjs
+      - name: Renderer and asset-failure matrix
+        run: node scripts/test/renderer-matrix.browser.mjs
