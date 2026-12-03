@@ -82,7 +82,9 @@ how you deploy a new build.
 ## Logs
 
 Both units write one JSON object per line to stdout, which systemd captures in
-the journal. `logging/vector.toml` is a working Vector example that reads both
+the journal. They also expose `GET /metrics` in Prometheus text format on their
+loopback ports; nginx should not publish `/metrics` or `/health` on a shared
+ingress unless that surface is explicitly protected. `logging/vector.toml` is a working Vector example that reads both
 units, parses the JSON into fields, and writes Loki plus a local
 `/var/log/twinkit/combined.jsonl` sink. See [`logging/README.md`](logging/README.md)
 for installation, verification, and LogQL queries. The services do not need to

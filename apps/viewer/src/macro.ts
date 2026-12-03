@@ -217,9 +217,9 @@ export async function createMacroLayer(
       // `lookAt` centers the site and keeps it centered as the globe resizes;
       // a raw `setView` destination points at the frame centre instead, which
       // put the marker against the edge of the stage.
-      // Natural Earth II tops out at a very low zoom, so a few kilometres of
-      // altitude stretches one coarse tile into a flat wall. A continental
-      // range is the first one where the bundled imagery communicates place.
+      // The schematic locator needs a continental range: at a few kilometres
+      // the 5° graticule collapses into a single line and the site marker has
+      // no geographic context. Optional Tianditu imagery follows the same rule.
       const range = Math.max(radius * 100_000, 1_000_000);
       viewer.camera.lookAt(
         site,

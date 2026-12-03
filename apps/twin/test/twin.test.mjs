@@ -48,7 +48,7 @@ async function startTwin(t, load, options = {}) {
 const frame = (value, signal = 'PLC.valve_01_status') => ({ type: 'telemetry', signal, value, ts: Date.now() });
 
 test('health carries a trace id, asset resolution and bounded counters', async (t) => {
-  const { call, post } = await startTwin(t, async () => ({ definition: definition(), assets: [manifest] }), { writeAccess });
+  const { base, call, post } = await startTwin(t, async () => ({ definition: definition(), assets: [manifest] }), { writeAccess });
   const health = await call('/health');
   assert.match(health.headers.get('x-request-id') ?? '', /^[A-Za-z0-9._:-]{8,128}$/);
   assert.deepEqual(health.body.assetResolution, { resolved: 1, unresolved: 0, served: 0 });
@@ -59,6 +59,13 @@ test('health carries a trace id, asset resolution and bounded counters', async (
   assert.equal((await call('/telemetry', rejected)).status, 403);
   const after = await call('/health');
   assert.equal(after.body.metrics.telemetryRejected, 1);
+
+  const metrics = await fetch(`${base}/metrics`);
+  const text = await metrics.text();
+  assert.equal(metrics.status, 200);
+  assert.match(text, /twinkit_twin_requests_total \d+/);
+  assert.match(text, /twinkit_twin_telemetry_rejected_total 1/);
+  assert.match(text, /twinkit_twin_assets_resolved 1/);
 });
 
 test('a twin serves its definition and reports what it holds', async (t) => {

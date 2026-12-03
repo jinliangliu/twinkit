@@ -224,6 +224,15 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(payload);
 }
 
+function sendText(res: ServerResponse, status: number, body: string): void {
+  const payload = Buffer.from(body, 'utf8');
+  res.writeHead(status, {
+    'content-type': 'text/plain; version=0.0.4; charset=utf-8',
+    'content-length': String(payload.length),
+  });
+  res.end(payload);
+}
+
 async function readJson(req: IncomingMessage, limit = MAX_BODY): Promise<unknown> {
   const chunks: Buffer[] = [];
   let total = 0;
@@ -406,6 +415,53 @@ export class TwinService {
     };
   }
 
+  /** Prometheus text format; values are process-lifetime snapshots. */
+  private metricsText(): string {
+    const m = this.metrics;
+    const lines = [
+      '# HELP twinkit_twin_requests_total HTTP requests received.',
+      '# TYPE twinkit_twin_requests_total counter',
+      `twinkit_twin_requests_total ${m.requests}`,
+      '# HELP twinkit_twin_telemetry_accepted_total Telemetry frames applied.',
+      '# TYPE twinkit_twin_telemetry_accepted_total counter',
+      `twinkit_twin_telemetry_accepted_total ${m.telemetryAccepted}`,
+      '# HELP twinkit_twin_telemetry_rejected_total Telemetry frames rejected.',
+      '# TYPE twinkit_twin_telemetry_rejected_total counter',
+      `twinkit_twin_telemetry_rejected_total ${m.telemetryRejected}`,
+      '# HELP twinkit_twin_telemetry_stale_total Freshness transitions to stale.',
+      '# TYPE twinkit_twin_telemetry_stale_total counter',
+      `twinkit_twin_telemetry_stale_total ${m.telemetryStale}`,
+      '# HELP twinkit_twin_reloads_total Successful scene swaps.',
+      '# TYPE twinkit_twin_reloads_total counter',
+      `twinkit_twin_reloads_total ${m.reloads}`,
+      '# HELP twinkit_twin_reload_failures_total Rejected scene reloads.',
+      '# TYPE twinkit_twin_reload_failures_total counter',
+      `twinkit_twin_reload_failures_total ${m.reloadFailures}`,
+      '# HELP twinkit_twin_control_requests_total Control intents received.',
+      '# TYPE twinkit_twin_control_requests_total counter',
+      `twinkit_twin_control_requests_total ${m.controlRequests}`,
+      '# HELP twinkit_twin_control_failures_total Control intents that failed.',
+      '# TYPE twinkit_twin_control_failures_total counter',
+      `twinkit_twin_control_failures_total ${m.controlFailures}`,
+      '# HELP twinkit_twin_frames Current accepted telemetry frame count.',
+      '# TYPE twinkit_twin_frames gauge',
+      `twinkit_twin_frames ${this.frames}`,
+      '# HELP twinkit_twin_assets_resolved Assets resolved by the runtime.',
+      '# TYPE twinkit_twin_assets_resolved gauge',
+      `twinkit_twin_assets_resolved ${this.snapshot.runtime.assets.size}`,
+      '# HELP twinkit_twin_assets_unresolved Assets the definition references but cannot resolve.',
+      '# TYPE twinkit_twin_assets_unresolved gauge',
+      `twinkit_twin_assets_unresolved ${this.snapshot.runtime.assetResolution.unresolved.length}`,
+      '# HELP twinkit_twin_assets_served GLB bodies pinned and served by this twin.',
+      '# TYPE twinkit_twin_assets_served gauge',
+      `twinkit_twin_assets_served ${this.snapshot.assets.size}`,
+      '# HELP twinkit_twin_telemetry_fresh 1 when telemetry is fresh, 0 otherwise.',
+      '# TYPE twinkit_twin_telemetry_fresh gauge',
+      `twinkit_twin_telemetry_fresh ${this.telemetryStatus === 'fresh' ? 1 : 0}`,
+    ];
+    return `${lines.join('\n')}\n`;
+  }
+
   handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const traceId = requestId(req.headers['x-request-id']);
     res.setHeader('x-request-id', traceId);
@@ -444,8 +500,14 @@ export class TwinService {
           assemblyId: this.definition.assemblyId,
           version: this.definition.version,
           health: '/health',
-          routes: ['/scene', '/definition', '/catalog.json', '/state', '/geo', '/events', '/telemetry', '/reload', '/control'],
+          routes: ['/scene', '/definition', '/catalog.json', '/state', '/geo', '/health', '/metrics', '/events', '/telemetry', '/reload', '/control'],
         });
+        return;
+      }
+
+      if (method === 'GET' && url.pathname === '/metrics') {
+        res.setHeader('cache-control', 'no-store');
+        sendText(res, 200, this.metricsText());
         return;
       }
 

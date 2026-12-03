@@ -13,7 +13,7 @@ Every guide in reading order, followed by the generated MCP tool reference.
 
 **Assemble, bind, and control your industrial assets in the browser. Powered by WebGPU.**
 
-> **Status: Phase 1 alpha.** The P0 loop is closed and Studio now authors it: STEP converts to a Draco GLB plus a validated asset manifest, Studio assembles those parts into a versioned `Assembly_Definition.json`, the example renders it with luma.gl, and joints follow either the `JointController` or a live WebSocket telemetry stream with reconnect and staleness detection. Assemblies are versioned in a registry, run by a twin service and inspected in a read-only viewer (tree, click-to-select, isolate, focus, section, explode); parts are picked by clicking, snapped onto manifest anchors (derived from bounds unless the export supplies real ones) and measured anchor to anchor. Both frontends render on WebGPU when the browser exposes it and fall back to WebGL2 elsewhere; the read-only viewer can place a georeferenced twin on an offline CesiumJS globe and hand the camera back to the assembly. Do not use it for production control.
+> **Status: Phase 1 alpha.** The P0 loop is closed and Studio now authors it: STEP converts to a Draco GLB plus a validated asset manifest, Studio assembles those parts into a versioned `Assembly_Definition.json`, the example renders it with luma.gl, and joints follow either the `JointController` or a live WebSocket telemetry stream with reconnect and staleness detection. Assemblies are versioned in a registry, run by a twin service and inspected in a read-only viewer (tree, click-to-select, isolate, focus, section, explode); parts are picked by clicking, snapped onto manifest anchors (derived from bounds unless the export supplies real ones) and measured anchor to anchor. Both frontends render on WebGPU when the browser exposes it and fall back to WebGL2 elsewhere; the read-only viewer can place a georeferenced twin on an offline, schematic CesiumJS site locator (optional Tianditu basemap) and hand the camera back to the assembly. Do not use it for production control.
 
 TwinKit is an Apache-2.0 open-source toolkit for building industrial digital twins. It turns CAD-derived assets into semantically assembled, data-driven 3D scenes, and connects macro GIS views with micro equipment views through one versioned definition file.
 
@@ -267,7 +267,7 @@ Both contracts are guarded at runtime: duplicate node ids, dangling `parentId`, 
 - **P1 — Selection and placement:** done. Click-to-select in the viewport and anchor snapping over manifest anchors (derived from bounds, or supplied with `--anchors`). Extracting real mating faces from STEP still needs a CAD kernel.
 - **P2 — pressure field (done):** WebGPU compute IDW interpolation with a Web Worker CPU fallback, plus Studio's Field tool that projects the result as a colour grid. It is an interpolation preview, not CFD, and is never written to the document. At 4096 samples × 65536 queries the Worker path measured 1182 ms with a 6.3 ms longest main-thread gap.
 - **P2 — flow field (done):** Vector IDW interpolation with the same WebGPU compute / Worker CPU fallback, rendered as projected arrows in Studio. The Field tool switches between Scalar (pressure, Pa) and Vector (velocity, m/s); both share the core IDW primitives and the rail panel.
-- **P2 — georeference contract (done):** `@twinkit/runtime` resolves a WGS84 origin into the scene→ECEF matrix and back, so an ECEF host can draw the same definition on the planet. It also owns the hand-off itself: camera distance over the scene radius with hysteresis, and a smoothstep blend instead of an engine cut. A full camera pose converts both ways too, so both engines look at the same point. The origin is deployment configuration, not a document field: definitions stay location-free. The viewer now renders that site on an offline CesiumJS globe with a local Natural Earth II base layer, and crosses between macro and micro at the contract thresholds; 3D Tiles and photogrammetry are still out of scope.
+- **P2 — georeference contract (done):** `@twinkit/runtime` resolves a WGS84 origin into the scene→ECEF matrix and back, so an ECEF host can draw the same definition on the planet. It also owns the hand-off itself: camera distance over the scene radius with hysteresis, and a smoothstep blend instead of an engine cut. A full camera pose converts both ways too, so both engines look at the same point. The origin is deployment configuration, not a document field: definitions stay location-free. The viewer now renders that site on an offline, schematic CesiumJS site locator (optional Tianditu basemap), and crosses between macro and micro at the contract thresholds; 3D Tiles and photogrammetry are still out of scope.
 
 ## License
 
@@ -1157,8 +1157,10 @@ rebuilding.
   `metrics` (`requests`, `telemetryAccepted`, `telemetryRejected`, `telemetryStale`, `reloads`,
   `reloadFailures`, `controlRequests`, `controlFailures`), freshness and `geoConfigured`. Registry
   `/health` includes `metrics` (`requests`, `reads`, `writes`, `unauthorized`, `notFound`, `errors`).
-  These are process-lifetime counters, not a time series; scrape or poll them and derive rates outside
-  the service.
+- Both services expose `GET /metrics` in Prometheus text format. Like `/health`, it is unauthenticated
+  by default because the services bind loopback; protect both paths at the ingress if the process is
+  exposed. The values are process-lifetime counters/gauges, not a time series; scrape them on an
+  interval and derive rates in Prometheus.
 - A reload that cannot read its pinned GLB returns 422 and leaves the active scene by `sceneId`
   unchanged; the structured `reload_failed` line carries the serving label and id.
 
@@ -1478,7 +1480,7 @@ flowchart TB
         LOAD --> CORE[TwinKit Core<br/>scene graph + constraints]
         TELEMETRY[Telemetry stream] --> BIND[Data Binding]
         BIND --> CORE
-        GIS[CesiumJS 3D Tiles] --> SWITCH[Macro / micro handoff]
+        GIS[CesiumJS macro layer<br/>3D Tiles planned] --> SWITCH[Macro / micro handoff]
         SWITCH --> CORE
         CORE --> VIEW[WebGPU viewport]
     end
@@ -1526,9 +1528,9 @@ Because `ScenegraphNode.rotation` holds Euler angles, the joint solver writes a 
 
 **Status: coordinate contract implemented; the viewer ships an offline CesiumJS macro layer.**
 
-`@twinkit/runtime` converts a WGS84 origin into the scene→ECEF matrix and back (`sceneToEcefMatrix`, `ecefToSceneMatrix`, `parseGeodeticOrigin`), and decides when to switch engines (`classifyView`, `handoffBlend`, `localCamera`, with both thresholds as multiples of the scene radius). It also converts a full camera pose (`cameraEcefToScene`, `cameraSceneToEcef`) so both engines look at the same point, not just stand the same distance away. The origin is deployment configuration, not a document field, so definitions stay location-free. The read-only viewer draws the macro view from the twin's `/geo` contract with a locally copied CesiumJS build and Natural Earth II imagery; it has no Ion token or third-party tile dependency.
+`@twinkit/runtime` converts a WGS84 origin into the scene→ECEF matrix and back (`sceneToEcefMatrix`, `ecefToSceneMatrix`, `parseGeodeticOrigin`), and decides when to switch engines (`classifyView`, `handoffBlend`, `localCamera`, with both thresholds as multiples of the scene radius). It also converts a full camera pose (`cameraEcefToScene`, `cameraSceneToEcef`) so both engines look at the same point, not just stand the same distance away. The origin is deployment configuration, not a document field, so definitions stay location-free. The read-only viewer draws the macro view from the twin's `/geo` contract with a locally copied CesiumJS build. The default is a schematic graticule and site marker, with no map tiles; optional imagery is restricted to Tianditu and requires `VITE_TIANDITU_TOKEN` at build time. No Ion token or third-party tile dependency is embedded.
 
-1. **Macro:** CesiumJS renders the site on a local Natural Earth II base layer. Tilted photogrammetry and 3D Tiles remain future work.
+1. **Macro:** CesiumJS renders a schematic site locator by default, or a Tianditu basemap when configured. Tilted photogrammetry and 3D Tiles remain future work.
 2. **Locate:** The deployment supplies each twin's WGS84 origin — latitude, longitude, height above the ellipsoid, and a heading that is a *bearing*: the direction the scene's -Z axis faces, clockwise from true north.
 3. **Transition:** The runtime classifies each frame by camera distance over the scene radius — micro at or below 2 radii, macro at or above 4 — and keeps the current engine until the *other* threshold is crossed, so a camera hovering at the boundary cannot flip engines every frame. It also reports a smoothstep blend so a host can cross-fade rather than cut, and `localCamera()` puts the global camera into scene metres for the micro camera.
 4. **Micro:** The WebGPU viewport takes over rendering of the equipment; the Cesium layer stays as a background or is suspended when fully zoomed in.

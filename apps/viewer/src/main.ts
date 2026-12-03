@@ -19,7 +19,7 @@
  */
 import { boundsRadius, classifyView } from '@twinkit/runtime';
 import { ToolRail, ViewCube, type CameraPose, type StandardView } from '@twinkit/viewport';
-import { fetchViewerGeo, type ViewerGeo } from './geo';
+import { fetchViewerGeo, type ViewerGeo } from './site';
 import { createMacroLayer, type MacroLayer } from './macro';
 import { parseSceneSnapshot, parseTwinState, SceneSync, type TwinState } from './scene-sync';
 
@@ -214,6 +214,9 @@ async function main(): Promise<void> {
     globeTab.title = 'This twin was started without a site origin.';
   }
 
+  const imageryEnabled = typeof import.meta.env.VITE_TIANDITU_TOKEN === 'string'
+    && import.meta.env.VITE_TIANDITU_TOKEN.length > 0;
+
   let macro: MacroLayer | undefined;
   let viewMode: 'micro' | 'macro' = 'micro';
   let switching = false;
@@ -257,7 +260,7 @@ async function main(): Promise<void> {
       macroHud.classList.toggle('is-manual', !autoMacro);
       macroHud.textContent =
         `GLOBE · ${autoMacro ? 'AUTO' : 'MANUAL'}\n` +
-        'Offline overview · no live imagery\n' +
+        (imageryEnabled ? 'Tianditu basemap · site locator\n' : 'Schematic site locator · no live imagery\n') +
         `N up · grid 5 deg · ${geo.origin.latitude.toFixed(4)}N ${geo.origin.longitude.toFixed(4)}E\n` +
         (autoMacro
           ? 'Shortcut: wheel in on the globe to return'
@@ -269,7 +272,8 @@ async function main(): Promise<void> {
       if (noteLine) {
         noteLine.textContent =
           `Site ${geo.origin.latitude.toFixed(4)}°N ${geo.origin.longitude.toFixed(4)}°E · ` +
-          `heading ${geo.origin.heading ?? 0}° · offline overview. ` +
+          `heading ${geo.origin.heading ?? 0}° · ` +
+          `${imageryEnabled ? 'Tianditu basemap' : 'schematic site locator'}. ` +
           'No site geometry published; return to inspect parts.';
       }
       if (treeHeading) treeHeading.textContent = 'GLOBE';

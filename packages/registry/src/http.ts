@@ -56,6 +56,15 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(payload);
 }
 
+function sendText(res: ServerResponse, status: number, body: string): void {
+  const payload = Buffer.from(body, 'utf8');
+  res.writeHead(status, {
+    'content-type': 'text/plain; version=0.0.4; charset=utf-8',
+    'content-length': String(payload.length),
+  });
+  res.end(payload);
+}
+
 async function readBody(req: IncomingMessage, limit: number): Promise<unknown> {
   const chunks: Buffer[] = [];
   let total = 0;
@@ -132,6 +141,32 @@ export function createRegistryHandler(
     const segments = url.pathname.split('/').filter((part) => part.length > 0);
 
     try {
+      if (method === 'GET' && url.pathname === '/metrics') {
+        res.setHeader('cache-control', 'no-store');
+        sendText(res, 200, [
+          '# HELP twinkit_registry_requests_total HTTP requests received.',
+          '# TYPE twinkit_registry_requests_total counter',
+          `twinkit_registry_requests_total ${metrics.requests}`,
+          '# HELP twinkit_registry_reads_total Read requests received.',
+          '# TYPE twinkit_registry_reads_total counter',
+          `twinkit_registry_reads_total ${metrics.reads}`,
+          '# HELP twinkit_registry_writes_total Write requests received.',
+          '# TYPE twinkit_registry_writes_total counter',
+          `twinkit_registry_writes_total ${metrics.writes}`,
+          '# HELP twinkit_registry_unauthorized_total Requests rejected with 401.',
+          '# TYPE twinkit_registry_unauthorized_total counter',
+          `twinkit_registry_unauthorized_total ${metrics.unauthorized}`,
+          '# HELP twinkit_registry_not_found_total Requests rejected with 404.',
+          '# TYPE twinkit_registry_not_found_total counter',
+          `twinkit_registry_not_found_total ${metrics.notFound}`,
+          '# HELP twinkit_registry_errors_total Requests rejected with 5xx.',
+          '# TYPE twinkit_registry_errors_total counter',
+          `twinkit_registry_errors_total ${metrics.errors}`,
+          '',
+        ].join('\n'));
+        return;
+      }
+
       if (method === 'GET' && url.pathname === '/health') {
         sendJson(res, 200, { ok: true, store: storeName, metrics: { ...metrics } });
         return;
@@ -149,6 +184,7 @@ export function createRegistryHandler(
           service: 'twinkit-registry',
           endpoints: [
             'GET /health',
+            'GET /metrics',
             'GET /assemblies',
             'POST /assemblies',
             'GET /assemblies/:id',

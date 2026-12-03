@@ -25,7 +25,7 @@ flowchart TB
         LOAD --> CORE[TwinKit Core<br/>scene graph + constraints]
         TELEMETRY[Telemetry stream] --> BIND[Data Binding]
         BIND --> CORE
-        GIS[CesiumJS 3D Tiles] --> SWITCH[Macro / micro handoff]
+        GIS[CesiumJS macro layer<br/>3D Tiles planned] --> SWITCH[Macro / micro handoff]
         SWITCH --> CORE
         CORE --> VIEW[WebGPU viewport]
     end
@@ -73,9 +73,9 @@ Because `ScenegraphNode.rotation` holds Euler angles, the joint solver writes a 
 
 **Status: coordinate contract implemented; the viewer ships an offline CesiumJS macro layer.**
 
-`@twinkit/runtime` converts a WGS84 origin into the scene→ECEF matrix and back (`sceneToEcefMatrix`, `ecefToSceneMatrix`, `parseGeodeticOrigin`), and decides when to switch engines (`classifyView`, `handoffBlend`, `localCamera`, with both thresholds as multiples of the scene radius). It also converts a full camera pose (`cameraEcefToScene`, `cameraSceneToEcef`) so both engines look at the same point, not just stand the same distance away. The origin is deployment configuration, not a document field, so definitions stay location-free. The read-only viewer draws the macro view from the twin's `/geo` contract with a locally copied CesiumJS build and Natural Earth II imagery; it has no Ion token or third-party tile dependency.
+`@twinkit/runtime` converts a WGS84 origin into the scene→ECEF matrix and back (`sceneToEcefMatrix`, `ecefToSceneMatrix`, `parseGeodeticOrigin`), and decides when to switch engines (`classifyView`, `handoffBlend`, `localCamera`, with both thresholds as multiples of the scene radius). It also converts a full camera pose (`cameraEcefToScene`, `cameraSceneToEcef`) so both engines look at the same point, not just stand the same distance away. The origin is deployment configuration, not a document field, so definitions stay location-free. The read-only viewer draws the macro view from the twin's `/geo` contract with a locally copied CesiumJS build. The default is a schematic graticule and site marker, with no map tiles; optional imagery is restricted to Tianditu and requires `VITE_TIANDITU_TOKEN` at build time. No Ion token or third-party tile dependency is embedded.
 
-1. **Macro:** CesiumJS renders the site on a local Natural Earth II base layer. Tilted photogrammetry and 3D Tiles remain future work.
+1. **Macro:** CesiumJS renders a schematic site locator by default, or a Tianditu basemap when configured. Tilted photogrammetry and 3D Tiles remain future work.
 2. **Locate:** The deployment supplies each twin's WGS84 origin — latitude, longitude, height above the ellipsoid, and a heading that is a *bearing*: the direction the scene's -Z axis faces, clockwise from true north.
 3. **Transition:** The runtime classifies each frame by camera distance over the scene radius — micro at or below 2 radii, macro at or above 4 — and keeps the current engine until the *other* threshold is crossed, so a camera hovering at the boundary cannot flip engines every frame. It also reports a smoothstep blend so a host can cross-fade rather than cut, and `localCamera()` puts the global camera into scene metres for the micro camera.
 4. **Micro:** The WebGPU viewport takes over rendering of the equipment; the Cesium layer stays as a background or is suspended when fully zoomed in.

@@ -129,7 +129,7 @@ test('unknown routes, versions and methods answer distinctly', async (t) => {
 
 test('read requests carry trace ids, structured events and counters', async (t) => {
   const events = [];
-  const { call } = await start(t, { log: (event) => events.push(event) });
+  const { base, call } = await start(t, { log: (event) => events.push(event) });
   const list = await call('/assemblies', { headers: { 'x-request-id': 'trace-read-12345678' } });
   assert.equal(list.status, 200);
   assert.equal(list.headers.get('x-request-id'), 'trace-read-12345678');
@@ -142,6 +142,12 @@ test('read requests carry trace ids, structured events and counters', async (t) 
   const health = await call('/health');
   assert.ok(health.body.metrics.reads >= 2);
   assert.equal(health.body.metrics.writes, 0);
+
+  const metrics = await fetch(`${base}/metrics`);
+  const text = await metrics.text();
+  assert.equal(metrics.status, 200);
+  assert.match(text, /twinkit_registry_reads_total \d+/);
+  assert.match(text, /twinkit_registry_errors_total 0/);
 });
 
 test('a configured token guards everything but health', async (t) => {

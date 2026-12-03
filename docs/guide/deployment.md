@@ -203,8 +203,10 @@ rebuilding.
   `metrics` (`requests`, `telemetryAccepted`, `telemetryRejected`, `telemetryStale`, `reloads`,
   `reloadFailures`, `controlRequests`, `controlFailures`), freshness and `geoConfigured`. Registry
   `/health` includes `metrics` (`requests`, `reads`, `writes`, `unauthorized`, `notFound`, `errors`).
-  These are process-lifetime counters, not a time series; scrape or poll them and derive rates outside
-  the service.
+- Both services expose `GET /metrics` in Prometheus text format. Like `/health`, it is unauthenticated
+  by default because the services bind loopback; protect both paths at the ingress if the process is
+  exposed. The values are process-lifetime counters/gauges, not a time series; scrape them on an
+  interval and derive rates in Prometheus.
 - A reload that cannot read its pinned GLB returns 422 and leaves the active scene by `sceneId`
   unchanged; the structured `reload_failed` line carries the serving label and id.
 
