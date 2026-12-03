@@ -231,9 +231,26 @@ export interface PostgresOptions {
   ssl?: boolean;
 }
 
+/**
+ * `pg` is CommonJS. Node's ESM loader only exposes the named exports that
+ * cjs-module-lexer can prove statically, and that set changed across releases:
+ * pg 8.13.1 exports `default` only, while 8.23 also exposes `Client` and `Pool`
+ * as names. Destructuring the namespace therefore works or throws
+ * "Client is not a constructor" depending on which version happens to be
+ * installed — and the container installs its own copy.
+ *
+ * Reading them off the default export, which is always `module.exports` for a
+ * CJS module, works on both. This is about not depending on a packaging detail
+ * of a specific pg release.
+ */
+async function loadPg(): Promise<typeof import('pg')> {
+  const namespace = (await import('pg')) as typeof import('pg') & { default?: typeof import('pg') };
+  return namespace.default ?? namespace;
+}
+
 /** Connect lazily so a memory-backed registry never loads the driver. */
 export async function createPostgresStore(options: PostgresOptions): Promise<RegistryStore> {
-  const { Pool } = await import('pg');
+  const { Pool } = await loadPg();
   const pool = new Pool({
     connectionString: options.connectionString,
     max: options.max ?? 5,
@@ -251,7 +268,7 @@ export async function createPostgresStore(options: PostgresOptions): Promise<Reg
  * away from working.
  */
 export async function applySchema(connectionString: string, sql: string): Promise<void> {
-  const { Client } = await import('pg');
+  const { Client } = await loadPg();
   const client = new Client({ connectionString });
   await client.connect();
   try {

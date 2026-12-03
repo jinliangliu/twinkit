@@ -50,10 +50,16 @@ RUN mkdir -p /out \
 
 # Resolved here, not in the runtime stage, so the image never needs a package
 # manager at start-up and the dependency tree is identical to the one tested.
+# The version is read from the workspace instead of pinned a second time here.
+# A container that installs a different pg than the test suite resolved is
+# running a version nobody tested — that is exactly how this image shipped pg
+# 8.13.1 (which exposes no named ESM exports) while the repository ran 8.23.
 RUN mkdir -p /runtime \
     && cd /runtime \
     && npm init -y >/dev/null \
-    && npm install pg@8.13.1 --omit=dev --no-audit --no-fund
+    && PG_VERSION=$(node -p "require('/repo/packages/registry/node_modules/pg/package.json').version") \
+    && echo "runtime pg $PG_VERSION" \
+    && npm install "pg@$PG_VERSION" --omit=dev --no-audit --no-fund
 
 FROM node:22-bookworm-slim AS runtime
 

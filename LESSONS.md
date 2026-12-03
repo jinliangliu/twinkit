@@ -143,6 +143,16 @@ GPU readback 能到三角形精度，但要额外 framebuffer 和一次管线停
   不要为了绕开它去改写表达式——表达式本身没错。这类错误在本地无从复现（没有 docker daemon），
   所以 CI 里要在构建镜像**之前**先跑 `docker compose config --quiet`：几秒内失败，而不是等两个
   镜像构建完。
+- **镜像里那份依赖，可能不是测试跑过的那份**：`pg` 是 CJS，Node 的 ESM 加载器只暴露
+  cjs-module-lexer 能静态识别的命名导出。`pg@8.13.1` 只有 `default`，`8.23` 才有
+  `Client`/`Pool`——所以 `const { Client } = await import('pg')` 在 8.13 上是 `undefined`，
+  `new Client()` 报 "Client is not a constructor"。工作区解析到 8.23 所以本地全绿，
+  Dockerfile 里手写 `npm install pg@8.13.1` 所以容器一启动就崩。
+  两处一起修：源码从 `default` 取（CJS 的 `module.exports` 恒在，与版本无关）；
+  Dockerfile 用 `node -p "require('…/node_modules/pg/package.json').version"` 读刚装好的
+  工作区版本，不再第二次 pin。**镜像装什么版本，不该由 Dockerfile 里的一行字符串决定。**
+  验证手段：按 Dockerfile 的命令打出真 bundle，放进装着目标版本的临时目录里跑——不需要
+  docker daemon 也能复现和确认这类启动崩溃。
 - **`ubuntu-latest` 滚到新 LTS 时，先查 Playwright 平台表，再决定 pin 不 pin runner**：
   `playwright-core@1.52` 的平台表只到 `ubuntu24.04`，26.04 是 1.61 才加的，于是"和浏览器
   无关的构建"挂在一个下载步骤上。当时的处置是给浏览器 job 钉 `runs-on: ubuntu-24.04`——
