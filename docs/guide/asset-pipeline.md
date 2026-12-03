@@ -123,6 +123,34 @@ a different valve. Every id is unique inside the draft and identical across re-i
 The full id is never hidden — it is the row's tooltip, the inspector's `occ_…` line (click to copy),
 and searchable in both the parts table and the scene tree.
 
+## Sockets and mating faces
+
+A socket is an anchor with a bore radius and a role. It is authored by the CAD
+exporter or a survey sidecar; it is **not** inferred from the GLB triangles.
+`step2glb` returns a mesh, not B-Rep topology, so automatic face extraction needs
+a CAD kernel and is deliberately not guessed here.
+
+Pass sockets in the same `--anchors` file used for authored anchors:
+
+```json
+[
+  {
+    "id": "flange_01/port",
+    "nodeId": "flange_01",
+    "name": "DN80 outlet",
+    "kind": "mount",
+    "position": [0.0, 0.12, 0.0],
+    "axis": [0.0, 1.0, 0.0],
+    "socket": { "role": "port", "radius": 0.04, "depth": 0.02 }
+  }
+]
+```
+
+`axis` is the outward face normal. In Studio, `Snap` between a plug and a port
+aligns the plug axis to the opposite port axis, then places the centres
+together; bare anchors remain translation-only. The radius is displayed for the
+operator but not treated as a clearance check.
+
 ## What the manifest guarantees
 
 - **Metres.** The STEP reader is asked for metres; a manifest reporting anything other than `m` is rejected.

@@ -39,8 +39,8 @@ flowchart LR
     F --> D
 ```
 
-1. **Asset pipeline** — parse STEP, extract the assembly tree, triangulate, then compress with Draco/KTX2. Connection sockets are not extracted yet.
-2. **Studio** — place parts in the browser, configure joint constraints and signal bindings. Placement is numeric or by dragging the selected part on a horizontal plane; socket snapping comes with sockets in the manifest.
+1. **Asset pipeline** — parse STEP, extract the assembly tree, triangulate, then compress with Draco/KTX2. Connection sockets can be authored in the manifest; automatic extraction needs a CAD kernel.
+2. **Studio** — place parts in the browser, configure joint constraints and signal bindings. Placement is numeric or by dragging the selected part on a horizontal plane; snapping to a socket pair also aligns the plug to the port axis.
 3. **Publishing** — emit and version only the assembly definition. Binary assets are referenced, never regenerated.
 4. **Runtime** — load the definition and assets, drive joints from telemetry, and send user actions through a guarded backend.
 
@@ -456,10 +456,11 @@ A drag that starts on empty space still orbits, so the camera remains available.
 again to leave the mode.
 
 **Snap** sits under the node editor and appears when the selected part has anchors. Choose one of its
-anchors, choose an anchor on another part, press **Snap**: the part moves so the two points coincide
-and keeps its rotation. Anchors come from the asset manifest — derived from the part's own bounds
-unless the conversion supplied real ones — and derived anchors are marked `≈` so a guess is never
-mistaken for a CAD mating face. Snapping is one undo step like any other edit.
+anchors, choose an anchor on another part, press **Snap**: the part moves so the two points coincide.
+Bare anchors keep the authored rotation; socket anchors (port/plug) also align the plug axis to the
+opposite port axis. Anchors come from the asset manifest — derived from the part's own bounds unless
+the conversion supplied real ones — and derived anchors are marked `≈` so a guess is never mistaken
+for a CAD mating face. Snapping is one undo step like any other edit.
 
 **Measure** uses the same anchors: pick two of them and the viewport draws a dashed line with the
 straight-line distance, in millimetres below a metre and metres above, plus the Δx/Δy/Δz breakdown.
@@ -770,6 +771,34 @@ a different valve. Every id is unique inside the draft and identical across re-i
 
 The full id is never hidden — it is the row's tooltip, the inspector's `occ_…` line (click to copy),
 and searchable in both the parts table and the scene tree.
+
+## Sockets and mating faces
+
+A socket is an anchor with a bore radius and a role. It is authored by the CAD
+exporter or a survey sidecar; it is **not** inferred from the GLB triangles.
+`step2glb` returns a mesh, not B-Rep topology, so automatic face extraction needs
+a CAD kernel and is deliberately not guessed here.
+
+Pass sockets in the same `--anchors` file used for authored anchors:
+
+```json
+[
+  {
+    "id": "flange_01/port",
+    "nodeId": "flange_01",
+    "name": "DN80 outlet",
+    "kind": "mount",
+    "position": [0.0, 0.12, 0.0],
+    "axis": [0.0, 1.0, 0.0],
+    "socket": { "role": "port", "radius": 0.04, "depth": 0.02 }
+  }
+]
+```
+
+`axis` is the outward face normal. In Studio, `Snap` between a plug and a port
+aligns the plug axis to the opposite port axis, then places the centres
+together; bare anchors remain translation-only. The radius is displayed for the
+operator but not treated as a clearance check.
 
 ## What the manifest guarantees
 

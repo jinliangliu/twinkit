@@ -110,10 +110,11 @@ A drag that starts on empty space still orbits, so the camera remains available.
 again to leave the mode.
 
 **Snap** sits under the node editor and appears when the selected part has anchors. Choose one of its
-anchors, choose an anchor on another part, press **Snap**: the part moves so the two points coincide
-and keeps its rotation. Anchors come from the asset manifest — derived from the part's own bounds
-unless the conversion supplied real ones — and derived anchors are marked `≈` so a guess is never
-mistaken for a CAD mating face. Snapping is one undo step like any other edit.
+anchors, choose an anchor on another part, press **Snap**: the part moves so the two points coincide.
+Bare anchors keep the authored rotation; socket anchors (port/plug) also align the plug axis to the
+opposite port axis. Anchors come from the asset manifest — derived from the part's own bounds unless
+the conversion supplied real ones — and derived anchors are marked `≈` so a guess is never mistaken
+for a CAD mating face. Snapping is one undo step like any other edit.
 
 **Measure** uses the same anchors: pick two of them and the viewport draws a dashed line with the
 straight-line distance, in millimetres below a metre and metres above, plus the Δx/Δy/Δz breakdown.

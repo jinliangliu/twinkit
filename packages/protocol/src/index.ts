@@ -165,7 +165,22 @@ export interface AssetManifestAnchor {
   position: Vec3;
   /** Outward direction in the part's own frame; unused by position-only snapping. */
   axis: Vec3;
+  /**
+   * Present when this mount is a connection socket rather than a bare point.
+   * `axis` is the outward face normal; a plug mates against the opposite
+   * direction of a port. Authored by an exporter or CAD kernel — the mesh
+   * pipeline cannot infer it from triangles.
+   */
+  socket?: AssetSocket;
   derived?: boolean;
+}
+
+export interface AssetSocket {
+  /** Nominal bore/face radius in metres. */
+  radius: number;
+  role: 'port' | 'plug';
+  /** Optional engagement depth in metres, for display and future clearance checks. */
+  depth?: number;
 }
 
 export interface AssetBounds {

@@ -95,6 +95,16 @@
         "kind": { "enum": ["mount", "center"] },
         "position": { "$ref": "#/$defs/vec3" },
         "axis": { "$ref": "#/$defs/vec3" },
+        "socket": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["radius", "role"],
+          "properties": {
+            "radius": { "type": "number", "exclusiveMinimum": 0 },
+            "role": { "enum": ["port", "plug"] },
+            "depth": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
         "derived": { "type": "boolean" }
       }
     },

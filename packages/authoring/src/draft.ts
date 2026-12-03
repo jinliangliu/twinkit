@@ -206,6 +206,12 @@ function placeAtWorld(draft: AssemblyDraft, nodeId: string, pose: Pose): void {
   node.rotation = roundQuat(multiplyQuaternion(inverseParent, pose.rotation));
 }
 
+/** Rewrite a node so its world pose becomes `pose`; used by socket mating. */
+export function setWorldPose(draft: AssemblyDraft, nodeId: string, pose: Pose): Pose {
+  placeAtWorld(draft, nodeId, pose);
+  return worldPose(draft, nodeId);
+}
+
 /** Lowercase, ASCII-safe fragment. CAD labels are not ids: `DN80 VANA FLANܭ2` breaks selectors. */
 function slugOf(value: string): string {
   const slug = value

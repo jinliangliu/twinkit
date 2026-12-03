@@ -10,10 +10,27 @@
  * shows it, because a derived face is a good guess for a box and a bad one for
  * a casting.
  */
-import { anchorsOfNode, conjugateQuaternion, findAnchor, findAssetNode, rotateVectorByQuaternion } from '@twinkit/core';
+import {
+  anchorsOfNode,
+  axisAngleToQuaternion,
+  conjugateQuaternion,
+  findAnchor,
+  findAssetNode,
+  multiplyQuaternion,
+  rotateVectorByQuaternion,
+} from '@twinkit/core';
 import type { AssetManifest, AssetManifestAnchor, Quat, Vec3 } from '@twinkit/protocol';
 
-import { nodeById, roundNumber, worldMatrix, worldPose, type AssemblyDraft, type DraftNode } from './draft.js';
+import {
+  nodeById,
+  roundNumber,
+  setWorldPose,
+  worldMatrix,
+  worldPose,
+  type AssemblyDraft,
+  type DraftNode,
+  type Pose,
+} from './draft.js';
 
 export interface AnchorTarget {
   nodeId: string;
@@ -31,6 +48,8 @@ export interface SnapResult {
   to: Vec3;
   /** New local position of the moved node. */
   position: Vec3;
+  /** New local rotation, when socket mating aligned the axes. */
+  rotation?: Quat;
 }
 
 function manifestOf(node: DraftNode, manifests: readonly AssetManifest[]): AssetManifest {
@@ -131,8 +150,42 @@ export function snapAnchor(
     throw new Error('A part cannot snap to itself; pick an anchor on another part.');
   }
 
+  const sourceNode = nodeById(draft, source.nodeId);
+  const targetNode = nodeById(draft, target.nodeId);
+  if (!sourceNode || !targetNode) throw new Error('Both socket nodes must exist in the draft.');
+  const sourceAnchor = anchorOf(sourceNode, source.anchorId, manifests);
+  const targetAnchor = anchorOf(targetNode, target.anchorId, manifests);
   const from = anchorWorldPosition(draft, manifests, source.nodeId, source.anchorId);
   const to = anchorWorldPosition(draft, manifests, target.nodeId, target.anchorId);
+
+  // A bare anchor is position-only by design. Two sockets additionally align
+  // their axes, because leaving a plug sideways in a port is not a mating.
+  if (sourceAnchor.socket && targetAnchor.socket) {
+    if (sourceAnchor.socket.role === targetAnchor.socket.role) {
+      throw new Error('Socket mating needs one port and one plug.');
+    }
+    const sourcePose = worldPose(draft, source.nodeId);
+    const targetPose = worldPose(draft, target.nodeId);
+    const sourceAxis = unit(rotateVectorByQuaternion(sourcePose.rotation, sourceAnchor.axis), 'source socket axis');
+    const targetAxis = unit(rotateVectorByQuaternion(targetPose.rotation, targetAnchor.axis), 'target socket axis');
+    const delta = quaternionFromTo(sourceAxis, [-targetAxis[0], -targetAxis[1], -targetAxis[2]]);
+    const rotation = multiplyQuaternion(delta, sourcePose.rotation);
+    const offset = rotateVectorByQuaternion(rotation, sourceAnchor.position);
+    const pose: Pose = {
+      position: [to[0] - offset[0], to[1] - offset[1], to[2] - offset[2]],
+      rotation,
+    };
+    const nextPose = setWorldPose(draft, source.nodeId, pose);
+    return {
+      nodeId: source.nodeId,
+      anchorId: source.anchorId,
+      target,
+      from,
+      to,
+      position: nextPose.position,
+      rotation: nextPose.rotation,
+    };
+  }
 
   const world = worldPose(draft, source.nodeId).position;
   const next: Vec3 = [
@@ -143,4 +196,31 @@ export function snapAnchor(
 
   const position = setWorldPosition(draft, source.nodeId, next);
   return { nodeId: source.nodeId, anchorId: source.anchorId, target, from, to, position };
+}
+
+function unit(vector: Vec3, label: string): Vec3 {
+  const length = Math.hypot(...vector);
+  if (length < 1e-9) throw new Error(`${label} is zero.`);
+  return [vector[0] / length, vector[1] / length, vector[2] / length];
+}
+
+/** Shortest-arc rotation from one unit vector to another, as a quaternion. */
+function quaternionFromTo(from: Vec3, to: Vec3): Quat {
+  const dot = Math.max(-1, Math.min(1, from[0] * to[0] + from[1] * to[1] + from[2] * to[2]));
+  if (dot > 1 - 1e-12) return [0, 0, 0, 1];
+  if (dot < -1 + 1e-12) {
+    const helper: Vec3 = Math.abs(from[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const axis = unit([
+      from[1] * helper[2] - from[2] * helper[1],
+      from[2] * helper[0] - from[0] * helper[2],
+      from[0] * helper[1] - from[1] * helper[0],
+    ], 'socket axis');
+    return axisAngleToQuaternion(axis, 180);
+  }
+  const axis = unit([
+    from[1] * to[2] - from[2] * to[1],
+    from[2] * to[0] - from[0] * to[2],
+    from[0] * to[1] - from[1] * to[0],
+  ], 'socket axis');
+  return axisAngleToQuaternion(axis, (Math.acos(dot) * 180) / Math.PI);
 }

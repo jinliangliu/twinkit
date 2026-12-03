@@ -592,6 +592,23 @@ function validateAnchors(value: unknown, out: IssueCollector): void {
     if (anchor['name'] !== undefined && typeof anchor['name'] !== 'string') {
       out.add(`${path}.name`, 'invalid-string', 'name must be a string when present.');
     }
+    if (anchor['socket'] !== undefined) {
+      if (!isObject(anchor['socket'])) {
+        out.add(`${path}.socket`, 'expected-object', 'socket must be an object when present.');
+      } else {
+        const socket = anchor['socket'] as Record<string, unknown>;
+        if (typeof socket['radius'] !== 'number' || !Number.isFinite(socket['radius']) || socket['radius'] <= 0) {
+          out.add(`${path}.socket.radius`, 'invalid-number', 'socket radius must be a positive finite number of metres.');
+        }
+        if (socket['role'] !== 'port' && socket['role'] !== 'plug') {
+          out.add(`${path}.socket.role`, 'invalid-role', 'socket role must be "port" or "plug".');
+        }
+        if (socket['depth'] !== undefined
+          && (typeof socket['depth'] !== 'number' || !Number.isFinite(socket['depth']) || socket['depth'] <= 0)) {
+          out.add(`${path}.socket.depth`, 'invalid-number', 'socket depth must be a positive finite number of metres when present.');
+        }
+      }
+    }
   }
 }
 

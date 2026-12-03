@@ -28,8 +28,8 @@ flowchart LR
     F --> D
 ```
 
-1. **Asset pipeline** — parse STEP, extract the assembly tree, triangulate, then compress with Draco/KTX2. Connection sockets are not extracted yet.
-2. **Studio** — place parts in the browser, configure joint constraints and signal bindings. Placement is numeric or by dragging the selected part on a horizontal plane; socket snapping comes with sockets in the manifest.
+1. **Asset pipeline** — parse STEP, extract the assembly tree, triangulate, then compress with Draco/KTX2. Connection sockets can be authored in the manifest; automatic extraction needs a CAD kernel.
+2. **Studio** — place parts in the browser, configure joint constraints and signal bindings. Placement is numeric or by dragging the selected part on a horizontal plane; snapping to a socket pair also aligns the plug to the port axis.
 3. **Publishing** — emit and version only the assembly definition. Binary assets are referenced, never regenerated.
 4. **Runtime** — load the definition and assets, drive joints from telemetry, and send user actions through a guarded backend.
 

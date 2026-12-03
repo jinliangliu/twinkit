@@ -468,7 +468,8 @@ export class StudioStore {
 
   /**
    * Place a part so one of its anchors meets an anchor on another part.
-   * Undoable like any other edit; rotation is untouched by design.
+   * Undoable like any other edit. Bare anchors translate only; when both sides
+   * carry a `socket`, the plug is also rotated onto the port's axis.
    */
   snap(
     nodeId: string,

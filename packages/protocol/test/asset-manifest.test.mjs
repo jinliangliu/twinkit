@@ -96,6 +96,18 @@ test('anchors are optional and validated when present', () => {
   assert.equal(parsed.anchors.length, 2);
   assert.equal(parsed.anchors[1].derived, true);
 
+  const withSocket = clone(withAnchors);
+  withSocket.anchors[1].socket = { radius: 0.025, role: 'port' };
+  assert.deepEqual(parseAssetManifest(withSocket).anchors[1].socket, { radius: 0.025, role: 'port' });
+
+  const badSocketRadius = clone(withSocket);
+  badSocketRadius.anchors[1].socket.radius = 0;
+  assert.throws(() => parseAssetManifest(badSocketRadius), /radius/);
+
+  const badSocketRole = clone(withSocket);
+  badSocketRole.anchors[1].socket.role = 'both';
+  assert.throws(() => parseAssetManifest(badSocketRole), /role/);
+
   const zeroAxis = clone(withAnchors);
   zeroAxis.anchors[0].axis = [0, 0, 0];
   assert.throws(() => parseAssetManifest(zeroAxis), /zero vector/);

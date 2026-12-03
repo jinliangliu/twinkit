@@ -1895,6 +1895,9 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     if (!selected) return undefined;
 
     const manifests = store.state.catalog.map((entry) => entry.manifest);
+    const anchorLabel = (anchor: { name?: string; id: string; socket?: { role: string; radius: number }; derived?: boolean }): string =>
+      `${anchor.derived ? '≈ ' : ''}${anchor.name ?? anchor.id}`
+      + (anchor.socket ? ` · socket ${anchor.socket.role} r=${anchor.socket.radius} m` : '');
     const sources = anchorsOf(store.state.draft, manifests, selected.id);
     if (sources.length === 0) return undefined;
 
@@ -1911,7 +1914,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     const sourceSelect = selectInput(
       sources.map((anchor) => ({
         value: anchor.id,
-        label: `${anchor.derived ? '≈ ' : ''}${anchor.name ?? anchor.id}`,
+        label: anchorLabel(anchor),
       })),
       sources[0]?.id ?? '',
       () => {},
@@ -1920,7 +1923,10 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
     return section(
       'Snap',
-      el('p', { class: 'muted note', text: 'Place this part so two anchors meet. Rotation is kept.' }),
+      el('p', {
+        class: 'muted note',
+        text: 'Bare anchors translate only; socket anchors also align the plug to the port.',
+      }),
       field('This anchor', sourceSelect),
       field('To', targetSelect),
       el(
@@ -1933,7 +1939,11 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
             if (!nodeId || !anchorId) return;
             try {
               const result = store.snap(selected.id, sourceSelect.value, { nodeId, anchorId });
-              app.toast(`Moved ${result.nodeId} onto ${result.target.nodeId}`);
+              // A socket mate both moves and turns the part; saying "moved" alone
+              // hides the fact that its orientation changed too.
+              app.toast(result.rotation
+                ? `Mated ${result.nodeId} to ${result.target.nodeId}`
+                : `Moved ${result.nodeId} onto ${result.target.nodeId}`);
             } catch (error) {
               app.toast((error as Error).message, 'error');
             }

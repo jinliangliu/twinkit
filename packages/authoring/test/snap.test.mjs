@@ -149,3 +149,38 @@ test('a manifest without anchors is reported with what it does have', () => {
     /available: none/,
   );
 });
+
+test('socket anchors align a plug against the opposite port axis', () => {
+  const socketManifest = {
+    ...manifest,
+    anchors: [
+      { id: 'port', nodeId: 'root', name: 'Port', kind: 'mount', position: [0, 1, 0], axis: [0, 1, 0], socket: { role: 'port', radius: 0.05 } },
+      { id: 'plug', nodeId: 'root', name: 'Plug', kind: 'mount', position: [0, 1, 0], axis: [0, 1, 0], socket: { role: 'plug', radius: 0.05 } },
+    ],
+  };
+  const draft = draftWith([
+    { id: 'body', position: [0, 0, 0] },
+    { id: 'wheel', position: [1, 2, 3] },
+  ]);
+  const result = snapAnchor(
+    draft,
+    [socketManifest],
+    { nodeId: 'wheel', anchorId: 'plug' },
+    { nodeId: 'body', anchorId: 'port' },
+  );
+
+  assert.ok(result.rotation, 'socket mating reports the new rotation');
+  const landed = anchorWorldPosition(draft, [socketManifest], 'wheel', 'plug');
+  assertPoint(landed, [0, 1, 0], 'socket centres coincide');
+  const axis = (() => {
+    const q = worldPose(draft, 'wheel').rotation;
+    const [x, y, z, w] = q;
+    // q * (0,1,0) * q^-1, written out so the test does not call the code under test.
+    return [
+      2 * (x * y - w * z),
+      2 * (y * y + w * w) - 1,
+      2 * (y * z + w * x),
+    ];
+  })();
+  assertPoint(axis, [0, -1, 0], 'plug axis opposes the port axis');
+});

@@ -104,6 +104,9 @@ export function normalizeAnchors(input, sourceName = 'anchors') {
     if (!VEC3(anchor.position)) throw new Error(`${where}.position must be three finite numbers.`);
     if (!VEC3(anchor.axis)) throw new Error(`${where}.axis must be three finite numbers.`);
     if (Math.hypot(...anchor.axis) < 1e-6) throw new Error(`${where}.axis must not be zero.`);
+    const socket = anchor.socket === undefined
+      ? undefined
+      : normalizeSocket(anchor.socket, `${where}.socket`);
 
     return {
       id: anchor.id,
@@ -112,10 +115,32 @@ export function normalizeAnchors(input, sourceName = 'anchors') {
       kind: anchor.kind,
       position: anchor.position,
       axis: anchor.axis,
+      ...(socket ? { socket } : {}),
       // Authored anchors are not derived, whatever the file says.
       derived: false,
     };
   });
+}
+
+function normalizeSocket(value, where) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(`${where} must be an object.`);
+  }
+  if (typeof value.radius !== 'number' || !Number.isFinite(value.radius) || value.radius <= 0) {
+    throw new Error(`${where}.radius must be a positive finite number of metres.`);
+  }
+  if (value.role !== 'port' && value.role !== 'plug') {
+    throw new Error(`${where}.role must be "port" or "plug".`);
+  }
+  if (value.depth !== undefined
+    && (typeof value.depth !== 'number' || !Number.isFinite(value.depth) || value.depth <= 0)) {
+    throw new Error(`${where}.depth must be a positive finite number of metres when present.`);
+  }
+  return {
+    radius: value.radius,
+    role: value.role,
+    ...(value.depth !== undefined ? { depth: value.depth } : {}),
+  };
 }
 
 /**

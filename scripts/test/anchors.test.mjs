@@ -110,6 +110,20 @@ test('an authored file is checked before it can break a manifest', () => {
   assert.throws(() => normalizeAnchors([{ ...base, position: [0, 1] }]), /three finite numbers/);
   assert.throws(() => normalizeAnchors([{ ...base, axis: [0, 0, 0] }]), /must not be zero/);
   assert.throws(() => normalizeAnchors([base, base]), /declared twice/);
+
+  const socket = normalizeAnchors([{
+    ...base,
+    socket: { role: 'plug', radius: 0.04 },
+  }]);
+  assert.deepEqual(socket[0].socket, { role: 'plug', radius: 0.04 });
+  assert.throws(
+    () => normalizeAnchors([{ ...base, socket: { role: 'both', radius: 0.04 } }]),
+    /role/,
+  );
+  assert.throws(
+    () => normalizeAnchors([{ ...base, socket: { role: 'port', radius: 0 } }]),
+    /radius/,
+  );
 });
 
 test('the demo GLB produces one anchor set per part', async () => {

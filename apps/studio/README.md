@@ -39,8 +39,9 @@ authored offsets and their mesh indices; a part can be added individually or the
   still orbits, and the drop is one undo step. A revolute or prismatic joint also gets a **preview
   slider**: it poses the part in the viewport — rotating in degrees, sliding in
   metres — and is never written into the published document. Below it, **Snap** places the selected
-  part so one of its anchors meets an anchor on another part; the moved part keeps its rotation, and
-  anchors computed from geometry are marked `≈`.
+  part so one of its anchors meets an anchor on another part. Bare anchors keep the authored
+  rotation; socket anchors (port/plug) also align the plug to the opposite port axis. Anchors
+  computed from geometry are marked `≈`.
 
 **Publish** — runs `validateAssemblyDefinition` and `resolveAssets` before offering a file, which are
 the same checks the runtime runs on load. Editor-only findings stay warnings: a joint with no signal,
