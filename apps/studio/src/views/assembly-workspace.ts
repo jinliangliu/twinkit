@@ -97,6 +97,13 @@ const AXES: { value: 'x' | 'y' | 'z'; label: string; vector: Vec3 }[] = [
 
 /** Registry connection, kept in the browser: it is a deployment detail. */
 const REGISTRY_STORAGE = 'twinkit.studio.registry.v1';
+/**
+ * A write credential is not a preference. Keeping it in `sessionStorage`
+ * means it dies with the tab and is not copied into another tab or restored
+ * after a restart; it is still readable by script on this origin, so the
+ * threat model in the deployment guide remains mandatory.
+ */
+const REGISTRY_TOKEN_STORAGE = 'twinkit.studio.registry.token.v1';
 
 interface RegistryConfig {
   url: string;
@@ -132,9 +139,15 @@ function readRegistryConfig(): RegistryConfig {
     const raw = localStorage.getItem(REGISTRY_STORAGE);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<RegistryConfig>;
+      // Migrate the old shape: a token saved by an earlier build must not stay
+      // in localStorage after this one opens.
+      if (typeof parsed.token === 'string' && parsed.token.length > 0) {
+        sessionStorage.setItem(REGISTRY_TOKEN_STORAGE, parsed.token);
+        localStorage.setItem(REGISTRY_STORAGE, JSON.stringify({ url: parsed.url ?? '' }));
+      }
       return {
         url: typeof parsed.url === 'string' ? parsed.url : '',
-        token: typeof parsed.token === 'string' ? parsed.token : '',
+        token: sessionStorage.getItem(REGISTRY_TOKEN_STORAGE) ?? '',
       };
     }
   } catch {
@@ -145,7 +158,10 @@ function readRegistryConfig(): RegistryConfig {
 
 function writeRegistryConfig(config: RegistryConfig): void {
   try {
-    localStorage.setItem(REGISTRY_STORAGE, JSON.stringify(config));
+    // URL is a preference and survives a reload; the credential is not.
+    localStorage.setItem(REGISTRY_STORAGE, JSON.stringify({ url: config.url }));
+    if (config.token) sessionStorage.setItem(REGISTRY_TOKEN_STORAGE, config.token);
+    else sessionStorage.removeItem(REGISTRY_TOKEN_STORAGE);
   } catch {
     // Storage full: the connection still works for this session.
   }
@@ -2953,6 +2969,10 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       'Registry',
       field('URL', urlInput),
       field('Token', tokenInput),
+      el('p', {
+        class: 'muted note',
+        text: 'The token is kept in this tab only and is cleared when the tab closes. Use a least-privilege registry token over HTTPS.',
+      }),
       el(
         'div',
         { class: 'button-row' },

@@ -137,6 +137,24 @@ try {
   await check('发布面板显示可发布', () => assert.match(verdict, /Ready/));
   await shot('preflight');
 
+  // A registry write token must not be persisted in localStorage. It lives in
+  // sessionStorage, and the URL preference is the only value left behind.
+  const registryToken = 'ci-registry-token-not-a-real-secret';
+  const tokenInput = page.getByPlaceholder('optional bearer token');
+  await tokenInput.scrollIntoViewIfNeeded();
+  await tokenInput.fill(registryToken);
+  await tokenInput.press('Tab');
+  await page.waitForTimeout(250);
+  const storage = await page.evaluate((token) => ({
+    local: localStorage.getItem('twinkit.studio.registry.v1') ?? '',
+    session: sessionStorage.getItem('twinkit.studio.registry.token.v1') ?? '',
+    token,
+  }), registryToken);
+  await check('registry token 不落 localStorage', () => {
+    assert.equal(storage.session, storage.token);
+    assert.ok(!storage.local.includes(storage.token), storage.local);
+  });
+
   // Snap a part onto an anchor on another part, then undo it. Not every asset
   // carries anchors, so find the first node whose inspector exposes Snap.
   let snapId;

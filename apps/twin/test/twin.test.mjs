@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -302,6 +303,40 @@ test('reload swaps the definition atomically and survives a bad one', async (t) 
   assert.equal(refused.status, 422);
   assert.equal(refused.body.serving, 'tyz_station_001@1.1.0', 'the running twin is untouched');
   assert.equal((await call('/health')).body.nodes, 5);
+});
+
+test('a reload whose asset disappeared keeps the old scene', async (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'twinkit-stale-asset-'));
+  const glb = path.join(dir, 'valve.glb');
+  copyFileSync(path.join(repo, 'examples/joint-animation/valve.glb'), glb);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  let next = definition('1.0.0');
+  const { call, post } = await startTwin(
+    t,
+    async () => ({ definition: next, assets: [manifest] }),
+    { writeAccess, libraryDir: dir },
+  );
+  const before = (await call('/scene')).body;
+  assert.equal((await call('/health')).body.version, '1.0.0');
+
+  unlinkSync(glb);
+  next = definition('1.1.0');
+  const refused = await call('/reload', post({}, reloadToken));
+  assert.equal(refused.status, 422);
+  assert.match(refused.body.error.message, /valve\.glb|asset|GLB|missing|ENOENT/i);
+
+  // The failed candidate must not replace the served snapshot.
+  const health = (await call('/health')).body;
+  assert.equal(health.version, '1.0.0');
+  assert.equal((await call('/scene')).body.sceneId, before.sceneId);
+
+  copyFileSync(path.join(repo, 'examples/joint-animation/valve.glb'), glb);
+  const reloaded = await call('/reload', post({}, reloadToken));
+  assert.equal(reloaded.status, 200);
+  assert.equal(reloaded.body.version, '1.1.0');
+  assert.equal((await call('/health')).body.version, '1.1.0');
+  assert.notEqual((await call('/scene')).body.sceneId, before.sceneId);
 });
 
 test('a slow reload does not expose a candidate or let another reload overtake it', async (t) => {

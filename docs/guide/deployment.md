@@ -166,6 +166,16 @@ rebuilding.
   transport, never over the network via plain HTTP. The reference nginx Twin path denies writes;
   a gateway or operator uses a separate internal channel. The Twin never sends commands to equipment.
 - Bodies are capped (2 MiB for definitions, 256 KiB for frames) and parsed as JSON only.
+- Studio keeps the registry **URL** in `localStorage` and its optional write **token** in
+  `sessionStorage`. The token dies with the tab, is not copied to new tabs, and is removed from the
+  old localStorage entry when an earlier build's configuration is opened.
+- That is containment, not protection from XSS: any script running on the Studio origin can read
+  `sessionStorage` and use the token. Treat the Studio origin as trusted code only: serve it over
+  HTTPS, keep the registry on the same origin or a tightly scoped CORS origin, avoid third-party
+  scripts and `unsafe-inline`, and use a least-privilege token that can be rotated. A compromised
+  browser, extension, or machine is outside this model. For higher assurance, move publishing behind
+  a backend-for-frontend and issue short-lived, per-user credentials; do not put a long-lived registry
+  token in any browser storage.
 - Placement is deployment configuration, never a document field. Set `TWINKIT_SITE` to a JSON WGS84
   origin (`latitude`, `longitude`, `height`, optional `heading` as a bearing) to place this twin on the
   Earth; `GET /geo` then serves the column-major `sceneToEcef` / `ecefToScene` matrices. Left unset,
