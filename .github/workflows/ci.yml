@@ -87,3 +87,36 @@ jobs:
         run: node scripts/test/studio-interactions.browser.mjs
       - name: Renderer and asset-failure matrix
         run: node scripts/test/renderer-matrix.browser.mjs
+
+  # The Windows runner carries Edge; this exercises the branded channel without
+  # downloading a second browser. It is deliberately separate from the Linux
+  # Chromium job so a driver difference is attributable.
+  browser-edge:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PLAYWRIGHT_CHANNEL: msedge
+      ALLOW_GPU_FALLBACK: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @twinkit/viewport... build
+      - run: pnpm --filter @twinkit/studio... build
+      - name: Pressure and flow compute in Edge
+        run: |
+          node scripts/test/pressure-webgpu.browser.mjs
+          node scripts/test/flow-webgpu.browser.mjs
+      - name: Studio interactions in Edge
+        run: node scripts/test/studio-interactions.browser.mjs
+      - name: Renderer matrix in Edge
+        run: node scripts/test/renderer-matrix.browser.mjs

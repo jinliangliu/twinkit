@@ -11,18 +11,20 @@ import { chromium } from 'playwright-core';
 
 const WINDOWS_EDGE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 
-export function launchBrowser() {
+export function launchBrowser(options = {}) {
   const executablePath = process.env.PLAYWRIGHT_EXECUTABLE_PATH
     ?? (process.platform === 'win32' && existsSync(WINDOWS_EDGE) ? WINDOWS_EDGE : undefined);
   const channel = process.env.PLAYWRIGHT_CHANNEL;
+  const args = [
+    '--enable-unsafe-webgpu',
+    '--enable-unsafe-swiftshader',
+    '--use-gl=angle',
+    '--use-angle=swiftshader',
+    ...(options.args ?? []),
+  ];
   return chromium.launch({
     headless: true,
-    ...(executablePath ? { executablePath } : channel ? { channel } : {}),
-    args: [
-      '--enable-unsafe-webgpu',
-      '--enable-unsafe-swiftshader',
-      '--use-gl=angle',
-      '--use-angle=swiftshader',
-    ],
+    ...(channel ? { channel } : executablePath ? { executablePath } : {}),
+    args,
   });
 }

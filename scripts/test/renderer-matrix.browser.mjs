@@ -127,6 +127,49 @@ try {
   await shot(missing, 'missing-asset');
   await failing.close();
 
+  // A GPU process that cannot create either adapter must leave a readable
+  // error state, not a blank stage. Disabling hardware and the software
+  // rasterizer is the closest deterministic stand-in for that failure.
+  const degraded = await launchBrowser({ args: ['--disable-gpu', '--disable-software-rasterizer'] });
+  try {
+    const context = await degraded.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+    await context.addInitScript(() => localStorage.clear());
+    const page = await context.newPage();
+    page.setDefaultTimeout(30000);
+    page.on('pageerror', (error) => pageErrors.push(String(error).slice(0, 300)));
+    await page.goto(`${studio}/#/assets`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.asset-card');
+    await page.evaluate(() => {
+      [...document.querySelectorAll('button')].find((button) => button.textContent?.includes('Start blank'))?.click();
+    });
+    await page.waitForFunction(() => location.hash === '#/assembly');
+    await page.evaluate(() => { location.hash = '#/assets'; });
+    await page.waitForSelector('.asset-card');
+    await page.evaluate(() => {
+      [...document.querySelectorAll('.asset-card')]
+        .find((card) => card.textContent?.includes('Pressure Regulation Skid'))?.click();
+    });
+    await page.waitForSelector('.parts-filter .input');
+    await page.evaluate(() => {
+      [...document.querySelectorAll('button')].find((button) => button.textContent?.includes('Add all'))?.click();
+    });
+    await page.waitForFunction(
+      () => document.querySelector('.stage-error') !== null || Boolean(document.querySelector('.status-backend')?.textContent?.trim()),
+      null,
+      { timeout: 30000 },
+    );
+    const error = await page.locator('.stage-error').allInnerTexts();
+    const backend = await page.locator('.status-backend').allInnerTexts();
+    await check('GPU 不可用时给出错误态或回退', () => {
+      const visible = [...error, ...backend].join(' | ');
+      assert.match(visible, /Renderer unavailable|WebGL2|WebGPU/i);
+    });
+    await shot(page, 'gpu-unavailable');
+    await context.close();
+  } finally {
+    await degraded.close();
+  }
+
   await check('页面无未捕获异常', () => assert.deepEqual(pageErrors, []));
 } finally {
   await writeFile(path.join(out, 'results.json'), JSON.stringify({ round, studio, results, pageErrors }, null, 2));
