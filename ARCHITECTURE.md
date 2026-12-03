@@ -49,7 +49,7 @@ twinkit/
 ├── examples/          # reference assemblies, e.g. single valve
 ├── scripts/           # STEP -> GLB pipeline, mock telemetry gateway
 ├── docs/              # VitePress documentation site
-├── docker-compose.yml # local PostgreSQL + Redis
+├── docker-compose.yml # local development PostgreSQL
 └── README.md
 ```
 
@@ -312,4 +312,4 @@ without a PLC, a broker or a cloud account. It accepts no commands.
 
 ## 12. Local infrastructure
 
-`docker-compose.yml` starts development-only PostgreSQL 16 and Redis 7. Default credentials are for local development and must not be reused in any deployed environment.
+`docker-compose.yml` starts a development-only PostgreSQL 16 on loopback. Default credentials are for local development and must not be reused in any deployed environment. The deployable stack — registry, twin, web and their wiring — is a separate file, `deploy/docker/compose.yml`, so that a convenience database on someone's laptop and a hardened deployment cannot be confused for one another.

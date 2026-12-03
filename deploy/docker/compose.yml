@@ -1,0 +1,168 @@
+# TwinKit as containers, for a host that runs this instead of the systemd units.
+#
+#   cd deploy/docker
+#   cp env.example .env && chmod 600 .env    # set REGISTRY_TOKEN + POSTGRES_PASSWORD
+#   docker compose up -d --build --wait
+#
+# Same ports as the bare-metal deployment, so the host nginx ingress does not
+# care which one is running:
+#
+#   postgres  127.0.0.1:5432 (dev) / 5434 (host)
+#   registry  127.0.0.1:8790     -> /twinkit/api/registry/
+#   twin      127.0.0.1:8791     -> /twinkit/api/twin/
+#   web       127.0.0.1:8792     -> /twinkit/ (studio, viewer, GLBs)
+#
+# Nothing is published on a public interface: nginx is the only way in, exactly
+# like the units. On the shared hosting box the Postgres port is also the
+# interlock — if the old `twinkit-postgres` container still runs, `up` fails
+# here instead of two processes sharing one data directory.
+
+name: twinkit
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: twinkit
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/docker/.env}
+      POSTGRES_DB: twinkit
+    ports:
+      - "127.0.0.1:${TWINKIT_PG_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U twinkit -d twinkit"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    security_opt: ["no-new-privileges:true"]
+
+  registry:
+    build:
+      # The Dockerfiles need the whole workspace: the lockfile resolves every
+      # member and each package's tsconfig extends the repository root.
+      context: ../..
+      dockerfile: deploy/docker/server.Dockerfile
+    image: twinkit/server:local
+    restart: unless-stopped
+    command:
+      - registry.mjs
+      - --port
+      - "8790"
+      # 0.0.0.0 inside the container; the published mapping is loopback-only.
+      - --host
+      - 0.0.0.0
+      - --store
+      - postgres
+      - --schema
+      - /app/sql/schema.sql
+      # Idempotent (CREATE TABLE IF NOT EXISTS): a wiped database heals on
+      # restart instead of serving 500s. --seed only acts on an empty one, so
+      # pointing it at the existing volume changes nothing.
+      - --migrate
+      - --seed
+      - ${TWINKIT_SEED:-/app/seed/Assembly_Definition.json}
+    environment:
+      DATABASE_URL: postgres://twinkit:${POSTGRES_PASSWORD:?}@postgres:5432/twinkit
+      REGISTRY_TOKEN: ${REGISTRY_TOKEN:?set REGISTRY_TOKEN in deploy/docker/.env}
+    ports:
+      - "127.0.0.1:8790:8790"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - fetch('http://127.0.0.1:8790/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    # Neither service writes to disk: logs go to stdout, state to Postgres or
+    # memory. A read-only root is therefore not something they can trip over.
+    read_only: true
+    tmpfs: ["/tmp"]
+    security_opt: ["no-new-privileges:true"]
+
+  twin:
+    image: twinkit/server:local
+    restart: unless-stopped
+    command:
+      - twin.mjs
+      - --port
+      - "8791"
+      - --host
+      - 0.0.0.0
+      - --registry
+      - http://registry:8790
+      - --assembly
+      - ${TWINKIT_ASSEMBLY:-tyz_station_001}
+      # Assets are data, not code: the library is mounted, so a new conversion
+      # does not need a new image.
+      - --library
+      - /srv/library/catalog.json
+    environment:
+      REGISTRY_TOKEN: ${REGISTRY_TOKEN:?}
+    # Optional Twin settings (write tokens, TWINKIT_SITE) travel through the
+    # same file, so leaving them commented keeps every write route disabled.
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - "127.0.0.1:8791:8791"
+    volumes:
+      - ${TWINKIT_LIBRARY:-../../library}:/srv/library:ro
+    depends_on:
+      registry:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - fetch('http://127.0.0.1:8791/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    read_only: true
+    tmpfs: ["/tmp"]
+    security_opt: ["no-new-privileges:true"]
+
+  web:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/web.Dockerfile
+    image: twinkit/web:local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${TWINKIT_WEB_PORT:-8792}:80"
+    volumes:
+      # Mounted, not copied: the same catalog the twin reads. The image ships
+      # only the example library, so an empty mount is an operator error worth
+      # seeing (catalog.json 404s) rather than a silent fallback to demo data.
+      - ${TWINKIT_LIBRARY:-../../library}:/usr/share/nginx/html/twinkit/library:ro
+    depends_on:
+      - twin
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  pgdata:
+    # The bare-metal installer uses the same volume name, so migrating is
+    # "stop the old container, compose up" rather than a dump and restore.
+    # Two Postgres processes on one data directory corrupt it; the published
+    # port is what prevents both from running at once.
+    name: ${TWINKIT_PG_VOLUME:-twinkit-dev-pgdata}

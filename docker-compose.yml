@@ -1,37 +1,37 @@
+# Development database for running the registry locally.
+#
+#   docker compose up -d postgres
+#   DATABASE_URL=postgres://twinkit:twinkit_dev@127.0.0.1:5432/twinkit pnpm registry
+#
+# This is deliberately *only* Postgres. The deployable stack — registry, twin,
+# web and their network wiring — lives in deploy/docker/compose.yml, where the
+# hardening (read-only filesystems, loopback-only publishing, required secrets)
+# belongs. Keeping this file small is what lets it start with no configuration.
+#
+# The container and volume names are prefixed `twinkit-dev` on purpose: the
+# production container is also called `twinkit-postgres`, and a dev file that
+# claimed the same name would either collide on a host or, worse, start quietly
+# next to it. Ports are bound to loopback so no development database is ever
+# reachable from the network.
+
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: twinkit-postgres
+    container_name: twinkit-dev-postgres
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-twinkit}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-twinkit_dev}
       POSTGRES_DB: ${POSTGRES_DB:-twinkit}
     ports:
-      - '5432:5432'
+      - '127.0.0.1:${POSTGRES_PORT:-5432}:5432'
     volumes:
-      - postgres-data:/var/lib/postgresql/data
+      - twinkit-dev-pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-twinkit}']
       interval: 10s
       timeout: 5s
       retries: 5
 
-  redis:
-    image: redis:7-alpine
-    container_name: twinkit-redis
-    restart: unless-stopped
-    command: ['redis-server', '--requirepass', '${REDIS_PASSWORD:-twinkit_dev}']
-    ports:
-      - '6379:6379'
-    volumes:
-      - redis-data:/data
-    healthcheck:
-      test: ['CMD', 'redis-cli', '-a', '${REDIS_PASSWORD:-twinkit_dev}', 'ping']
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
 volumes:
-  postgres-data:
-  redis-data:
+  twinkit-dev-pgdata:

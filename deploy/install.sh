@@ -107,7 +107,15 @@ sleep 2
 
 # --- 5. gateway -------------------------------------------------------------
 say "installing nginx site"
-install -m 644 "$HERE/nginx/twinkit.conf" /etc/nginx/sites-available/twinkit
+# The API rules are one file included by both site variants. Installing it first
+# means `nginx -t` cannot pass on a site whose include is missing.
+install -d -m 755 /etc/nginx/snippets
+install -m 644 "$HERE/nginx/twinkit-api.conf" /etc/nginx/snippets/twinkit-api.conf
+# Static files come from disk here. On a host that runs the compose stack
+# instead, point TWINKIT_SITE_FILE at the variant that proxies to the web
+# container — the API half is identical either way.
+SITE_FILE="${TWINKIT_SITE_FILE:-$HERE/nginx/twinkit.conf}"
+install -m 644 "$SITE_FILE" /etc/nginx/sites-available/twinkit
 ln -sfn /etc/nginx/sites-available/twinkit /etc/nginx/sites-enabled/twinkit
 nginx -t
 systemctl reload nginx

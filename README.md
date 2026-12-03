@@ -55,7 +55,7 @@ twinkit/
 ├── scripts/           # STEP -> Draco GLB pipeline, mock telemetry gateway
 ├── docs/              # VitePress documentation site
 ├── deploy/            # reference deployment: systemd units, nginx block, install.sh
-├── docker-compose.yml # local PostgreSQL (+ Redis) for the registry
+├── docker-compose.yml # local development PostgreSQL for the registry
 └── README.md
 ```
 

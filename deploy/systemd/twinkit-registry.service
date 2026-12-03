@@ -1,6 +1,6 @@
 [Unit]
 Description=TwinKit registry — assembly definitions and immutable versions
-Documentation=https://github.com/twinkit/twinkit
+Documentation=https://github.com/jinliangliu/twinkit
 After=network-online.target docker.service
 Wants=network-online.target
 

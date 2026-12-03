@@ -1,6 +1,6 @@
 [Unit]
 Description=TwinKit twin — serves the active assembly version and applies telemetry
-Documentation=https://github.com/twinkit/twinkit
+Documentation=https://github.com/jinliangliu/twinkit
 After=network-online.target twinkit-registry.service
 Wants=network-online.target twinkit-registry.service
 

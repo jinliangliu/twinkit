@@ -4,6 +4,17 @@ This is how TwinKit runs on a single Linux host behind nginx. It is the
 configuration described in [the deployment guide](../docs/guide/deployment.md),
 checked in so the running system and the repository cannot drift.
 
+There are two ways to run it, with the same URLs and the same loopback ports:
+
+- **Bare metal** — this folder: `/opt/twinkit/node`, systemd units, static files
+  from disk under `/opt/twinkit/www`. Described below.
+- **Containers** — [`docker/compose.yml`](docker/compose.yml) with the
+  Dockerfiles beside it. Same components, same ports, declared runtime.
+
+Both share `nginx/twinkit-api.conf`: the registry, conversion-queue and
+read-only-Twin rules live in one included file, so the two modes cannot diverge
+in how the API is exposed. Pick one per host; they would collide on 8790/8791.
+
 The live instance built from this folder:
 
 | URL | What |
@@ -59,11 +70,11 @@ pnpm --filter @twinkit/studio build
 pnpm --filter @twinkit/viewer build
 
 # 2. bundle the server apps: one file each, no node_modules to ship
-pnpm dlx esbuild apps/registry/dist/main.js --bundle --platform=node \
+pnpm dlx esbuild@0.21.5 apps/registry/dist/main.js --bundle --platform=node \
   --format=esm --target=node22 --external:pg --outfile=dist/registry.mjs
-pnpm dlx esbuild apps/twin/dist/main.js --bundle --platform=node \
+pnpm dlx esbuild@0.21.5 apps/twin/dist/main.js --bundle --platform=node \
   --format=esm --target=node22 --outfile=dist/twin.mjs
-pnpm dlx esbuild packages/registry/scripts/smoke.mjs --bundle --platform=node \
+pnpm dlx esbuild@0.21.5 packages/registry/scripts/smoke.mjs --bundle --platform=node \
   --format=esm --target=node22 --external:pg --outfile=dist/smoke.mjs
 
 # 3. copy the same tree the units expect, then run the installer

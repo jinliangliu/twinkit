@@ -131,3 +131,74 @@ jobs:
         run: node scripts/test/studio-interactions.browser.mjs
       - name: Renderer matrix in Edge
         run: node scripts/test/renderer-matrix.browser.mjs
+
+  # The authoring workstation has no Docker daemon, so this job is the only
+  # place deploy/docker/*.Dockerfile is actually executed. It builds both
+  # images and then *runs* the stack: an image that builds but cannot serve
+  # /health, /twinkit/ or a 404 for a missing GLB is not a working image.
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build server image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/server.Dockerfile
+          push: false
+          load: true
+          tags: twinkit/server:local
+          cache-from: type=gha,scope=server
+          cache-to: type=gha,mode=max,scope=server
+
+      - name: Build web image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/web.Dockerfile
+          push: false
+          load: true
+          tags: twinkit/web:local
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
+
+      - name: Start the stack and probe it
+        run: |
+          # An asset library the twin and the web container can both mount. The
+          # committed example is enough; it proves the mount and the catalog
+          # path, which is where this stack actually breaks.
+          node scripts/build-studio-library.js --out ./library
+          printf 'POSTGRES_PASSWORD=ci_password\nREGISTRY_TOKEN=ci_registry_token\n' > deploy/docker/.env
+          docker compose -f deploy/docker/compose.yml up -d --no-build --wait
+
+          curl -fsS http://127.0.0.1:8790/health > /dev/null
+          curl -fsS http://127.0.0.1:8791/health > /dev/null
+          curl -fsS http://127.0.0.1:8792/healthz > /dev/null
+          curl -fsS http://127.0.0.1:8792/twinkit/ | grep -q '<div id="app"'
+          curl -fsS http://127.0.0.1:8792/twinkit/viewer/ | grep -q '<div id="app"'
+
+          # The library is mounted, not baked in. If the mount is wrong this
+          # answers 404 while every health check above still passes.
+          node -e "
+            const response = await fetch('http://127.0.0.1:8792/twinkit/library/catalog.json');
+            if (!response.ok) throw new Error('catalog.json answered ' + response.status);
+            const catalog = await response.json();
+            if (!Array.isArray(catalog) || catalog.length === 0) throw new Error('catalog is empty');
+            console.log('library served:', catalog.length, 'asset(s)');
+          "
+
+          # A missing data file must be a 404, never the SPA shell with a 200.
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8792/twinkit/library/glb/__missing__.glb)
+          test "$code" = "404" || { echo "missing GLB answered $code, expected 404"; exit 1; }
+
+      - name: Container logs
+        if: failure()
+        run: docker compose -f deploy/docker/compose.yml logs --no-color
+
+      - name: Tear down
+        if: always()
+        run: docker compose -f deploy/docker/compose.yml down -v

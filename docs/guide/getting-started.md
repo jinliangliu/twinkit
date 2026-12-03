@@ -45,15 +45,15 @@ pnpm --filter @twinkit/example-joint-animation dev
 
 The converter writes `model.glb` and `asset.manifest.json`; see the [asset pipeline](./asset-pipeline) for flags, guarantees and measured results.
 
-Start local infrastructure:
+Start the development database:
 
 ```bash
-cp .env.example .env
-docker compose up -d
+docker compose up -d postgres
 ```
 
-The defaults in `.env.example` are development-only. Never reuse them in a deployed environment. The
-registry applies its schema with `pnpm registry -- --migrate` once `DATABASE_URL` is set.
+The defaults are development-only (loopback-bound, password `twinkit_dev`). Never reuse them in a
+deployed environment. The registry applies its schema with `pnpm registry -- --migrate` once
+`DATABASE_URL` is set.
 
 ## Next step
 

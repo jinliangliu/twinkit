@@ -17,6 +17,20 @@ pnpm twin -- --port 8791 --registry http://127.0.0.1:8790 \
 
 Then point Studio's **Registry** panel at `http://127.0.0.1:8790` and press **Publish**.
 
+## Reference deployments
+
+`deploy/` holds two, with the same URLs and the same loopback ports:
+
+- **Bare metal** — a host-local Node, two systemd units, static files from disk,
+  installed by `deploy/install.sh`.
+- **Containers** — four services (Postgres, registry, twin, web) from
+  [`deploy/docker/`](https://github.com/jinliangliu/twinkit/blob/main/deploy/docker/README.md),
+  started with `docker compose up -d --build`.
+
+They share `deploy/nginx/twinkit-api.conf`, which owns the registry, conversion
+queue and read-only-Twin rules, so the security posture of the API cannot
+diverge between them. Pick one per host: both publish 8790 and 8791.
+
 ## What a version is
 
 A publish is one immutable document:

@@ -66,7 +66,7 @@ twinkit/
 ├── scripts/           # STEP -> Draco GLB pipeline, mock telemetry gateway
 ├── docs/              # VitePress documentation site
 ├── deploy/            # reference deployment: systemd units, nginx block, install.sh
-├── docker-compose.yml # local PostgreSQL (+ Redis) for the registry
+├── docker-compose.yml # local development PostgreSQL for the registry
 └── README.md
 ```
 
@@ -325,15 +325,15 @@ pnpm --filter @twinkit/example-joint-animation dev
 
 The converter writes `model.glb` and `asset.manifest.json`; see the [asset pipeline](./asset-pipeline) for flags, guarantees and measured results.
 
-Start local infrastructure:
+Start the development database:
 
 ```bash
-cp .env.example .env
-docker compose up -d
+docker compose up -d postgres
 ```
 
-The defaults in `.env.example` are development-only. Never reuse them in a deployed environment. The
-registry applies its schema with `pnpm registry -- --migrate` once `DATABASE_URL` is set.
+The defaults are development-only (loopback-bound, password `twinkit_dev`). Never reuse them in a
+deployed environment. The registry applies its schema with `pnpm registry -- --migrate` once
+`DATABASE_URL` is set.
 
 ## Next step
 
@@ -1000,6 +1000,20 @@ pnpm twin -- --port 8791 --registry http://127.0.0.1:8790 \
 
 Then point Studio's **Registry** panel at `http://127.0.0.1:8790` and press **Publish**.
 
+## Reference deployments
+
+`deploy/` holds two, with the same URLs and the same loopback ports:
+
+- **Bare metal** — a host-local Node, two systemd units, static files from disk,
+  installed by `deploy/install.sh`.
+- **Containers** — four services (Postgres, registry, twin, web) from
+  [`deploy/docker/`](https://github.com/jinliangliu/twinkit/blob/main/deploy/docker/README.md),
+  started with `docker compose up -d --build`.
+
+They share `deploy/nginx/twinkit-api.conf`, which owns the registry, conversion
+queue and read-only-Twin rules, so the security posture of the API cannot
+diverge between them. Pick one per host: both publish 8790 and 8791.
+
 ## What a version is
 
 A publish is one immutable document:
@@ -1536,7 +1550,7 @@ twinkit/
 ├── examples/          # reference assemblies, e.g. single valve
 ├── scripts/           # STEP -> GLB pipeline, mock telemetry gateway
 ├── docs/              # VitePress documentation site
-├── docker-compose.yml # local PostgreSQL + Redis
+├── docker-compose.yml # local development PostgreSQL
 └── README.md
 ```
 
@@ -1799,7 +1813,7 @@ without a PLC, a broker or a cloud account. It accepts no commands.
 
 ## 12. Local infrastructure
 
-`docker-compose.yml` starts development-only PostgreSQL 16 and Redis 7. Default credentials are for local development and must not be reused in any deployed environment.
+`docker-compose.yml` starts a development-only PostgreSQL 16 on loopback. Default credentials are for local development and must not be reused in any deployed environment. The deployable stack — registry, twin, web and their wiring — is a separate file, `deploy/docker/compose.yml`, so that a convenience database on someone's laptop and a hardened deployment cannot be confused for one another.
 
 
 ---
