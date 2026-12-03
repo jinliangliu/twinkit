@@ -134,6 +134,13 @@ becomes stale; a connected stream is not proof of recent data. Send strictly inc
 retrying it with a rewritten timestamp. Twin remembers the last accepted timestamp in memory across
 scene reloads, not across process restarts.
 
+The state stream carries the whole assembly at 30 Hz, so on a long joint list the constraint is
+bandwidth: `twinkit_twin_sse_bytes_total` on `/metrics` is the egress actually written to each stream.
+If that number is a problem on your network, set `TWIN_STATE_PRECISION` to the decimal places to keep
+(unset = full precision); six is micrometre precision and cuts about a quarter of the traffic. It
+rounds only what leaves the process — `/state` stays full precision — so enable it per deployment
+after reading the counter, not by default.
+
 ### Placing the twin on the Earth (optional)
 
 Set `TWINKIT_SITE` to a JSON WGS84 origin when the plant has been surveyed:

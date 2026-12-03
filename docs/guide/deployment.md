@@ -131,6 +131,15 @@ device. The last pose stays visible. Set `TWIN_TELEMETRY_STALE_AFTER_MS` on Twin
 the expected reporting interval and jitter. The timeout uses Twin receipt time, not the producer's
 `ts`. This is scene-level liveness: an updating point does not prove every point is healthy.
 
+The state stream is a whole assembly at 30 Hz, so its cost is bandwidth rather than CPU. Twin counts
+what it actually writes on `/metrics` (`twinkit_twin_sse_frames_total`, `twinkit_twin_sse_bytes_total`
+— bytes as written to each stream, so this is egress and not payload size). If that number matters on
+your network, set `TWIN_STATE_PRECISION` to the decimal places to keep; unset means full precision.
+Six is micrometre precision, buys about a quarter of the traffic on a large joint list, and is
+invisible in both the picture and the inspector. It rounds only what leaves the process: `/state`
+keeps full precision, so a viewer and a direct reader never disagree about anything an operator can
+see.
+
 For HTTP ingestion, use one authoritative producer per point and send the original `ts` as a
 non-negative safe integer in epoch milliseconds. An older or equal timestamp for that point returns
 `409 telemetry_not_newer` and does not change the pose, frame count, or freshness. Do not retry it

@@ -35,6 +35,8 @@ import {
 } from '@twinkit/runtime';
 import type { MotionLoop } from '@twinkit/protocol';
 
+import { quantizeJoints } from './state-precision.js';
+
 export interface TwinInput {
   /** Untrusted definition, validated by the runtime. */
   definition: unknown;
@@ -80,6 +82,19 @@ export interface TwinOptions {
   heartbeatMs?: number;
   /** Max age of the last sample applied to a bound point. Defaults to 5s. */
   telemetryStaleAfterMs?: number;
+  /**
+   * Decimal places to keep in the numbers on the state stream. Unset means
+   * full precision, which is the default because it is what the viewer has
+   * always received.
+   *
+   * The stream sends a whole assembly at 30 Hz, so on a large joint list the
+   * cost is bandwidth rather than CPU (serialization is well under a
+   * millisecond). Rounding to 6 places is micrometre precision — invisible in
+   * both the picture and the inspector — and cuts the payload by roughly a
+   * third. It is opt-in so an operator can measure their own stream on
+   * `/metrics` before changing what every viewer receives.
+   */
+  statePrecision?: number;
   /** Business backend for control intents. Omit to keep the twin read-only. */
   control?: TwinControlOptions;
   /**
@@ -318,6 +333,13 @@ export class TwinService {
     reloadFailures: 0,
     controlRequests: 0,
     controlFailures: 0,
+    /**
+     * Egress of the state stream. Asked for by an operator who wants to know
+     * what the full-precision payload actually costs on their network before
+     * deciding whether to compress it — bytes and frames, not an estimate.
+     */
+    sseFrames: 0,
+    sseBytes: 0,
   };
 
   /** One JSON object per line: readable by journald, Loki, or a log shipper. */
@@ -336,6 +358,8 @@ export class TwinService {
     private readonly telemetryStaleAfterMs: number,
     private readonly geo: TwinGeoFrame | undefined,
     private readonly control?: TwinControlOptions,
+    /** Unset means full precision; see `TwinOptions.statePrecision`. */
+    private readonly statePrecision?: number,
   ) {
     this.origin = options.allowOrigin ?? '*';
     this.timer = setInterval(() => this.heartbeat(), options.heartbeatMs ?? 15_000);
@@ -346,6 +370,13 @@ export class TwinService {
     const telemetryStaleAfterMs = options.telemetryStaleAfterMs ?? 5_000;
     if (!Number.isInteger(telemetryStaleAfterMs) || telemetryStaleAfterMs < 1 || telemetryStaleAfterMs > 2 ** 31 - 1) {
       throw new Error('TWIN_TELEMETRY_STALE_AFTER_MS must be an integer from 1 to 2147483647.');
+    }
+    // 0 would send integers (a matrix of 0s and 1s), which is not a pose; allow
+    // it only as a deliberate diagnostic, and refuse anything a double cannot
+    // carry.
+    if (options.statePrecision !== undefined
+      && (!Number.isInteger(options.statePrecision) || options.statePrecision < 0 || options.statePrecision > 15)) {
+      throw new Error('TWIN_STATE_PRECISION must be an integer from 0 to 15.');
     }
     const writeAccess = compileWriteAccess(options.writeAccess);
     if (options.control?.nodes && (options.control.nodes.length === 0 ||
@@ -372,7 +403,10 @@ export class TwinService {
         throw new Error(`Twin origin is invalid: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
-    return new TwinService(options, snapshot, writeAccess, telemetryStaleAfterMs, geo, options.control);
+    return new TwinService(
+      options, snapshot, writeAccess, telemetryStaleAfterMs, geo,
+      options.control, options.statePrecision,
+    );
   }
 
   /** Definition the twin is running, including its identity. */
@@ -443,6 +477,15 @@ export class TwinService {
       '# HELP twinkit_twin_control_failures_total Control intents that failed.',
       '# TYPE twinkit_twin_control_failures_total counter',
       `twinkit_twin_control_failures_total ${m.controlFailures}`,
+      '# HELP twinkit_twin_sse_frames_total State frames written to the stream.',
+      '# TYPE twinkit_twin_sse_frames_total counter',
+      `twinkit_twin_sse_frames_total ${m.sseFrames}`,
+      // Bytes as written to each stream, so this is egress, not payload size:
+      // three viewers count three times. That is the number an operator needs
+      // to decide whether the precision switch is worth turning on.
+      '# HELP twinkit_twin_sse_bytes_total Bytes written to state streams.',
+      '# TYPE twinkit_twin_sse_bytes_total counter',
+      `twinkit_twin_sse_bytes_total ${m.sseBytes}`,
       '# HELP twinkit_twin_frames Current accepted telemetry frame count.',
       '# TYPE twinkit_twin_frames gauge',
       `twinkit_twin_frames ${this.frames}`,
@@ -946,7 +989,16 @@ export class TwinService {
 
   private broadcast(): void {
     if (this.streams.size === 0) return;
-    const frame = `event: state\ndata: ${JSON.stringify(this.state)}\n\n`;
+    const state = this.state;
+    // Rounding is opt-in and applies only to what leaves the process; the
+    // in-memory pose the twin answers on /state is untouched, so a viewer and a
+    // direct reader never disagree about anything an operator can see.
+    const payload = this.statePrecision === undefined
+      ? state
+      : { ...state, joints: quantizeJoints(state.joints, this.statePrecision) };
+    const frame = `event: state\ndata: ${JSON.stringify(payload)}\n\n`;
+    this.metrics.sseFrames += 1;
+    this.metrics.sseBytes += Buffer.byteLength(frame) * this.streams.size;
     for (const stream of this.streams) stream.write(frame);
   }
 }

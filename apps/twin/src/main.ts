@@ -240,6 +240,7 @@ async function main(): Promise<void> {
   // Serve asset manifests and GLBs on the same origin as the definition.
   const libraryDir = libraryPath ? path.dirname(path.resolve(libraryPath)) : undefined;
   const timeout = process.env.TWIN_TELEMETRY_STALE_AFTER_MS;
+  const precision = process.env.TWIN_STATE_PRECISION;
   const twin = await TwinService.create({
     load, writeAccess,
     ...(libraryDir ? { libraryDir } : {}),
@@ -248,6 +249,9 @@ async function main(): Promise<void> {
       ? { control: { transport: controlTransport(control), ...(control.nodes ? { nodes: control.nodes } : {}) } }
       : {}),
     ...(timeout === undefined ? {} : { telemetryStaleAfterMs: /^\d+$/.test(timeout) ? Number(timeout) : NaN }),
+    // Unset keeps full precision. A non-numeric value is passed through as NaN
+    // so startup fails loudly instead of silently serving the default.
+    ...(precision === undefined ? {} : { statePrecision: /^\d+$/.test(precision) ? Number(precision) : NaN }),
   });
   const port = Number(values.port ?? process.env.PORT ?? 8791);
   const host = values.host ?? process.env.HOST ?? '127.0.0.1';
