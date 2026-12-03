@@ -232,5 +232,7 @@ Viewer follows the resulting `sceneId` and switches automatically after the asse
   PLC connector is a separate process.
 - **No multi-tenancy.** One registry, one twin, one assembly — the token
   authenticates a writer, it does not partition data.
-- **No pruning.** Versions are immutable by design; the table grows until
-  someone archives it.
+- **No automatic pruning.** Versions are immutable by design; the table grows
+  until someone archives it. Assets are a separate question and do have a tool:
+  `pnpm gc:assets --library … --registry …` reports GLBs that no version
+  references (dry run; `--apply` deletes). It does not touch registry rows.

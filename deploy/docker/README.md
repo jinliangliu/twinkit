@@ -137,5 +137,8 @@ test. It does not push images: publishing is a deployment decision.
   host ingress is plain HTTP on a bare IP.
 - **No conversion queue.** `/twinkit/api/convert/` still expects a separate
   process with the repo and `step2glb`; it is not containerized here.
-- **No pruning.** Registry versions are immutable and the table grows until
-  someone archives it.
+- **No automatic pruning.** Registry versions are immutable and the table grows
+  until someone archives it. Unreferenced GLBs in the mounted library do have a
+  tool: `pnpm gc:assets --library … --registry http://127.0.0.1:8790` reports
+  them, and `--apply` deletes. It reports by default and never touches registry
+  rows.

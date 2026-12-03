@@ -24,6 +24,7 @@
     "mcp:http": "node packages/mcp/dist/cli.js --workspace . --http 7788",
     "llms": "node scripts/build-llms.js",
     "llms:check": "node scripts/build-llms.js --check",
+    "gc:assets": "node scripts/gc-assets.mjs",
     "demo:glb": "node scripts/make-demo-glb.js",
     "demo:asset": "node scripts/make-demo-asset.js",
     "studio:build": "pnpm --filter @twinkit/studio build",

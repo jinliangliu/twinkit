@@ -227,6 +227,37 @@ rebuilding.
 - A reload that cannot read its pinned GLB returns 422 and leaves the active scene by `sceneId`
   unchanged; the structured `reload_failed` line carries the serving label and id.
 
+## Archiving and asset garbage collection
+
+Publishing is append-only, so the registry keeps every version and the library
+keeps every GLB any of them mentions. `scripts/gc-assets.mjs` reports what
+nothing references; deleting is a separate, explicit step.
+
+```bash
+node scripts/gc-assets.mjs --library ./library --registry http://127.0.0.1:8790
+# read the report, then:
+node scripts/gc-assets.mjs --library ./library --registry http://127.0.0.1:8790 --apply
+```
+
+The rules it enforces, and why:
+
+- **Every version counts, not just the active one.** A dormant version is what a
+  rollback activates tomorrow; deleting its assets turns a working rollback into
+  a 404 discovered at the worst moment.
+- **No definitions means no plan.** An unreachable registry, a wrong id or a
+  token that silently returns nothing would make every asset look unreferenced.
+  The tool refuses to plan instead of offering to empty the library.
+- **Only `--apply` deletes**, only inside `--library`, and a file that a kept
+  entry still uses is never removed even if another catalog entry pointing at it
+  is dropped.
+- **A referenced asset that is missing from the catalog is reported as a broken
+  library**, not as garbage: exit code 1, with the asset ids named.
+
+It deliberately does **not** prune registry versions. The table is append-only
+by design, and a runtime that loaded a version yesterday has to load the same
+bytes today; how long to retain dormant versions is an operator decision, not
+something a cleanup script should infer.
+
 ## A worked example: one box, four pieces
 
 [`deploy/`](https://github.com/jinliangliu/twinkit/tree/main/deploy) holds the configuration this project
