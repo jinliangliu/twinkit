@@ -6,10 +6,14 @@
  * a headless runner exercises the same code path instead of silently dropping
  * to CPU before the first assertion.
  */
+import { existsSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 
+const WINDOWS_EDGE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
+
 export function launchBrowser() {
-  const executablePath = process.env.PLAYWRIGHT_EXECUTABLE_PATH;
+  const executablePath = process.env.PLAYWRIGHT_EXECUTABLE_PATH
+    ?? (process.platform === 'win32' && existsSync(WINDOWS_EDGE) ? WINDOWS_EDGE : undefined);
   const channel = process.env.PLAYWRIGHT_CHANNEL;
   return chromium.launch({
     headless: true,

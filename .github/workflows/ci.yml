@@ -76,9 +76,12 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @twinkit/viewport... build
+      - run: pnpm --filter @twinkit/studio... build
       - name: Install Chromium
         run: npx --yes playwright@1.52.0 install --with-deps chromium
       - name: Pressure and flow compute in a browser
         run: |
           node scripts/test/pressure-webgpu.browser.mjs
           node scripts/test/flow-webgpu.browser.mjs
+      - name: Studio interaction regression
+        run: node scripts/test/studio-interactions.browser.mjs

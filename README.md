@@ -66,6 +66,7 @@ pnpm install
 pnpm build
 pnpm test          # contract, asset resolution, joint math, GLB and runtime tests
 pnpm test:browser  # pressure + flow compute in a real browser (Chromium; WebGPU or Worker fallback)
+pnpm test:studio:browser  # Studio reparent, undo/redo, preflight, snap, export/import round trip
 
 # 1. Convert a STEP file into a web asset (Draco GLB + manifest)
 pnpm convert -- -i path/to/valve.stp -o assets/valve --asset-id lib_valve_v1 --display-name "Gate valve"
