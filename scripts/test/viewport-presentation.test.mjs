@@ -4,6 +4,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { Stage } from '../../packages/viewport/dist/stage.js';
+import { PoseCache } from '../../packages/viewport/dist/pose-cache.js';
 import { subtreeBounds } from '../../packages/viewport/dist/picking.js';
 
 // 从 viewport 解析依赖，并加载相同的 ESM 入口，避免 CJS 副本破坏 instanceof。
@@ -43,7 +44,7 @@ function geometry(id, point) {
 
 function stageFixture() {
   // 跳过构造器中的 DOM、Device 和 AnimationLoop；布局方法均使用真实实现。
-  return Object.assign(Object.create(Stage.prototype), {
+  const stage = Object.assign(Object.create(Stage.prototype), {
     root: new GroupNode({ id: 'test-root' }),
     assets: new Map(),
     groups: new Map(),
@@ -64,7 +65,17 @@ function stageFixture() {
     usePartColors: false,
     ground: { setBounds(bounds) { this.bounds = structuredClone(bounds); } },
     outline: { clear() {}, set() {} },
+    // 构造器里的字段初始化在 Object.create 下不会执行，缓存与它的数据源
+    // 必须显式补上，否则 worldBox 读的是一个不存在的缓存。
+    poses: new PoseCache(),
+    normalMatrices: new Map(),
   });
+  stage.poseSource = {
+    local: (nodeId) => stage.groups.get(nodeId)?.matrix,
+    parent: (nodeId) => stage.parentIdOf.get(nodeId),
+    bounds: (nodeId) => stage.mounted.get(nodeId)?.localBounds,
+  };
+  return stage;
 }
 
 function node(id, matrix = new Matrix4(), parentId) {
@@ -97,6 +108,8 @@ function mountedFixture() {
     });
     (stage.groups.get(entry.parentId) ?? stage.root).add(group);
   }
+  // build() 的收尾：层级与 group 矩阵都定型之后重建缓存索引。
+  stage.poses.reset(stage.poseSource, stage.groups.keys());
   stage.refreshPresentation();
   return stage;
 }

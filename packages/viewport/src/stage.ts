@@ -59,7 +59,8 @@ import { createRenderDevice, type Backend } from './device.js';
 import { partColor, partIndex, pixelScale, STAGE_CLEAR_COLOR, STAGE_LIGHTING } from './look.js';
 import { SelectionOutline } from './outline.js';
 import { SectionPlane } from './section-plane.js';
-import { projectOnScreen, rayBox, subtreeBounds, transformBox, viewRay, type WorldBox } from './picking.js';
+import { projectOnScreen, rayBox, subtreeBounds, viewRay, type WorldBox } from './picking.js';
+import { PoseCache, type PoseSource } from './pose-cache.js';
 import { StageGround } from './stage-ground.js';
 
 /**
@@ -208,6 +209,28 @@ export class Stage {
   private pivotDragStart: { x: number; y: number; point: Vec3 } | undefined;
   private pivotPreview: Vec3 | undefined;
   private disposed = false;
+  /**
+   * World matrices and boxes, cached until a pose moves.
+   *
+   * Picking runs on every pointermove, and composing each node's world matrix
+   * from its ancestors per call is `nodes × depth` matrix multiplies plus an
+   * eight-corner transform — per event, not per frame.
+   */
+  private readonly poses = new PoseCache();
+  /** What `PoseCache` reads: the live group matrices and measured bounds. */
+  private readonly poseSource: PoseSource = {
+    local: (nodeId) => this.groups.get(nodeId)?.matrix,
+    parent: (nodeId) => this.parentIdOf.get(nodeId),
+    bounds: (nodeId) => this.mounted.get(nodeId)?.localBounds,
+  };
+  /**
+   * Inverse-transpose per rendered model, keyed on the pose epoch. The camera
+   * moves every frame, so the model-view projection cannot be cached; the
+   * normal matrix only changes when the node does.
+   */
+  private readonly normalMatrices = new Map<ScenegraphNode, { epoch: number; value: number[] }>();
+  /** Boxes tested by the last `pick()`; a test can prove the pruning. */
+  private lastPickTests = 0;
 
   /** Called when the viewport itself changes the selection (a click on the canvas). */
   onSelect: ((nodeId: string | undefined) => void) | undefined;
@@ -501,6 +524,9 @@ export class Stage {
     const base = new Matrix4(localMatrix);
     this.baseLocal.set(nodeId, base);
     this.place(nodeId, base);
+    // One node moved; every ancestor chain through it is stale.
+    this.poses.invalidate();
+    this.normalMatrices.clear();
   }
 
   /** Explain when the authored scene cannot produce an internal explosion. */
@@ -522,11 +548,14 @@ export class Stage {
     return group ? [...group.matrix.toArray()] : undefined;
   }
 
+  /** World-space boxes tested by the last `pick()`, for the pruning test. */
+  get pickTests(): number {
+    return this.lastPickTests;
+  }
+
   /** Axis-aligned world box of one node, from its own geometry. */
   worldBox(nodeId: string): WorldBox | undefined {
-    const entry = this.mounted.get(nodeId);
-    if (!entry?.localBounds) return undefined;
-    return transformBox(this.worldMatrixOf(nodeId), entry.localBounds);
+    return this.poses.worldBox(nodeId, this.poseSource);
   }
 
   /** Union of the boxes of every part that is not hidden. */
@@ -870,16 +899,31 @@ export class Stage {
     if (!ray) return undefined;
 
     let best: { id: string; distance: number } | undefined;
-    for (const nodeId of this.groups.keys()) {
+    let tested = 0;
+    const consider = (nodeId: string): void => {
+      const box = this.worldBox(nodeId);
+      if (!box) return;
+      tested += 1;
+      const distance = rayBox(ray.origin, ray.direction, box.min, box.max);
+      if (distance === undefined) return;
+      if (!best || distance < best.distance) best = { id: nodeId, distance };
+    };
+    // Descend only through boxes the ray actually touches. A module's union box
+    // misses the ray, so its four hundred parts are never transformed or tested
+    // — and because the union is a superset, the winner is exactly the one the
+    // flat scan would have chosen.
+    const descend = (nodeId: string): void => {
       // The expanded set, not the explicit one: a part hidden with its module
       // must not be framed, and "Fit" would otherwise include thin air.
-      if (this.suppressedTree.has(nodeId)) continue;
-      const box = this.worldBox(nodeId);
-      if (!box) continue;
-      const distance = rayBox(ray.origin, ray.direction, box.min, box.max);
-      if (distance === undefined) continue;
-      if (!best || distance < best.distance) best = { id: nodeId, distance };
-    }
+      if (this.suppressedTree.has(nodeId)) return;
+      const union = this.poses.hierarchyBox(nodeId, this.poseSource);
+      if (!union) return;
+      if (rayBox(ray.origin, ray.direction, union.min, union.max) === undefined) return;
+      consider(nodeId);
+      for (const child of this.poses.children(nodeId)) descend(child);
+    };
+    for (const root of this.poses.roots()) descend(root);
+    this.lastPickTests = tested;
     return best?.id;
   }
 
@@ -1186,6 +1230,10 @@ export class Stage {
     // A new node list is a new hierarchy: a hidden module's subtree is whatever
     // hangs under it now, not what hung there when the eye was clicked.
     this.resolveSuppressed();
+
+    // The hierarchy and every group matrix were just replaced.
+    this.poses.reset(this.poseSource, this.groups.keys());
+    this.normalMatrices.clear();
   }
 
   /** Put every moved source node back where the file put it, and its colour back. */
@@ -1206,6 +1254,10 @@ export class Stage {
     this.baseLocal.clear();
     this.explodeOffset.clear();
     this.modelBounds = undefined;
+    // Nothing is mounted any more; a cached box would be a box of the last
+    // assembly, waiting to be returned for an id the new one happens to reuse.
+    this.poses.reset(this.poseSource, []);
+    this.normalMatrices.clear();
   }
 
   private rebuildOutline(): void {
@@ -1213,21 +1265,15 @@ export class Stage {
     this.outline.set(this.selection, source);
   }
 
-  /** Local matrices composed down the document's own parent chain. */
+  /**
+   * Local matrices composed down the document's own parent chain.
+   *
+   * A copy is returned: callers invert and transpose it, and the cached matrix
+   * must not be mutated by them.
+   */
   private worldMatrixOf(nodeId: string): Matrix4 {
-    const chain: Matrix4[] = [];
-    let current: string | undefined = nodeId;
-    const guard = new Set<string>();
-    while (current && !guard.has(current)) {
-      guard.add(current);
-      const group = this.groups.get(current);
-      if (!group) break;
-      chain.unshift(group.matrix);
-      current = this.parentIdOf.get(current);
-    }
-    const matrix = new Matrix4();
-    for (const local of chain) matrix.multiplyRight(local);
-    return matrix;
+    const matrix = this.poses.worldMatrix(nodeId, this.poseSource);
+    return matrix ? new Matrix4(matrix) : new Matrix4();
   }
 
   /**
@@ -1241,6 +1287,12 @@ export class Stage {
    */
   private refreshPresentation(): void {
     for (const [nodeId, base] of this.baseLocal) this.groups.get(nodeId)?.setMatrix(base);
+    // The matrices were just put back to the assembled pose, so every cached
+    // world box is now the *exploded* one. Reading them here would compute the
+    // new offsets from the previous separation — the drift this method exists
+    // to avoid.
+    this.poses.invalidate();
+    this.normalMatrices.clear();
 
     const boxes: WorldBox[] = [];
     const geometry = new Map<string, WorldBox>();
@@ -1291,6 +1343,10 @@ export class Stage {
   /** Apply every node's base pose plus its share of the explosion. */
   private placeAll(): void {
     for (const nodeId of this.baseLocal.keys()) this.place(nodeId, this.baseLocal.get(nodeId)!);
+    // Every node may have moved, but the hierarchy did not: one invalidation
+    // for the batch, not one per node.
+    this.poses.invalidate();
+    this.normalMatrices.clear();
     // The floor follows the explosion — a part pushed down must not go through
     // it — but not a live pose; see `setNodeMatrix`.
     this.ground.setBounds(this.visibleBounds() ?? this.modelBounds);
@@ -1704,12 +1760,24 @@ export class Stage {
     this.updateOutline(viewProjection, width, height);
 
     // glTF materials read `pbrProjection`, not a generic projection uniform.
+    const poseEpoch = this.poses.changes;
     this.root.traverse((node, { worldMatrix }) => {
       if (!(node instanceof ModelNode) || this.isHidden(node)) return;
-      const normalMatrix = worldMatrix.clone().invert().transpose().toArray();
-      normalMatrix[12] = 0;
-      normalMatrix[13] = 0;
-      normalMatrix[14] = 0;
+      // The normal matrix is the inverse transpose of the model matrix, which
+      // only changes when the node moves. Inverting a 4×4 per model per frame
+      // was the single most expensive thing in this loop.
+      const cached = this.normalMatrices.get(node);
+      let normalMatrix: number[];
+      if (cached && cached.epoch === poseEpoch) {
+        normalMatrix = cached.value;
+      } else {
+        const computed = Array.from(worldMatrix.clone().invert().transpose().toArray());
+        computed[12] = 0;
+        computed[13] = 0;
+        computed[14] = 0;
+        this.normalMatrices.set(node, { epoch: poseEpoch, value: computed });
+        normalMatrix = computed;
+      }
       node.model.shaderInputs.setProps({
         pbrProjection: {
           modelViewProjectionMatrix: viewProjection.clone().multiplyRight(worldMatrix),

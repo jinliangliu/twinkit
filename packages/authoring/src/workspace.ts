@@ -34,6 +34,14 @@ export interface WorkspaceDocument {
    * part back selected instead of leaving the inspector empty.
    */
   selectedId?: string;
+  /**
+   * Bumped on every change to `draft`. Drafts are mutated in place, so object
+   * identity says nothing about whether a derived value is still valid; this is
+   * the thing caches key on.
+   */
+  revision: number;
+  /** `dirty` is a full serialisation comparison, so it is cached per revision. */
+  dirtyCache?: { revision: number; dirty: boolean };
 }
 
 export interface WorkspaceJSON {
@@ -73,6 +81,14 @@ function nextDocumentId(existing: readonly WorkspaceDocument[]): string {
 export class Workspace {
   private readonly items: WorkspaceDocument[];
   private currentId: string;
+  /**
+   * Changes whenever anything a view could render changes: any draft, the
+   * active document, the set of documents, or a baseline (dirty marker).
+   *
+   * Monotonic on purpose. A cache keyed on it can only be wrong by being
+   * stale for one revision, never by colliding with an older state.
+   */
+  private stamp = 0;
 
   constructor(init: WorkspaceInit) {
     if (init.documents.length === 0) {
@@ -89,6 +105,7 @@ export class Workspace {
         // not know when it last left the workspace", which counts as dirty.
         baseline: item.baseline ?? fingerprint(draft),
         history: new DraftHistory(),
+        revision: 0,
       };
     });
 
@@ -134,6 +151,14 @@ export class Workspace {
     return this.items;
   }
 
+  /**
+   * Monotonic change counter for derived values (`preflight`, the dirty
+   * marker). Every mutating method bumps it; nothing else may.
+   */
+  get revision(): number {
+    return this.stamp;
+  }
+
   get activeId(): string {
     return this.currentId;
   }
@@ -157,7 +182,14 @@ export class Workspace {
   /** Per-document marker, so the switcher can mark unsaved documents. */
   isDirty(id: string): boolean {
     const document = this.items.find((item) => item.id === id);
-    return document ? fingerprint(document.draft) !== document.baseline : false;
+    if (!document) return false;
+    // Serialising the whole definition per document per keystroke was the
+    // reason a status-bar refresh cost as much as the edit that caused it.
+    const cached = document.dirtyCache;
+    if (cached && cached.revision === document.revision) return cached.dirty;
+    const dirty = fingerprint(document.draft) !== document.baseline;
+    document.dirtyCache = { revision: document.revision, dirty };
+    return dirty;
   }
 
   get canUndo(): boolean {
@@ -180,7 +212,9 @@ export class Workspace {
     if (!this.items.some((document) => document.id === id)) {
       throw new Error(`Unknown document: ${id}`);
     }
+    if (id === this.currentId) return;
     this.currentId = id;
+    this.stamp += 1;
   }
 
   /**
@@ -198,6 +232,7 @@ export class Workspace {
       draft,
       baseline: '',
       history: new DraftHistory(),
+      revision: 0,
     };
     // A hand-supplied draft still gets a unique name; the caller asked for a
     // document, not for a naming collision.
@@ -206,6 +241,7 @@ export class Workspace {
 
     this.items.push(document);
     this.currentId = document.id;
+    this.stamp += 1;
     return document;
   }
 
@@ -225,12 +261,14 @@ export class Workspace {
     if (index < 0) throw new Error(`Unknown document: ${id}`);
 
     this.items.splice(index, 1);
+    this.stamp += 1;
     if (this.items.length === 0) {
       const replacement: WorkspaceDocument = {
         id: 'doc_1',
         draft: createDraft({ assemblyId: UNTITLED }),
         baseline: '',
         history: new DraftHistory(),
+        revision: 0,
       };
       replacement.baseline = fingerprint(replacement.draft);
       this.items.push(replacement);
@@ -270,7 +308,15 @@ export class Workspace {
 
     if (fingerprint(document.draft) !== beforePrint) {
       document.history.record(label, { draft: before, selectedId: beforeSelection });
+      this.bump(document);
     }
+  }
+
+  /** One place that invalidates derived values for a document. */
+  private bump(document: WorkspaceDocument): void {
+    document.revision += 1;
+    document.dirtyCache = undefined;
+    this.stamp += 1;
   }
 
   select(nodeId: string | undefined): void {
@@ -293,6 +339,9 @@ export class Workspace {
 
   markExported(): void {
     this.active.baseline = fingerprint(this.active.draft);
+    // The draft did not change, but its dirty marker did.
+    this.active.dirtyCache = undefined;
+    this.stamp += 1;
   }
 
   /**
@@ -307,6 +356,7 @@ export class Workspace {
     document.draft = draft;
     document.selectedId = draft.nodes[0]?.id;
     document.baseline = fingerprint(draft);
+    this.bump(document);
   }
 
   /** Label of the edit that was undone, or `undefined` at the start. */
@@ -329,6 +379,7 @@ export class Workspace {
       entry.selectedId && entry.draft.nodes.some((node) => node.id === entry.selectedId)
         ? entry.selectedId
         : undefined;
+    this.bump(document);
     return entry.label;
   }
 

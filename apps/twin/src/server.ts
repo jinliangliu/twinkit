@@ -35,6 +35,7 @@ import {
 } from '@twinkit/runtime';
 import type { MotionLoop } from '@twinkit/protocol';
 
+import { FrameFanout } from './frame-fanout.js';
 import { quantizeJoints } from './state-precision.js';
 
 export interface TwinInput {
@@ -314,7 +315,11 @@ export class TwinService {
   private expiresAt: number | undefined;
   private expiryTimer: NodeJS.Timeout | undefined;
   private reloading = false;
-  private readonly streams = new Set<ServerResponse>();
+  /**
+   * Open state streams. Backpressure, coalescing and egress counters live in
+   * `FrameFanout`; this service only decides when there is a frame to send.
+   */
+  private readonly streams = new FrameFanout<ServerResponse>();
   private readonly timer: NodeJS.Timeout;
   private readonly origin: string;
   private motionPlaying = false;
@@ -333,13 +338,6 @@ export class TwinService {
     reloadFailures: 0,
     controlRequests: 0,
     controlFailures: 0,
-    /**
-     * Egress of the state stream. Asked for by an operator who wants to know
-     * what the full-precision payload actually costs on their network before
-     * deciding whether to compress it — bytes and frames, not an estimate.
-     */
-    sseFrames: 0,
-    sseBytes: 0,
   };
 
   /** One JSON object per line: readable by journald, Loki, or a log shipper. */
@@ -452,6 +450,7 @@ export class TwinService {
   /** Prometheus text format; values are process-lifetime snapshots. */
   private metricsText(): string {
     const m = this.metrics;
+    const sse = this.streams.stats;
     const lines = [
       '# HELP twinkit_twin_requests_total HTTP requests received.',
       '# TYPE twinkit_twin_requests_total counter',
@@ -477,15 +476,20 @@ export class TwinService {
       '# HELP twinkit_twin_control_failures_total Control intents that failed.',
       '# TYPE twinkit_twin_control_failures_total counter',
       `twinkit_twin_control_failures_total ${m.controlFailures}`,
-      '# HELP twinkit_twin_sse_frames_total State frames written to the stream.',
+      '# HELP twinkit_twin_sse_frames_total State frames built and offered to the streams.',
       '# TYPE twinkit_twin_sse_frames_total counter',
-      `twinkit_twin_sse_frames_total ${m.sseFrames}`,
+      `twinkit_twin_sse_frames_total ${sse.frames}`,
       // Bytes as written to each stream, so this is egress, not payload size:
       // three viewers count three times. That is the number an operator needs
       // to decide whether the precision switch is worth turning on.
       '# HELP twinkit_twin_sse_bytes_total Bytes written to state streams.',
       '# TYPE twinkit_twin_sse_bytes_total counter',
-      `twinkit_twin_sse_bytes_total ${m.sseBytes}`,
+      `twinkit_twin_sse_bytes_total ${sse.bytes}`,
+      // A frame superseded before a slow stream could take it. Frames offered
+      // per stream minus frames skipped is what viewers actually received.
+      '# HELP twinkit_twin_sse_frames_skipped_total State frames dropped for a congested stream.',
+      '# TYPE twinkit_twin_sse_frames_skipped_total counter',
+      `twinkit_twin_sse_frames_skipped_total ${sse.skipped}`,
       '# HELP twinkit_twin_frames Current accepted telemetry frame count.',
       '# TYPE twinkit_twin_frames gauge',
       `twinkit_twin_frames ${this.frames}`,
@@ -976,6 +980,9 @@ export class TwinService {
     res.write(`event: ready\ndata: ${JSON.stringify(this.state)}\n\n`);
     this.streams.add(res);
 
+    // `drain` is the only moment a congested stream can take another frame.
+    res.on('drain', () => this.streams.resume(res));
+
     const drop = (): void => {
       this.streams.delete(res);
     };
@@ -984,7 +991,11 @@ export class TwinService {
   }
 
   private heartbeat(): void {
-    for (const stream of this.streams) stream.write(': ping\n\n');
+    for (const stream of this.streams) {
+      // A keep-alive comment behind a full socket is just more backlog; the
+      // stream cannot be considered idle while it is congested.
+      if (!this.streams.isCongested(stream)) stream.write(': ping\n\n');
+    }
   }
 
   private broadcast(): void {
@@ -996,9 +1007,9 @@ export class TwinService {
     const payload = this.statePrecision === undefined
       ? state
       : { ...state, joints: quantizeJoints(state.joints, this.statePrecision) };
-    const frame = `event: state\ndata: ${JSON.stringify(payload)}\n\n`;
-    this.metrics.sseFrames += 1;
-    this.metrics.sseBytes += Buffer.byteLength(frame) * this.streams.size;
-    for (const stream of this.streams) stream.write(frame);
+    // Serialised once and offered to every stream: the expensive part is the
+    // string, and all viewers are entitled to the same bytes. The fan-out
+    // decides who can take it now and who gets the next one instead.
+    this.streams.broadcast(`event: state\ndata: ${JSON.stringify(payload)}\n\n`);
   }
 }

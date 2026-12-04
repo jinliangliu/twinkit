@@ -34,6 +34,7 @@
     "registry:smoke": "node packages/registry/scripts/smoke.mjs",
     "viewer": "pnpm --filter @twinkit/viewer dev",
     "viewer:build": "pnpm --filter @twinkit/viewer build",
+    "bundle:check": "node scripts/check-bundle.mjs",
     "dev:stack": "node scripts/dev-stack.mjs",
     "dev:stack:registry": "node scripts/dev-stack.mjs --with-registry",
     "test:pressure": "pnpm --filter @twinkit/viewport... build && node --test packages/core/test/pressure-field.test.mjs packages/core/test/flow-field.test.mjs scripts/test/pressure-executor.test.mjs scripts/test/flow-executor.test.mjs scripts/test/pressure-overlay.test.mjs",

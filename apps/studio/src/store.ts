@@ -77,6 +77,15 @@ function readJson(key: string): unknown {
   }
 }
 
+/** `localStorage`, or `undefined` where the global does not exist or is denied. */
+function defaultStorage(): Storage | undefined {
+  try {
+    return typeof localStorage === 'undefined' ? undefined : localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Restore the workspace, or migrate the single draft an older build wrote.
  * Anything unreadable falls back to a new document rather than a half-loaded
@@ -115,8 +124,31 @@ export class StudioStore {
   readonly sessionRestored: boolean;
   private readonly listeners = new Set<(state: StudioState) => void>();
   private readonly workspace: Workspace;
+  /**
+   * `preflight` serialises the draft, validates it and resolves every asset —
+   * and the status bar asks for it after every change, publish asks again, and
+   * a failed save asks a third time. Cached against the workspace's monotonic
+   * revision plus the catalog identity, so it can only be stale by one edit,
+   * never wrong about an unchanged draft.
+   */
+  private preflightCache?: { key: string; result: Preflight };
+  /** Bumped when the catalog is replaced; manifests are swapped wholesale. */
+  private catalogVersion = 0;
+  /** Pending trailing write of the localStorage mirror. */
+  private persistTimer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * The mirror destination, captured once. `localStorage` is a global that a
+   * test or an embedded host may replace; a deferred write must land where the
+   * state came from, not wherever the global points 250 ms later.
+   */
+  private readonly storage: Storage | undefined;
 
-  constructor(catalog: LibraryAsset[], catalogIssues: CatalogIssue[] = []) {
+  constructor(
+    catalog: LibraryAsset[],
+    catalogIssues: CatalogIssue[] = [],
+    storage: Storage | undefined = defaultStorage(),
+  ) {
+    this.storage = storage;
     const restored = restoreWorkspace();
     this.workspace =
       restored ??
@@ -134,6 +166,18 @@ export class StudioStore {
       dirty: false,
     };
     this.sync();
+
+    // A deferred write must not be the one that gets lost. `pagehide` fires on
+    // navigation and on tab close; `visibilitychange` covers the mobile case
+    // where a tab is frozen rather than unloaded. `beforeunload` is deliberately
+    // not used: it is unreliable and only fires when the page is going away.
+    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+      const flush = (): void => this.flush();
+      window.addEventListener('pagehide', flush);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') flush();
+      });
+    }
   }
 
   subscribe(listener: (state: StudioState) => void): () => void {
@@ -167,7 +211,12 @@ export class StudioStore {
   }
 
   preflight(): Preflight {
-    return preflight(this.state.draft, this.state.catalog.map((entry) => entry.manifest));
+    const key = `${this.workspace.revision}:${this.state.activeId}:${this.catalogVersion}`;
+    const cached = this.preflightCache;
+    if (cached?.key === key) return cached.result;
+    const result = preflight(this.state.draft, this.state.catalog.map((entry) => entry.manifest));
+    this.preflightCache = { key, result };
+    return result;
   }
 
   /** Selection is UI state, so it neither persists nor enters history by itself. */
@@ -392,6 +441,7 @@ export class StudioStore {
   setCatalog(assets: LibraryAsset[], issues: CatalogIssue[] = []): void {
     this.state.catalog = assets;
     this.state.catalogIssues = issues;
+    this.catalogVersion += 1;
     this.sync({ persist: false });
   }
 
@@ -554,9 +604,44 @@ export class StudioStore {
     for (const listener of this.listeners) listener(this.state);
   }
 
+  /**
+   * The mirror is written at most this often while editing.
+   *
+   * `sync` runs on every joint drag frame, and serialising the whole workspace
+   * per frame is what made dragging feel different from a static view. A
+   * trailing write keeps the mirror at most this stale instead of waiting for
+   * the operator to stop: a crash should cost 250 ms, not the whole session.
+   */
+  private static readonly PERSIST_INTERVAL_MS = 250;
+
   private persist(): void {
+    if (this.persistTimer !== undefined) return;
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = undefined;
+      this.writeMirror();
+    }, StudioStore.PERSIST_INTERVAL_MS);
+  }
+
+  /**
+   * Write the mirror now, if a write is pending.
+   *
+   * Called on page hide and by tests. It does not write when nothing is
+   * scheduled: a flush with no pending change would serialise the workspace for
+   * a page that is closing anyway.
+   */
+  flush(): void {
+    if (this.persistTimer === undefined) return;
+    clearTimeout(this.persistTimer);
+    this.persistTimer = undefined;
+    this.writeMirror();
+  }
+
+  private writeMirror(): void {
+    // No storage means a non-browser host: nothing to mirror, and no error to
+    // report. Editing must never depend on the mirror succeeding.
+    if (!this.storage) return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.workspace.toJSON()));
+      this.storage.setItem(STORAGE_KEY, JSON.stringify(this.workspace.toJSON()));
     } catch {
       // A full quota must not break editing.
     }

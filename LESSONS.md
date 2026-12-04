@@ -422,6 +422,29 @@ active 不在集合里，按"从外部改了选择"的规则重置成 `{active}`
 
 ---
 
+## 二十一、缓存要在写入点失效，不能在读取点猜
+
+**症状**：把 `Stage` 的世界包围盒按 pose epoch 缓存后，`Parts/Modules` 切换开始漂移；`refreshPresentation`
+算出的模块中心比预期偏了约 0.44 m，而单零件模式完全正常。
+**原因**：`refreshPresentation()` 先把 group 矩阵复位到装配位姿，再读 `worldBox()` 算偏移。矩阵已经变了，
+缓存却仍是上一次爆炸后的盒子，于是新偏移是从旧分离状态推出来的——正是这个方法本来要避免的漂移。
+**做法**：`refreshPresentation` 复位矩阵后立刻 `poses.invalidate()`；`setNodeMatrix`、`placeAll`、
+`reset` 同理。规则：**任何写矩阵的地方，都要在同一处让派生值失效**，不能指望读者判断"这次算不算变了"。
+draft 是原地修改的，对象身份也帮不上忙——`Workspace` 因此有单调 `revision`，`StudioStore` 的
+`preflight` 缓存按它取键。
+**验证**：`pose-cache.test.mjs`（并集盒包含性、失效重算、环与孤儿父节点）+ `viewport-presentation.test.mjs`
+（模式切换无漂移），后者正是这次抓出 bug 的用例。
+
+## 二十二、状态流是快照，慢消费者要"跳帧"不是"排队"
+
+**症状**：`broadcast()` 每帧都 `stream.write()`，本地很快、远端观看者一卡，Node 缓冲区里就堆起一串已经过时的位姿。
+**原因**：把 SSE 当成事件流。快照流的语义是"最新的就是对的那个"，写不进去时继续写只会让队列更长、延迟更大。
+**做法**：`write()` 返回 false 的流标记 congested，之后只在 `drain` 时补发**当前**那一帧；心跳也跳过 congested。
+抽成 `FrameFanout` 才能用假 sink 确定性测试背压——真实 socket 的时序在测试里不可复现。
+`twinkit_twin_sse_frames_skipped_total` 让"这个观看者只是慢"变成可观测事实。
+
+---
+
 ## 改完一个功能的检查单
 
 1. `pnpm -r build`（含 apps；docs 被 safe-delete 拦住时先清 `.vitepress/.temp`）

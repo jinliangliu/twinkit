@@ -136,10 +136,12 @@ scene reloads, not across process restarts.
 
 The state stream carries the whole assembly at 30 Hz, so on a long joint list the constraint is
 bandwidth: `twinkit_twin_sse_bytes_total` on `/metrics` is the egress actually written to each stream.
-If that number is a problem on your network, set `TWIN_STATE_PRECISION` to the decimal places to keep
-(unset = full precision); six is micrometre precision and cuts about a quarter of the traffic. It
-rounds only what leaves the process — `/state` stays full precision — so enable it per deployment
-after reading the counter, not by default.
+A frame is a snapshot, so a viewer whose socket is full is skipped instead of queued and gets the
+newest frame on `drain`; `twinkit_twin_sse_frames_skipped_total` counts the replaced frames and makes
+a merely slow viewer visible. If the byte number is a problem on your network, set
+`TWIN_STATE_PRECISION` to the decimal places to keep (unset = full precision); six is micrometre
+precision and cuts about a quarter of the traffic. It rounds only what leaves the process — `/state`
+stays full precision — so enable it per deployment after reading the counter, not by default.
 
 ### Placing the twin on the Earth (optional)
 
