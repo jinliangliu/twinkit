@@ -22,11 +22,13 @@ jobs:
         with:
           version: 9.15.0
 
-      # Node 22 is required by step2glb (the STEP converter) and by the
-      # type-stripping Node test runner used in packages/protocol.
+      # `engines.node` says 22.18 because three test files import `.ts` sources
+      # and rely on Node's built-in type stripping, which became the default in
+      # 22.18. A floating `22` would always resolve past that floor and hide the
+      # mismatch, so the floor has its own job below.
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 22.18
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
@@ -57,6 +59,34 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm llms:check
+
+  # Guards the *declared* floor, not the latest patch. `pnpm test` imports `.ts`
+  # sources directly in three files and therefore needs Node's default type
+  # stripping; that only holds from 22.18. Before this job existed, every matrix
+  # entry floated to the newest 22.x, so `engines: ">=22"` looked true while a
+  # contributor on 22.15 saw three failures with no hint about the cause.
+  node-floor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.18
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Type-stripping suite on the declared floor
+        run: |
+          node --test --test-concurrency=1 \
+            packages/core/test/assets.test.mjs \
+            packages/core/test/joint-controller.test.mjs \
+            scripts/test/viewer-scene.test.mjs
 
   # Headless Linux runners rarely expose a hardware adapter. The compute tests
   # still exercise the real browser path: WebGPU when SwiftShader provides one,

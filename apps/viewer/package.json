@@ -5,8 +5,8 @@
   "description": "Read-only viewer for a TwinKit twin service",
   "type": "module",
   "scripts": {
-    "dev": "node ../../scripts/copy-draco-decoder.js && node ../../scripts/copy-cesium-assets.js && vite --host 127.0.0.1 --port 5182 --strictPort",
-    "build": "node ../../scripts/copy-draco-decoder.js && node ../../scripts/copy-cesium-assets.js && vite build",
+    "dev": "node ../../scripts/copy-draco-decoder.js --target apps/viewer/public/draco && node ../../scripts/copy-cesium-assets.js && vite --host 127.0.0.1 --port 5182 --strictPort",
+    "build": "node ../../scripts/copy-draco-decoder.js --target apps/viewer/public/draco && node ../../scripts/copy-cesium-assets.js && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 5182 --strictPort",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
