@@ -289,6 +289,16 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     treeSearch,
     treeResultCount,
   );
+  /**
+   * Template upgrades as a strip under the search bar.
+   *
+   * The header only has room for icons; a text entry there was both cramped and
+   * easy to miss. The strip carries two states: how many upgrades are waiting,
+   * and — after a batch — a result that stays put instead of a toast that
+   * vanishes before an operator can check which instances moved.
+   */
+  const upgradeBar = el('div', { class: 'upgrade-bar', role: 'status', 'aria-live': 'polite' });
+  upgradeBar.hidden = true;
   const stage = el('div', { class: 'stage' });
   const overlay = el('div', { class: 'stage-toolbar' });
   const inspector = el('div', { class: 'inspector' });
@@ -481,16 +491,161 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     foldAllLabel,
   );
 
-  const upgradeAllButton = button('Review upgrades', () => {
+  /**
+   * The last batch result, kept across renders so it does not vanish like a
+   * toast. Tied to a document id: switching documents must not show a result
+   * that belongs to another assembly.
+   */
+  let lastUpgrade: {
+    count: number;
+    documentId: string;
+    nodeId?: string;
+    instanceId?: string;
+    fromVersion?: string;
+    toVersion?: string;
+    undone?: boolean;
+  } | undefined;
+
+  /** Unfold every ancestor of `nodeId` so a selection cannot land out of sight. */
+  function expandedFromSelection(nodeId: string): void {
+    const byId = new Map(store.state.draft.nodes.map((node) => [node.id, node]));
+    let cursor = byId.get(nodeId);
+    while (cursor?.parentId) {
+      folded.delete(cursor.parentId);
+      cursor = byId.get(cursor.parentId);
+    }
+  }
+
+  function renderUpgradeBar(): void {
+    if (lastUpgrade && lastUpgrade.documentId !== store.state.activeId) lastUpgrade = undefined;
+    if (lastUpgrade) {
+      // An icon, not a fourth word: the strip is ~200px wide, and "Dismiss"
+      // pushed the primary action into a squeeze. The tooltip carries the word.
+      const dismiss = button('×', () => { lastUpgrade = undefined; renderUpgradeBar(); }, 'ghost', 'Dismiss this result');
+      dismiss.classList.add('btn-compact', 'upgrade-bar-dismiss');
+      dismiss.setAttribute('aria-label', 'Dismiss upgrade result');
+      if (lastUpgrade.undone) {
+        // The rollback is reported on the same strip the upgrade was, so the
+        // two outcomes share one channel instead of a strip and a toast.
+        const back = lastUpgrade.fromVersion ? ` → back to ${lastUpgrade.fromVersion}` : '';
+        const undone = lastUpgrade.instanceId
+          ? `↶ Undid ${lastUpgrade.instanceId} upgrade${back}`
+          : `↶ Undid ${lastUpgrade.count} ${lastUpgrade.count === 1 ? 'upgrade' : 'upgrades'}${back}`;
+        // The next available upgrade must stay reachable from this strip, or
+        // undoing looks like it also removed the remaining entry point.
+        const stillLeft = upgradableTargets(store.state.draft, store.parts).length;
+        const reviewAfterUndo = stillLeft > 0
+          ? button(`Review remaining ${stillLeft}`, openBatchUpgrade, 'primary')
+          : undefined;
+        reviewAfterUndo?.classList.add('btn-compact', 'upgrade-bar-more');
+        upgradeBar.className = 'upgrade-bar is-undone';
+        upgradeBar.hidden = false;
+        upgradeBar.replaceChildren(
+          el('span', {
+            class: 'upgrade-bar-text',
+            title: stillLeft > 0 ? `${undone} · ${stillLeft} ${stillLeft === 1 ? 'upgrade' : 'upgrades'} available` : undone,
+            text: undone,
+          }),
+          el('div', { class: 'upgrade-bar-actions' }, ...(reviewAfterUndo ? [reviewAfterUndo] : []), dismiss),
+        );
+        return;
+      }
+      const upgradedNode = lastUpgrade.nodeId;
+      // "Undo upgrade", not "Undo": the toolbar has its own global Undo, and two
+      // identical labels on one screen read as the same action.
+      const undo = button('Undo upgrade', () => {
+        const label = store.undo();
+        // Undo restores the selection from before the edit; bring it back to
+        // the instance whose version just reverted, or the Part template
+        // readout — the only place to check the rollback — disappears.
+        if (upgradedNode && store.state.draft.nodes.some((node) => node.id === upgradedNode)) {
+          store.select(upgradedNode);
+        }
+        // Report the rollback on the same durable strip, not a toast that is
+        // gone before the operator can read which instance reverted.
+        if (lastUpgrade) lastUpgrade = { ...lastUpgrade, undone: true };
+        renderUpgradeBar();
+        if (!label) lastUpgrade = undefined;
+      }, 'ghost');
+      undo.classList.add('btn-compact', 'upgrade-bar-undo');
+      const stillAvailable = upgradableTargets(store.state.draft, store.parts).length;
+      // Primary for the next useful step, quiet for the two closing actions:
+      // three equally weighted buttons in a 200px strip invite a misclick on
+      // Dismiss, which throws away the undo receipt.
+      const reviewMore = stillAvailable > 0
+        ? button(`Review remaining ${stillAvailable}`, openBatchUpgrade, 'primary')
+        : undefined;
+      reviewMore?.classList.add('btn-compact', 'upgrade-bar-more');
+      upgradeBar.className = 'upgrade-bar is-done';
+      upgradeBar.hidden = false;
+      // Say how many remain in the same line: a count that drops from 2 to 1
+      // without explanation reads as a lost upgrade, not a completed one.
+      const remainingText = stillAvailable > 0
+        ? ` · ${stillAvailable} ${stillAvailable === 1 ? 'upgrade' : 'upgrades'} left`
+        : ' · all up to date';
+      // Name the instance and the version it moved to: "Upgraded 1 instance"
+      // leaves the operator to guess which row moved and where it landed.
+      const named = lastUpgrade.count === 1 && lastUpgrade.instanceId ? lastUpgrade.instanceId : undefined;
+      const target = lastUpgrade.count === 1 && lastUpgrade.toVersion ? ` → ${lastUpgrade.toVersion}` : '';
+      const doneLabel = `✓ Upgraded ${named ?? `${lastUpgrade.count} ${lastUpgrade.count === 1 ? 'instance' : 'instances'}`}${target}${remainingText}`;
+      upgradeBar.replaceChildren(
+        el('span', { class: 'upgrade-bar-text', title: doneLabel, text: doneLabel }),
+        el('div', { class: 'upgrade-bar-actions' }, ...(reviewMore ? [reviewMore] : []), undo, dismiss),
+      );
+      return;
+    }
+    const available = upgradableTargets(store.state.draft, store.parts);
+    if (available.length === 0) {
+      upgradeBar.hidden = true;
+      upgradeBar.replaceChildren();
+      return;
+    }
+    const review = button(`Review ${available.length} ${available.length === 1 ? 'upgrade' : 'upgrades'}`, openBatchUpgrade, 'primary');
+    review.classList.add('upgrade-bar-review');
+    // Short label: the longer "template upgrades are available" truncated at
+    // the default panel width, and a clipped sentence reads as a broken strip.
+    // When every target lands on the same version, name it; a mixed set keeps
+    // just the count and carries the detail in the tooltip.
+    const targetVersions = new Set(available.map((target) => target.toVersion));
+    const commonVersion = targetVersions.size === 1 ? [...targetVersions][0] : undefined;
+    const availableLabel = `${available.length} ${available.length === 1 ? 'upgrade' : 'upgrades'} available`
+      + (commonVersion ? ` · to ${commonVersion}` : '');
+    upgradeBar.className = 'upgrade-bar is-available';
+    upgradeBar.hidden = false;
+    upgradeBar.replaceChildren(
+      el('span', { class: 'upgrade-bar-text', title: availableLabel, text: availableLabel }),
+      el('div', { class: 'upgrade-bar-actions' }, review),
+    );
+  }
+
+  function openBatchUpgrade(): void {
     const targets = upgradableTargets(store.state.draft, store.parts);
     if (targets.length === 0) return;
     showBatchUpgradeDialog(targets, (chosen) => {
+      const beforeVersion = bindingOf(store.state.draft, chosen[0]!.instanceId)?.template.version;
       store.upgradeParts(chosen);
-      app.toast(`Upgraded ${chosen.length} ${chosen.length === 1 ? 'instance' : 'instances'} — Ctrl+Z restores ${chosen.length === 1 ? 'it' : 'them'}`);
+      // Select the first upgraded instance so the inspector's Part template
+      // section shows the new version: the result has to be checkable where
+      // the operator looks, not only in a toast.
+      const first = bindingOf(store.state.draft, chosen[0]!.instanceId);
+      if (first?.nodeIds[0]) {
+        expandedFromSelection(first.nodeIds[0]);
+        store.select(first.nodeIds[0]);
+      }
+      lastUpgrade = {
+        count: chosen.length,
+        documentId: store.state.activeId,
+        instanceId: chosen[0]!.instanceId,
+        ...(beforeVersion ? { fromVersion: beforeVersion } : {}),
+        toVersion: chosen[0]!.toVersion,
+        ...(first?.nodeIds[0] ? { nodeId: first.nodeIds[0] } : {}),
+      };
+      // No toast here: the strip already states the result and stays put. Two
+      // channels saying the same thing briefly made the durable one look like a
+      // second, unrelated notice.
+      renderUpgradeBar();
     });
-  }, 'ghost', 'Review all available part template upgrades');
-  upgradeAllButton.classList.add('btn-compact', 'tree-upgrade-all');
-  upgradeAllButton.disabled = true;
+  }
 
   const workspace = el(
     'div',
@@ -503,9 +658,10 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         { class: 'panel-head' },
         el('h2', { text: 'Scene tree' }),
         // Destructive last: away from the title, where the eye lands first.
-        el('div', { class: 'panel-head-actions' }, upgradeAllButton, foldAllButton, browseButton, clearNodesButton),
+        el('div', { class: 'panel-head-actions' }, foldAllButton, browseButton, clearNodesButton),
       ),
       treeSearchBar,
+      upgradeBar,
       treeBody,
       treeLegend,
       // A footer, not a strip stuck inside the scroller: pinned to the bottom
@@ -1226,6 +1382,17 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
   function treeRows(summary: HiddenSummary): HTMLElement[] {
     const { draft, selectedId } = store.state;
+    // Root nodes of instances that can move to a newer template. Marking the
+    // row is what lets an operator find the upgradable parts in the tree
+    // instead of opening the review dialog to discover them.
+    const upgradeByRoot = new Map<string, string>();
+    for (const binding of draft.partBindings ?? []) {
+      const latest = store.parts.latest(binding.template.partId);
+      const rootId = binding.nodeIds[0];
+      if (rootId && latest && latest.version !== binding.template.version) {
+        upgradeByRoot.set(rootId, latest.version);
+      }
+    }
     const filter = matchingNodeIds(treeView.query);
     const byParent = new Map<string | undefined, DraftNode[]>();
     for (const node of draft.nodes) {
@@ -1393,6 +1560,16 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
           // unreadable. The name shrinks (ellipsis) before the code gives way.
           code ? el('code', { class: `tree-code${codeHit ? ' is-match' : ''}`, title: `Occurrence ${node.assetNodeId}`, text: code }) : null,
           el('span', { class: 'tree-badges' }, ...dots),
+          // A shape, not a colour: the tree already uses dots for hidden state,
+          // and a second coloured dot would be read as more of the same.
+          upgradeByRoot.has(node.id)
+            ? el('span', {
+                class: 'tree-upgrade-mark',
+                title: `Part template can upgrade to ${upgradeByRoot.get(node.id)}`,
+                'aria-label': `Can upgrade to ${upgradeByRoot.get(node.id)}`,
+                text: '↑',
+              })
+            : null,
           // Folding a module away hides the rows that would have shown what is
           // missing inside it, so the folded row carries the count itself: the
           // viewport has a hole in it and the tree must be able to explain it.
@@ -1728,13 +1905,18 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       if (trackOf(draft, node.id) !== undefined) keyed += 1;
       if (node.dataBinding) bound += 1;
     }
-    if (keyed === 0 && bound === 0) {
+    const item = (tone: string, text: string, title: string): HTMLElement =>
+      el('span', { class: 'tree-legend-item', title }, el('i', { class: `tree-dot ${tone}` }), text);
+    let upgradable = 0;
+    for (const binding of draft.partBindings ?? []) {
+      const latest = store.parts.latest(binding.template.partId);
+      if (latest && latest.version !== binding.template.version) upgradable += 1;
+    }
+    if (keyed === 0 && bound === 0 && upgradable === 0) {
       treeLegend.hidden = true;
       treeLegend.replaceChildren();
       return;
     }
-    const item = (tone: string, text: string, title: string): HTMLElement =>
-      el('span', { class: 'tree-legend-item', title }, el('i', { class: `tree-dot ${tone}` }), text);
     treeLegend.hidden = false;
     treeLegend.replaceChildren(
       ...(keyed > 0
@@ -1742,6 +1924,11 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         : []),
       ...(bound > 0
         ? [item('is-bind', `${bound} bound`, 'Green dot on a row: this part is bound to a telemetry signal')]
+        : []),
+      // A shape key for the upgrade marker, which is not a coloured dot.
+      ...(upgradable > 0
+        ? [el('span', { class: 'tree-legend-item', title: 'Up-arrow badge on a row: this part template has a newer version' },
+            el('i', { class: 'tree-legend-upgrade', text: '↑' }), `${upgradable} upgradable`)]
         : []),
     );
   }
@@ -1825,9 +2012,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     // keeps its width, so the two remaining buttons do not shift between states.
     clearNodesButton.disabled = total === 0;
     foldAllButton.disabled = total === 0;
-    const available = upgradableTargets(store.state.draft, store.parts);
-    upgradeAllButton.disabled = available.length === 0;
-    upgradeAllButton.textContent = available.length ? `Review upgrades (${available.length})` : 'Review upgrades';
+    renderUpgradeBar();
     // Before the early returns: an emptied or over-filtered tree must not leave
     // the legend of the previous document under it.
     renderTreeLegend();
@@ -2716,21 +2901,31 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         app.toast(`Upgraded ${binding.instanceId}: ${binding.template.partId} ${binding.template.version} → ${latest.version} (${preview.nodeCountAfter} nodes)`);
       });
     }, 'ghost', canUpgrade
-      ? `模板 ${binding.template.partId}@${binding.template.version}，可升级到 ${latest?.version}`
-      : `模板 ${binding.template.partId}@${binding.template.version} 已是最新版本`);
+      ? `${binding.template.partId}@${binding.template.version} can move to ${latest?.version}`
+      : `${binding.template.partId}@${binding.template.version} is up to date`);
     upgrade.disabled = !canUpgrade;
     return section(
       'Part template',
       el('p', { class: 'part-version-readout' },
         el('span', { text: binding.template.partId }),
-        el('code', { text: `@${binding.template.version}` }),
+        // "pinned", not just "@1.0.0": the number beside "latest 3.0.0" otherwise
+        // reads as the template's own version rather than this instance's lock.
+        el('code', { text: `pinned @${binding.template.version}`, title: 'The exact template version this instance is locked to' }),
       ),
-      el('p', { class: 'muted note', text: latest ? `Latest: ${latest.version}` : 'No newer version published.' }),
+      // The instance id is the only exact handle when the node name is clipped
+      // in the tree; without it a reviewer cannot say which instance moved.
+      el('p', { class: 'part-instance-id', text: `Instance ${binding.instanceId}` }),
       ...(includes.length > 0
         ? [el('p', { class: 'part-deps', text: `Includes ${includes.map((item) => `${item.partId}@${item.version}`).join(', ')}` })]
         : []),
-      ...(canUpgrade
-        ? [el('div', { class: 'button-row' }, upgrade)]
+      // State, not just a number: after an undo the section must say the
+      // instance is behind, or "1.0.0" beside a live Review button is the only
+      // evidence that the rollback happened.
+      ...(canUpgrade && latest
+        ? [
+            el('p', { class: 'part-version-state', text: `Outdated: pinned ${binding.template.version}, latest ${latest.version}` }),
+            el('div', { class: 'button-row' }, upgrade),
+          ]
         : [el('p', { class: 'part-up-to-date', text: '✓ Up to date — no newer version' })]),
       ...overrideRow(binding),
     );
@@ -2969,8 +3164,10 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     const cancel = el('button', {
       class: 'btn btn-ghost btn-compact', type: 'submit', value: 'cancel', text: 'Keep current', autofocus: '',
     });
+    // Upgrading is reversible and never touches the published definition, so it
+    // is the primary action here — not the solid red reserved for removal.
     const confirm = el('button', {
-      class: 'btn btn-danger btn-compact', type: 'submit', value: 'confirm', text: `Upgrade ${targets.length} parts`,
+      class: 'btn btn-primary btn-compact', type: 'submit', value: 'confirm', text: `Upgrade ${targets.length} instances`,
     });
     const checkboxes: HTMLInputElement[] = [];
     const scopeBefore = review.items.reduce((sum, item) => sum + item.nodeCountBefore, 0);
@@ -3002,13 +3199,27 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     };
     const rows = review.items.map((item, index) => {
       const input = el('input', { type: 'checkbox', id: `${id}-${index}`, checked: true });
+      const skipped = el('span', { class: 'batch-skipped', text: 'Skipped', hidden: true });
       input.addEventListener('change', () => {
-        input.closest('tr')?.classList.toggle('is-excluded', !input.checked);
+        const row = input.closest('tr');
+        row?.classList.toggle('is-excluded', !input.checked);
+        // A 14px checkbox is a weak signal for "this row will not be applied";
+        // name the state so the table cannot be read as "all rows upgrade".
+        skipped.hidden = input.checked;
         syncConfirm();
       });
       checkboxes.push(input);
+      // Cost as a delta, not two numbers joined by an arrow: on a same-shaped
+      // part "1 → 1 nodes" says nothing about what changes.
+      const delta = item.nodeCountAfter - item.nodeCountBefore;
+      const nodeCost = delta === 0
+        ? 'same node count'
+        : `${delta > 0 ? '+' : ''}${delta} ${Math.abs(delta) === 1 ? 'node' : 'nodes'}`;
+      // Say what else changes: a bare node count leaves the operator without a
+      // reason to review one row over another.
       const detail = [
-        `${item.nodeCountBefore} → ${item.nodeCountAfter} nodes`,
+        nodeCost,
+        item.replacedTrackIds.length ? `${item.replacedTrackIds.length} motion ${item.replacedTrackIds.length === 1 ? 'track' : 'tracks'}` : '',
         item.droppedOverrides.length ? `${item.droppedOverrides.length} overrides dropped` : '',
         item.movesDependencies
           ? `sub-assemblies: ${item.dependencyChanges.map((change) => `${change.partId} ${change.from || 'new'}→${change.to || 'removed'}`).join(', ')}`
@@ -3019,8 +3230,18 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         el('th', { scope: 'row' },
           // Show the expanded node id so the row can be matched to the scene
           // tree; an instance id alone is not visible anywhere in the UI.
-          el('span', { class: 'batch-instance', text: item.removedNodeIds[0] ?? item.instanceId }),
-          el('span', { class: 'batch-part', text: `${item.partId} ${item.from.version} → ${item.to.version}` }),
+          // Instance id first (what the tree and the upgrade bar name), then the
+          // expanded root id (what the tree row actually carries). Two similar
+          // node ids alone are too easy to confuse.
+          el('span', { class: 'batch-instance' },
+            el('strong', { class: 'batch-instance-id', text: item.instanceId }),
+            el('code', { class: 'batch-node-id', text: item.removedNodeIds[0] ?? '' }),
+            skipped,
+          ),
+          el('span', { class: 'batch-part' },
+            el('span', { text: item.partId }),
+            el('strong', { class: 'batch-version-span', text: `${item.from.version} → ${item.to.version}` }),
+          ),
         ),
         el('td', { class: 'batch-cost', text: detail }),
       );
@@ -3052,7 +3273,9 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
           el('dd', { text: `${review.droppedOverrides} overrides dropped · ${review.dependencyChanges} sub-assembly version changes` }),
         ] : []),
       ),
-      el('p', { class: 'upgrade-risk', text: 'One undo restores every upgrade. Published definitions are not touched until you export.' }),
+      // "Every upgrade" read as "all upgrades in the assembly"; this batch is
+      // the scope, and saying so keeps the undo promise exact.
+      el('p', { class: 'upgrade-risk', text: 'One undo reverts this batch. Published definitions are not touched until you export.' }),
       el('form', { method: 'dialog', class: 'confirm-actions' }, cancel, confirm),
     );
     dialog.addEventListener('close', () => {

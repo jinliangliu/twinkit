@@ -7,7 +7,7 @@
  * outcomes; screenshots are evidence for the visual review, not the oracle.
  */
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,6 +21,9 @@ const repo = path.resolve(here, '../..');
 const studioRoot = path.join(repo, 'apps/studio');
 const round = process.env.QA_ROUND ?? '1';
 const out = path.join(repo, '.workbuddy', 'viewer-qa', `parts-ui-round${round}`);
+// A reused round number would otherwise keep the previous run's shots, and a
+// reviewer cannot tell which image belongs to this pass.
+await rm(out, { recursive: true, force: true });
 await mkdir(out, { recursive: true });
 
 let preview;
@@ -48,11 +51,17 @@ await context.addInitScript(() => localStorage.clear());
 const page = await context.newPage();
 page.setDefaultTimeout(30000);
 page.on('pageerror', (error) => errors.push(String(error).slice(0, 300)));
-const shot = async (name) => {
+const shot = async (name, scrollToSelector) => {
   shotIndex += 1;
   // Playwright scrolls a control into view before clicking it; reset the
   // inspector so evidence shows the identity bar and the first sections.
-  await page.evaluate(() => document.querySelector('.inspector')?.scrollTo(0, 0));
+  // A caller may name a section to keep in view instead (for example the
+  // Part template readout after an upgrade).
+  if (scrollToSelector) {
+    await page.locator(scrollToSelector).first().scrollIntoViewIfNeeded();
+  } else {
+    await page.evaluate(() => document.querySelector('.inspector')?.scrollTo(0, 0));
+  }
   await page.evaluate(() => document.fonts.ready);
   const file = `${String(shotIndex).padStart(3, '0')}-${name}.png`;
   await page.screenshot({ path: path.join(out, file), animations: 'disabled' });
@@ -198,7 +207,7 @@ try {
   await check('取消升级保持原版本，确认后版本升级', async () => {
     await page.locator('dialog.confirm-popover button[value=cancel]').click();
     const afterCancel = await page.locator('.part-version-readout code').innerText();
-    assert.equal(afterCancel.trim(), '@1.0.0', '取消升级必须保持原版本');
+    assert.match(afterCancel.trim(), /@1\.0\.0$/, '取消升级必须保持原版本');
     await page.getByRole('button', { name: 'Review upgrade', exact: true }).first().click();
     await page.locator('dialog.confirm-popover button[value=confirm]').click();
     await page.locator('.inspector-section', { hasText: 'Part template' })
@@ -206,9 +215,9 @@ try {
     // Wait for the pinned version readout, not any "2.0.0" on screen: the
     // "Latest: 2.0.0" line is already there before the upgrade runs.
     await page.waitForFunction(() =>
-      document.querySelector('.part-version-readout code')?.textContent === '@2.0.0');
+      /@2\.0\.0$/.test(document.querySelector('.part-version-readout code')?.textContent ?? ''));
     const afterConfirm = await page.locator('.inspector-section', { hasText: 'Part template' }).innerText();
-    assert.equal((await page.locator('.part-version-readout code').innerText()).trim(), '@2.0.0');
+    assert.match((await page.locator('.part-version-readout code').innerText()).trim(), /@2\.0\.0$/, '确认后应为 @2.0.0');
     // Once current, the disabled "Review upgrade" is replaced by a status
     // line: a greyed button next to "up to date" reads as a contradiction.
     assert.match(afterConfirm, /Up to date/i);
@@ -444,12 +453,12 @@ try {
     await page.evaluate(() => { window.location.hash = '#/assembly'; });
     await page.waitForSelector('.stage canvas');
 
-    const entry = page.locator('.tree-upgrade-all');
-    await page.waitForFunction(() => /Review upgrades \(\d+\)/.test(
-      document.querySelector('.tree-upgrade-all')?.textContent ?? ''));
-    const label = await entry.innerText();
+    await page.waitForSelector('.upgrade-bar.is-available');
+    await shot('upgrade-bar-available');
+    const entry = page.locator('.upgrade-bar.is-available .upgrade-bar-review');
+    const label = await page.locator('.upgrade-bar.is-available .upgrade-bar-text').innerText();
     const count = Number(/(\d+)/.exec(label)?.[1] ?? 0);
-    assert.ok(count >= 2, `批量入口应报告至少两个可升级实例，实际 ${label}`);
+    assert.ok(count >= 2, `升级条应报告至少两个可升级实例，实际 ${label}`);
 
     await entry.click();
     await page.waitForSelector('dialog.batch-upgrade-dialog');
@@ -476,20 +485,49 @@ try {
     // The dialog's close handler (where onConfirm runs) fires asynchronously
     // after the form submits; waiting on the visible result avoids reading the
     // toast bar before the batch committed.
-    await page.waitForFunction(() => /Upgraded \d+ instances?/.test(
-      document.querySelector('.toasts')?.textContent ?? ''));
-    const toast = await page.locator('.toasts').innerText();
-    assert.match(toast, /Upgraded \d+ instances?/);
-    const remaining = await page.locator('.tree-upgrade-all').innerText();
-    assert.match(remaining, /\(1\)/, '取消勾选的实例应保持原版本');
-    await shot('batch-upgrade-applied');
-    await page.keyboard.press('Control+z');
-    await page.waitForFunction(() => /Review upgrades \(2\)/.test(
-      document.querySelector('.tree-upgrade-all')?.textContent ?? ''));
+    await page.waitForSelector('.upgrade-bar.is-done');
+    // The result persists as a strip, not only a toast that outlives the eye.
+    const doneText = await page.locator('.upgrade-bar.is-done .upgrade-bar-text').innerText();
+    assert.match(doneText, /Upgraded qv20/, `成功条应点名被升级实例，实际 ${doneText}`);
+    // Selecting the upgraded instance lets the inspector show its new pinned
+    // version, so the result is checkable in place.
+    const selected = await page.evaluate(() =>
+      document.querySelector('.node-identity')?.getAttribute('data-node-id') ?? '');
+    assert.match(selected, /part_\d+_/, '升级后应选中被升级实例的展开节点');
+    const pinned = await page.locator('.part-version-readout code').innerText().catch(() => '');
+    assert.match(pinned.trim(), /@3\.0\.0$/, '右侧应显示升级后的模板版本');
+    await shot('batch-upgrade-applied', '.part-version-readout');
+
+    // The remaining (unchecked) instance is still upgradable, so the bar must
+    // switch back to the available state after dismissing the result.
+    await page.locator('.upgrade-bar-dismiss').click();
+    const remaining = await page.locator('.upgrade-bar.is-available .upgrade-bar-text').innerText();
+    assert.match(remaining, /1 upgrade available/, `取消勾选的实例应保持原版本，实际 ${remaining}`);
+
+    // Undo from the undo button path: re-apply, then undo via the bar.
+    await page.locator('.upgrade-bar-review').click();
+    await page.waitForSelector('dialog.batch-upgrade-dialog');
+    await page.locator('dialog.batch-upgrade-dialog button[value=confirm]').click();
+    await page.waitForSelector('.upgrade-bar.is-done');
+    await page.locator('.upgrade-bar-undo').click();
+    // Undo reports on the same durable strip, naming the instance it reverted.
+    await page.waitForSelector('.upgrade-bar.is-undone');
+    const undoneText = await page.locator('.upgrade-bar.is-undone .upgrade-bar-text').innerText();
+    assert.match(undoneText, /Undid qv1/, `撤销结果应点名实例，实际 ${undoneText}`);
+    // Undo restores the pre-edit selection, which would hide the Part template
+    // readout. The strip must put the reverted instance back in focus so the
+    // rollback stays checkable.
+    const pinnedAfterUndo = await page.locator('.part-version-readout code').innerText().catch(() => '');
+    assert.match(pinnedAfterUndo.trim(), /@1\.0\.0$/, '撤销后仍应选中实例并可核对版本回退');
+    // Capture the undo receipt before dismissing it.
+    const screenshot = await shot('batch-upgrade-undone', '.part-version-readout');
+    await page.locator('.upgrade-bar-dismiss').click();
+    await page.waitForSelector('.upgrade-bar.is-available');
     return {
-      screenshot: await shot('batch-upgrade-undone'), label, rows, toast,
+      screenshot, label, rows,
+      doneText, selected, pinned, undoneText,
       remaining,
-      afterUndo: await page.locator('.tree-upgrade-all').innerText(),
+      afterUndo: await page.locator('.upgrade-bar.is-available .upgrade-bar-text').innerText(),
     };
   });
 } finally {

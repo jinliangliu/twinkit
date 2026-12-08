@@ -123,4 +123,13 @@ Assembly：添加/复制实例 → 自由摆放 → 选接口并预览对齐 →
 - `scripts/test/parts-ui.browser.mjs` 扩到 17 项断言，新增批量入口计数、审查表行数、安全动作默认焦点、勾选联动、应用与一次撤销；固定 1440×900，round9 17/17 通过，截图在 `.workbuddy/viewer-qa/parts-ui-round9/`。
 - 视觉盲测五轮：从「确认按钮与结果数量不符」「Scope 不随勾选变化」「撤销承诺夸大」收敛到无 Blocker。剩余 Major 是既有 Studio 问题（入口视觉权重、右侧版本显示、toast 短暂、未勾选行对比度）与截图采样局限，不在本期范围。
 
-下一步：无既定路线图项。既有全局问题（场景树列宽导致名称截断、右侧草稿面板底部被裁、pivot 警告文案、版本错误定位、升级入口视觉权重）仍未处理。
+### 已完成：批量升级的入口权重、就地核对与持久反馈（2026-12-08）
+
+- 升级入口从拥挤的树面板头移到搜索栏下方的 `upgrade-bar`：可升级态显示数量与共同目标版本（`2 upgrades available · to 3.0.0`），并带 primary 的 Review 按钮；不再与三个图标按钮争宽度。
+- 树行在实例根节点上加 `↑` 圆标（实心 accent，与隐藏态圆点靠形状区分），`treeLegend` 增加 `N upgradable` 条目，状态栏与图例都读同一份 `latest` 判断。
+- 批量升级后自动选中第一个被升级实例的根节点并展开其祖先，右侧 `Part template` 段显示 `pinned @版本`、`Instance <id>`、`Outdated: pinned x, latest y`；撤销后同样保留选中，回退状态可就地核对。
+- 结果改为常驻条（两行布局，文字不省略）：成功态 `✓ Upgraded qv20 → 3.0.0 · 1 upgrade left`，撤销态 `↶ Undid qv1 upgrade → back to 1.0.0`，都带 `Review remaining N` 与 `×`。去掉了与条重复的成功 toast。
+- 审查表的未勾选行置灰并加 `Skipped` 标签与删除线；Cost 改为增量语义（`same node count` / `+1 node`）并补运动轨道数；确认键从破坏性红改为正向 primary。
+- 浏览器回归扩到 17 项断言，round16 17/17；全量 test 564/564。盲测 16 轮，无 Blocker；剩余 Major 为信息密度与既有全局问题（名称截断、徽标硬裁、pivot 警告），已记录。
+
+下一步：无既定路线图项。既有全局问题（场景树列宽导致名称截断、右侧草稿面板底部被裁、pivot 警告文案、版本错误定位、类型徽标硬裁）仍未处理。
