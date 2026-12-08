@@ -10,6 +10,8 @@ import {
   bindingOf,
   authoredAxisAngle,
   buildCatalog,
+  previewBatchUpgrade,
+  upgradableTargets,
   countLabel,
   formatCount,
   bumpVersion,
@@ -479,6 +481,17 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     foldAllLabel,
   );
 
+  const upgradeAllButton = button('Review upgrades', () => {
+    const targets = upgradableTargets(store.state.draft, store.parts);
+    if (targets.length === 0) return;
+    showBatchUpgradeDialog(targets, (chosen) => {
+      store.upgradeParts(chosen);
+      app.toast(`Upgraded ${chosen.length} ${chosen.length === 1 ? 'instance' : 'instances'} — Ctrl+Z restores ${chosen.length === 1 ? 'it' : 'them'}`);
+    });
+  }, 'ghost', 'Review all available part template upgrades');
+  upgradeAllButton.classList.add('btn-compact', 'tree-upgrade-all');
+  upgradeAllButton.disabled = true;
+
   const workspace = el(
     'div',
     { class: 'view view-workspace' },
@@ -490,7 +503,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         { class: 'panel-head' },
         el('h2', { text: 'Scene tree' }),
         // Destructive last: away from the title, where the eye lands first.
-        el('div', { class: 'panel-head-actions' }, foldAllButton, browseButton, clearNodesButton),
+        el('div', { class: 'panel-head-actions' }, upgradeAllButton, foldAllButton, browseButton, clearNodesButton),
       ),
       treeSearchBar,
       treeBody,
@@ -1812,6 +1825,9 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     // keeps its width, so the two remaining buttons do not shift between states.
     clearNodesButton.disabled = total === 0;
     foldAllButton.disabled = total === 0;
+    const available = upgradableTargets(store.state.draft, store.parts);
+    upgradeAllButton.disabled = available.length === 0;
+    upgradeAllButton.textContent = available.length ? `Review upgrades (${available.length})` : 'Review upgrades';
     // Before the early returns: an emptied or over-filtered tree must not leave
     // the legend of the previous document under it.
     renderTreeLegend();
@@ -2925,6 +2941,127 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       dialog.returnValue = '';
       dialog.remove();
       if (accepted) onConfirm();
+    }, { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
+  /**
+   * Review every available upgrade in one native modal. Each row is a real
+   * labelled checkbox; the safe action keeps focus so a stray Enter cannot
+   * commit a batch nobody read.
+   */
+  function showBatchUpgradeDialog(
+    targets: readonly { instanceId: string; toVersion: string }[],
+    onConfirm: (selected: typeof targets) => void,
+  ): void {
+    for (const stale of document.querySelectorAll('.toasts .toast-info')) stale.remove();
+    const id = `batch-upgrade-${Math.random().toString(36).slice(2, 9)}`;
+    const catalog = buildCatalog(store.state.catalog.map((entry) => entry.manifest));
+    let review;
+    try {
+      review = previewBatchUpgrade(store.state.draft, targets, store.parts, catalog);
+    } catch (error) {
+      app.toast((error as Error).message, 'error');
+      return;
+    }
+
+    const cancel = el('button', {
+      class: 'btn btn-ghost btn-compact', type: 'submit', value: 'cancel', text: 'Keep current', autofocus: '',
+    });
+    const confirm = el('button', {
+      class: 'btn btn-danger btn-compact', type: 'submit', value: 'confirm', text: `Upgrade ${targets.length} parts`,
+    });
+    const checkboxes: HTMLInputElement[] = [];
+    const scopeBefore = review.items.reduce((sum, item) => sum + item.nodeCountBefore, 0);
+    const scopeAfter = review.items.reduce((sum, item) => sum + item.nodeCountAfter, 0);
+    const scopeNode = el('dd', {
+      text: `${scopeBefore} → ${scopeAfter} nodes · ${review.replacedTracks} motion tracks`,
+    });
+    const intro = el('p', {
+      class: 'confirm-message',
+      text: `${review.items.length} instances can move to a newer template version.`,
+    });
+    const syncConfirm = (): void => {
+      const chosen = review.items.filter((_, index) => checkboxes[index]?.checked);
+        confirm.textContent = chosen.length === 0 ? 'Select upgrades'
+        : `Upgrade ${chosen.length} ${chosen.length === 1 ? 'instance' : 'instances'}`;
+      confirm.disabled = chosen.length === 0;
+      // The scope is what the operator is about to commit, not what was
+      // initially offered. Leaving it at the all-selected total would hide
+      // the consequence of unchecking a row.
+      const before = chosen.reduce((sum, item) => sum + item.nodeCountBefore, 0);
+      const after = chosen.reduce((sum, item) => sum + item.nodeCountAfter, 0);
+      const tracks = chosen.reduce((sum, item) => sum + item.replacedTrackIds.length, 0);
+      scopeNode.textContent = chosen.length === 0
+        ? 'No upgrades selected'
+        : `${before} → ${after} nodes · ${tracks} motion tracks`;
+      intro.textContent = chosen.length === review.items.length
+        ? `${review.items.length} bound instances can move to a newer template version.`
+        : `${chosen.length} of ${review.items.length} bound instances selected.`;
+    };
+    const rows = review.items.map((item, index) => {
+      const input = el('input', { type: 'checkbox', id: `${id}-${index}`, checked: true });
+      input.addEventListener('change', () => {
+        input.closest('tr')?.classList.toggle('is-excluded', !input.checked);
+        syncConfirm();
+      });
+      checkboxes.push(input);
+      const detail = [
+        `${item.nodeCountBefore} → ${item.nodeCountAfter} nodes`,
+        item.droppedOverrides.length ? `${item.droppedOverrides.length} overrides dropped` : '',
+        item.movesDependencies
+          ? `sub-assemblies: ${item.dependencyChanges.map((change) => `${change.partId} ${change.from || 'new'}→${change.to || 'removed'}`).join(', ')}`
+          : '',
+      ].filter(Boolean).join(' · ');
+      return el('tr', {},
+        el('td', {}, el('label', { for: input.id }, input)),
+        el('th', { scope: 'row' },
+          // Show the expanded node id so the row can be matched to the scene
+          // tree; an instance id alone is not visible anywhere in the UI.
+          el('span', { class: 'batch-instance', text: item.removedNodeIds[0] ?? item.instanceId }),
+          el('span', { class: 'batch-part', text: `${item.partId} ${item.from.version} → ${item.to.version}` }),
+        ),
+        el('td', { class: 'batch-cost', text: detail }),
+      );
+    });
+    const table = el('table', { class: 'batch-upgrade-table' },
+      el('caption', { class: 'sr-only', text: 'Available part template upgrades' }),
+      el('thead', {}, el('tr', {},
+        el('th', { scope: 'col', text: 'Apply' }),
+        el('th', { scope: 'col', text: 'Instance / version' }),
+        el('th', { scope: 'col', text: 'Cost' }),
+      )),
+      el('tbody', {}, ...rows),
+    );
+    const wrapper = el('div', {
+      class: 'batch-table-wrapper', role: 'region', 'aria-labelledby': `${id}-title`, tabindex: '0',
+    }, table);
+    const dialog = el('dialog', {
+      class: 'confirm-popover batch-upgrade-dialog',
+      'aria-labelledby': `${id}-title`, 'aria-describedby': `${id}-detail`,
+    },
+      el('h1', { id: `${id}-title`, class: 'confirm-title', text: 'Review part upgrades' }),
+      intro,
+      wrapper,
+      el('dl', { id: `${id}-detail`, class: 'batch-summary' },
+        el('dt', { text: 'Scope' }),
+        scopeNode,
+        ...(review.droppedOverrides || review.dependencyChanges ? [
+          el('dt', { text: 'Review' }),
+          el('dd', { text: `${review.droppedOverrides} overrides dropped · ${review.dependencyChanges} sub-assembly version changes` }),
+        ] : []),
+      ),
+      el('p', { class: 'upgrade-risk', text: 'One undo restores every upgrade. Published definitions are not touched until you export.' }),
+      el('form', { method: 'dialog', class: 'confirm-actions' }, cancel, confirm),
+    );
+    dialog.addEventListener('close', () => {
+      const accepted = dialog.returnValue === 'confirm';
+      dialog.returnValue = '';
+      dialog.remove();
+      if (!accepted) return;
+      const chosen = targets.filter((_, index) => checkboxes[index]?.checked);
+      if (chosen.length) onConfirm(chosen);
     }, { once: true });
     document.body.append(dialog);
     dialog.showModal();

@@ -14,6 +14,7 @@ import {
   addMotionKey as addKeyToDraft,
   bindInstance,
   buildCatalog,
+  rebindMany,
   clampKeyValue,
   createDraft,
   draftStats,
@@ -354,6 +355,16 @@ export class StudioStore {
     const catalog = this.partCatalog();
     this.workspace.edit(`Upgrade ${instanceId} to ${version}`, (draft) => {
       rebindInstance(draft, instanceId, this.workspace.library, catalog, version);
+    });
+    this.sync();
+  }
+
+  /** Apply several template upgrades as one undoable draft change. */
+  upgradeParts(targets: readonly { instanceId: string; toVersion: string }[]): void {
+    if (targets.length === 0) return;
+    const catalog = this.partCatalog();
+    this.workspace.edit(`Upgrade ${targets.length} ${targets.length === 1 ? 'instance' : 'instances'}`, (draft) => {
+      rebindMany(draft, targets, this.workspace.library, catalog);
     });
     this.sync();
   }

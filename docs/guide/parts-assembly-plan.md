@@ -114,4 +114,13 @@ Assembly：添加/复制实例 → 自由摆放 → 选接口并预览对齐 →
 - `scripts/test/parts-ui.browser.mjs`：扩到 16 项断言，覆盖接口声明、非法名就地拒绝与 Publish 禁用、Snap 段展示声明接口；固定 1440×900，round4 16/16 通过，截图在 `.workbuddy/viewer-qa/parts-ui-round4/`。
 - 视觉盲测两轮：第一轮 1 Blocker（接口区输入误清发布错误态，允许提交非法版本）已修并加断言；第二轮无 Blocker。剩余 Major 均为既有 Studio 问题（截图采样断层、升级入口可见性、pivot 文案破碎、版本错误与字段错位、树折叠结果不可见、模块默认版本即报错），不属于本次接口功能，仍是路线图未关闭项。
 
-下一步：跨模块批量升级审查。既有全局问题（场景树列宽导致名称截断、右侧草稿面板底部被裁、pivot 警告文案、版本错误定位）仍未在本期处理。
+### 已完成：跨模块批量升级审查（2026-12-08）
+
+- `packages/authoring/src/batch-upgrade.ts`：DOM-free 批量升级规则。`upgradableTargets()` 列出所有存在新版本的绑定；`previewBatchUpgrade()` 从同一份原始 draft 计算全部差异，检查外部父级引用与新增节点冲突，任一目标失败则整批拒绝；`rebindMany()` 全部预检通过后才一次提交节点、运动轨道与绑定。单测 6 项，覆盖升级目标筛选、汇总不改 draft、多实例原子应用、重复/未知目标、失败整体拒绝与外部父级保护。
+- `part-bindings.ts` 导出 `effectiveOverrides()` 供批量路径复用，避免两套覆盖过滤规则。
+- `apps/studio/src/store.ts` 新增 `upgradeParts()`，多个升级写入一个 undo 步骤，标签带实例数。
+- 组装台树面板头新增 `Review upgrades (N)` 入口；原生 `<dialog>` 审查表用语义 `<table>`、`<th scope>` 与 `<label for>` 复选框。确认按钮、Scope 汇总与副标题随勾选实时变化；全部取消时禁用确认；表格显示展开节点 id 以便与场景树对照。
+- `scripts/test/parts-ui.browser.mjs` 扩到 17 项断言，新增批量入口计数、审查表行数、安全动作默认焦点、勾选联动、应用与一次撤销；固定 1440×900，round9 17/17 通过，截图在 `.workbuddy/viewer-qa/parts-ui-round9/`。
+- 视觉盲测五轮：从「确认按钮与结果数量不符」「Scope 不随勾选变化」「撤销承诺夸大」收敛到无 Blocker。剩余 Major 是既有 Studio 问题（入口视觉权重、右侧版本显示、toast 短暂、未勾选行对比度）与截图采样局限，不在本期范围。
+
+下一步：无既定路线图项。既有全局问题（场景树列宽导致名称截断、右侧草稿面板底部被裁、pivot 警告文案、版本错误定位、升级入口视觉权重）仍未处理。

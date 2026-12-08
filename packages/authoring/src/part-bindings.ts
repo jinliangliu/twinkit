@@ -265,7 +265,7 @@ export function unbindInstance(draft: AssemblyDraft, instanceId: string): PartBi
  * allowed in v1 but removed in v2 cannot be applied during upgrade; reporting
  * it in the preview is more useful than failing the whole re-resolution.
  */
-function effectiveOverrides(
+export function effectiveOverrides(
   binding: PartBinding,
   template: PartTemplate,
 ): { overrides?: Record<string, PartNodeOverride>; dropped: string[] } {

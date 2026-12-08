@@ -172,7 +172,9 @@ try {
     await page.waitForFunction(() => document.querySelector('.parts-list')?.textContent?.includes('2.0.0'));
     await page.evaluate(() => { window.location.hash = '#/assembly'; });
     await page.waitForSelector('.stage canvas');
-    const upgrade = page.locator('button', { hasText: 'Review upgrade' });
+    // Exact name: the new batch entry is "Review upgrades (N)" and a substring
+    // match would open the wrong dialog.
+    const upgrade = page.getByRole('button', { name: 'Review upgrade', exact: true });
     await upgrade.first().waitFor({ state: 'visible' });
     await upgrade.first().click();
     const dialogState = await page.evaluate(() => {
@@ -197,7 +199,7 @@ try {
     await page.locator('dialog.confirm-popover button[value=cancel]').click();
     const afterCancel = await page.locator('.part-version-readout code').innerText();
     assert.equal(afterCancel.trim(), '@1.0.0', '取消升级必须保持原版本');
-    await page.locator('button', { hasText: 'Review upgrade' }).first().click();
+    await page.getByRole('button', { name: 'Review upgrade', exact: true }).first().click();
     await page.locator('dialog.confirm-popover button[value=confirm]').click();
     await page.locator('.inspector-section', { hasText: 'Part template' })
       .waitFor({ state: 'visible' });
@@ -210,7 +212,7 @@ try {
     // Once current, the disabled "Review upgrade" is replaced by a status
     // line: a greyed button next to "up to date" reads as a contradiction.
     assert.match(afterConfirm, /Up to date/i);
-    const upgradeButtons = await page.locator('button', { hasText: 'Review upgrade' }).count();
+    const upgradeButtons = await page.getByRole('button', { name: 'Review upgrade', exact: true }).count();
     assert.equal(upgradeButtons, 0, '已是最新版本时不应保留灰化的升级按钮');
     return { screenshot: await shot('upgrade-applied'), afterCancel, afterConfirm };
   });
@@ -425,6 +427,70 @@ try {
     assert.equal(await card.locator('.badge', { hasText: /^module$/i }).count(), 1,
       '模块应带 module 来源徽标');
     return { screenshot: await shot('module-published'), listed: listed.slice(0, 240) };
+  });
+  await check('批量升级：入口计数、审查表、勾选应用与一次性撤销', async () => {
+    // Publish a newer valve version, then review both instances at once.
+    await page.evaluate(() => { window.location.hash = '#/parts'; });
+    await page.waitForSelector('.parts-view');
+    const partId = page.locator('.parts-form .input[type=text]').first();
+    await partId.fill('qa_valve');
+    await partId.dispatchEvent('change');
+    const version = page.locator('.parts-form .input[type=text]').nth(1);
+    await version.fill('3.0.0');
+    await version.dispatchEvent('change');
+    await page.locator('.parts-publish-button').click();
+    await page.waitForFunction(() => document.querySelector('.parts-list')?.textContent?.includes('3.0.0'));
+    await shot('batch-new-version-published');
+    await page.evaluate(() => { window.location.hash = '#/assembly'; });
+    await page.waitForSelector('.stage canvas');
+
+    const entry = page.locator('.tree-upgrade-all');
+    await page.waitForFunction(() => /Review upgrades \(\d+\)/.test(
+      document.querySelector('.tree-upgrade-all')?.textContent ?? ''));
+    const label = await entry.innerText();
+    const count = Number(/(\d+)/.exec(label)?.[1] ?? 0);
+    assert.ok(count >= 2, `批量入口应报告至少两个可升级实例，实际 ${label}`);
+
+    await entry.click();
+    await page.waitForSelector('dialog.batch-upgrade-dialog');
+    const rows = await page.locator('.batch-upgrade-table tbody tr').count();
+    assert.equal(rows, count, '审查表行数必须与入口计数一致');
+    const safeFocus = await page.evaluate(() =>
+      document.activeElement?.textContent?.trim());
+    assert.equal(safeFocus, 'Keep current', '批量确认的安全动作应默认获得焦点');
+    await shot('batch-upgrade-review');
+
+    // Uncheck the first row: the applied count must follow the selection.
+    const boxes = page.locator('.batch-upgrade-table tbody input[type=checkbox]');
+    await boxes.first().uncheck();
+    // Evidence of the deliberate deselection: the dialog button must follow
+    // the checked count, otherwise "Upgrade 2" followed by "Upgraded 1" reads
+    // as a silent partial failure.
+    const selectedLabel = await page.locator('dialog.batch-upgrade-dialog button[value=confirm]').innerText();
+    assert.match(selectedLabel, /Upgrade 1 instance$/, '确认按钮必须跟随勾选数量');
+    // The scope summary must describe the pending selection, not the full set.
+    const selectedScope = await page.locator('.batch-summary dd').first().innerText();
+    assert.match(selectedScope, /1 → 1 nodes/, `Scope 应随勾选缩减，实际 ${selectedScope}`);
+    await shot('batch-upgrade-selection');
+    await page.locator('dialog.batch-upgrade-dialog button[value=confirm]').click();
+    // The dialog's close handler (where onConfirm runs) fires asynchronously
+    // after the form submits; waiting on the visible result avoids reading the
+    // toast bar before the batch committed.
+    await page.waitForFunction(() => /Upgraded \d+ instances?/.test(
+      document.querySelector('.toasts')?.textContent ?? ''));
+    const toast = await page.locator('.toasts').innerText();
+    assert.match(toast, /Upgraded \d+ instances?/);
+    const remaining = await page.locator('.tree-upgrade-all').innerText();
+    assert.match(remaining, /\(1\)/, '取消勾选的实例应保持原版本');
+    await shot('batch-upgrade-applied');
+    await page.keyboard.press('Control+z');
+    await page.waitForFunction(() => /Review upgrades \(2\)/.test(
+      document.querySelector('.tree-upgrade-all')?.textContent ?? ''));
+    return {
+      screenshot: await shot('batch-upgrade-undone'), label, rows, toast,
+      remaining,
+      afterUndo: await page.locator('.tree-upgrade-all').innerText(),
+    };
   });
 } finally {
   if (errors.length) {

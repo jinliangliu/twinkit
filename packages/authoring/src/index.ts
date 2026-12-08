@@ -6,6 +6,7 @@
  * testable without a browser.
  */
 export * from './assembly-connect.js';
+export * from './batch-upgrade.js';
 export * from './catalog.js';
 export * from './component.js';
 export * from './part-bindings.js';
