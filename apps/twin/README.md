@@ -20,16 +20,23 @@ pnpm twin -- --definition examples/valve-assembly/Assembly_Definition.json   # o
 | `GET /events` | SSE: `ready` on connect, `state` after every change |
 | `POST /telemetry` | `{ type: "telemetry", signal, value, ts }` → `202 { moved }`; `409` if `ts` is not newer for that point |
 | `POST /reload` | re-read the active version; `422` keeps the running twin |
+| `POST /present` | forward a presentation-only `view.focus` intent to `/events` subscribers; requires `TWIN_PRESENT_TOKEN` |
+| `POST /motion` | drive the published action clip: `{ action: "play" \| "pause" \| "rewind" \| "seek", time? }`; `404` when the document has no clip. Only moves this twin's own playhead, so the read-only viewer can call it. `TWIN_MOTION_TOKEN` makes it credentialed. |
 | `POST /control` | forward `{ type: "control.request", nodeId, command, value, nonce }` to the configured business backend; returns its receipt |
+| `GET /health`, `GET /metrics` | unauthenticated by design, so a stock liveness probe and a stock Prometheus scrape work; counters and status only |
 
-Environment: `PORT`, `HOST`, `REGISTRY_URL`, `REGISTRY_TOKEN`, `TWIN_ASSEMBLY`, `TWIN_LIBRARY`, `TWIN_CONTROL_BACKEND_URL`, `TWIN_CONTROL_TOKEN`, `TWIN_CONTROL_NODES`.
+Environment: `PORT`, `HOST`, `REGISTRY_URL`, `REGISTRY_TOKEN`, `TWIN_ASSEMBLY`, `TWIN_LIBRARY`, `TWIN_CONTROL_BACKEND_URL`, `TWIN_CONTROL_TOKEN`, `TWIN_CONTROL_NODES`, `TWIN_ALLOW_ORIGIN`.
 
 Write routes are disabled by default. To enable telemetry, set `TWIN_TELEMETRY_TOKEN`
 and `TWIN_TELEMETRY_SIGNALS` (comma-separated exact point names) together. To enable
-reload, set `TWIN_RELOAD_TOKEN`. Generate distinct secrets (e.g. `openssl rand -hex 32`);
-neither may reuse `REGISTRY_TOKEN`. Send the matching `Authorization: Bearer …` header
-from the gateway or operator client. `401` means the credential is missing or invalid;
-`403` means the route is disabled or the point is not allowed. Read routes are unchanged.
+reload, set `TWIN_RELOAD_TOKEN`; presentation intents need `TWIN_PRESENT_TOKEN`. Generate
+distinct secrets (e.g. `openssl rand -hex 32`); none may reuse `REGISTRY_TOKEN`. Send the
+matching `Authorization: Bearer …` header from the gateway or operator client. `401` means
+the credential is missing or invalid; `403` means the route is disabled or the point is not
+allowed. `POST /motion` is the exception: it is open unless `TWIN_MOTION_TOKEN` is set,
+because the read-only viewer has to drive the clip on a credential-less demo twin.
+`TWIN_ALLOW_ORIGIN` narrows CORS from its `*` default; set it to the viewer's origin when
+`POST /control` is enabled on a host reachable from a browser. Read routes are unchanged.
 Do not send secrets over plain HTTP on the network; the reference nginx Twin ingress is read-only.
 
 `telemetryStatus` is included in `/health` and in all pose snapshots. It is `idle` until a sample

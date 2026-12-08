@@ -53,6 +53,16 @@ export interface TwinWriteAccess {
   readonly telemetry?: { readonly token: string; readonly signals: readonly string[] };
   readonly reloadToken?: string;
   readonly presentToken?: string;
+  /**
+   * Optional guard for `POST /motion`.
+   *
+   * Motion transport only moves this twin's own presentation pose, so the
+   * read-only viewer has to be able to drive it without holding a credential —
+   * that is the demo path. Setting this token turns the same route into a
+   * credentialed operation for a deployment that does not want an anonymous
+   * client seeking every viewer's playhead.
+   */
+  readonly motionToken?: string;
 }
 
 /** Answer from the business backend for one control intent. */
@@ -296,7 +306,11 @@ function compileWriteAccess(access: TwinWriteAccess = {}) {
   if (present && [reload, ingest].some((digest) => digest && timingSafeEqual(present, digest))) {
     throw new Error('Twin presentation token must be distinct from telemetry and reload tokens.');
   }
-  return { reload, ingest, signals, present };
+  const motion = access.motionToken === undefined ? undefined : configuredDigest(access.motionToken, 'Twin motion');
+  if (motion && [reload, ingest, present].some((digest) => digest && timingSafeEqual(motion, digest))) {
+    throw new Error('Twin motion token must be distinct from telemetry, reload and presentation tokens.');
+  }
+  return { reload, ingest, signals, present, motion };
 }
 
 /** Reject before parsing request bodies or calling the runtime. */
@@ -312,6 +326,17 @@ function authorizeWrite(req: IncomingMessage, res: ServerResponse, expected: Buf
     return false;
   }
   return true;
+}
+
+/**
+ * Authorize a route whose credential is optional: configured means required,
+ * absent means open by design. Only `POST /motion` uses this — the read-only
+ * viewer drives motion transport, so a credential-less demo twin must keep
+ * working while a deployment that sets a token gets it enforced.
+ */
+function authorizeOptionalWrite(req: IncomingMessage, res: ServerResponse, expected: Buffer | undefined): boolean {
+  if (!expected) return true;
+  return authorizeWrite(req, res, expected);
 }
 
 export class TwinService {
@@ -557,11 +582,15 @@ export class TwinService {
           assemblyId: this.definition.assemblyId,
           version: this.definition.version,
           health: '/health',
-          routes: ['/scene', '/definition', '/catalog.json', '/state', '/geo', '/health', '/metrics', '/events', '/telemetry', '/reload', '/present', '/control'],
+          routes: ['/scene', '/definition', '/catalog.json', '/state', '/geo', '/health', '/metrics', '/events', '/telemetry', '/reload', '/present', '/motion', '/control'],
         });
         return;
       }
 
+      // Deliberately unauthenticated, like `/health`: a scrape endpoint behind a
+      // bearer token cannot be read by a stock Prometheus job, and the body is
+      // counters, not assembly content. `README.md` lists both exemptions so the
+      // documented posture and the code agree.
       if (method === 'GET' && url.pathname === '/metrics') {
         res.setHeader('cache-control', 'no-store');
         sendText(res, 200, this.metricsText());
@@ -669,6 +698,7 @@ export class TwinService {
       }
 
       if (method === 'POST' && url.pathname === '/motion') {
+        if (!authorizeOptionalWrite(req, res, this.writeAccess.motion)) return;
         await this.motionControl(req, res);
         return;
       }

@@ -91,3 +91,46 @@ test('a twin without a clip refuses motion transport', async (t) => {
   assert.equal(response.status, 404);
   assert.equal((await response.json()).error.code, 'no_motion');
 });
+
+test('motion transport is open by default and gated when a token is configured', async (t) => {
+  const definition = read('examples/valve-assembly/Assembly_Definition.json');
+  definition.motion = {
+    id: 'motion_test',
+    duration: 2,
+    loop: 'once',
+    tracks: [{ nodeId: 'valve_handwheel_01', keys: [{ time: 0, value: 0 }, { time: 2, value: 90 }] }],
+  };
+  const token = 'm'.repeat(32);
+  const service = await TwinService.create({
+    load: async () => ({
+      definition: structuredClone(definition),
+      assets: [read('examples/joint-animation/valve.asset.json')],
+    }),
+    heartbeatMs: 60_000,
+    writeAccess: { motionToken: token },
+  });
+  const server = createServer((req, res) => {
+    service.handler(req, res).catch(() => { res.writeHead(500); res.end(); });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await service.close();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const play = (headers = {}) => fetch(`${base}/motion`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify({ action: 'play' }),
+  });
+
+  // `POST /motion` only moves this twin's own playhead, so it stays reachable
+  // when no token is set (the read-only viewer drives it). A configured token
+  // must be enforced before the handler reads the body.
+  assert.equal((await play()).status, 401);
+  assert.equal((await play({ authorization: `Bearer ${'x'.repeat(32)}` })).status, 401);
+
+  const accepted = await play({ authorization: `Bearer ${token}` });
+  assert.equal(accepted.status, 200);
+  assert.equal((await accepted.json()).motion.playing, true);
+});

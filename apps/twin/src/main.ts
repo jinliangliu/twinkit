@@ -20,6 +20,12 @@
  *   TWIN_TELEMETRY_STALE_AFTER_MS  age limit for applied telemetry (default 5000)
  *   TWIN_RELOAD_TOKEN       separate bearer token for POST /reload (disabled when unset)
  *   TWIN_PRESENT_TOKEN      independent token for POST /present (disabled when unset)
+ *   TWIN_MOTION_TOKEN       optional bearer token for POST /motion. Unset keeps the
+ *                           route open so a read-only viewer can drive the published
+ *                           clip; set it to stop anonymous playhead changes.
+ *   TWIN_ALLOW_ORIGIN       CORS origin for browser clients (default "*"). Set it to
+ *                           the viewer's origin when this twin is reachable from a
+ *                           page that must not be able to POST /control.
  *   TWIN_CONTROL_BACKEND_URL  business backend /control endpoint (enables POST /control)
  *   TWIN_CONTROL_TOKEN      server-side bearer token for that backend
  *   TWIN_CONTROL_NODES      optional comma-separated allow-list of node ids
@@ -77,8 +83,12 @@ function readWriteAccess(env: NodeJS.ProcessEnv, registryToken: string | undefin
   const signals = env.TWIN_TELEMETRY_SIGNALS;
   const reloadToken = env.TWIN_RELOAD_TOKEN;
   const presentToken = env.TWIN_PRESENT_TOKEN;
+  const motionToken = env.TWIN_MOTION_TOKEN;
   if (presentToken && [registryToken, token, reloadToken, env.TWIN_CONTROL_TOKEN].includes(presentToken)) {
     throw new Error('Twin presentation token must be distinct from every other credential.');
+  }
+  if (motionToken && [registryToken, token, reloadToken, presentToken, env.TWIN_CONTROL_TOKEN].includes(motionToken)) {
+    throw new Error('Twin motion token must be distinct from every other credential.');
   }
   if ((token === undefined) !== (signals === undefined)) {
     throw new Error('Set TWIN_TELEMETRY_TOKEN and TWIN_TELEMETRY_SIGNALS together, or unset both.');
@@ -92,6 +102,7 @@ function readWriteAccess(env: NodeJS.ProcessEnv, registryToken: string | undefin
       : {}),
     ...(reloadToken !== undefined ? { reloadToken } : {}),
     ...(presentToken !== undefined ? { presentToken } : {}),
+    ...(motionToken !== undefined ? { motionToken } : {}),
   };
 }
 
@@ -247,8 +258,10 @@ async function main(): Promise<void> {
   const libraryDir = libraryPath ? path.dirname(path.resolve(libraryPath)) : undefined;
   const timeout = process.env.TWIN_TELEMETRY_STALE_AFTER_MS;
   const precision = process.env.TWIN_STATE_PRECISION;
+  const allowOrigin = process.env.TWIN_ALLOW_ORIGIN;
   const twin = await TwinService.create({
     load, writeAccess,
+    ...(allowOrigin ? { allowOrigin } : {}),
     ...(libraryDir ? { libraryDir } : {}),
     ...(site === undefined ? {} : { origin: site }),
     ...(control
@@ -274,9 +287,17 @@ async function main(): Promise<void> {
     process.stdout.write(
       `TwinKit twin ${twin.definition.assemblyId} v${twin.definition.version} on http://${host}:${port}\n` +
         `  GET /health  GET /scene  GET /definition  GET /state  GET /geo  GET /events  POST /telemetry  POST /reload` +
-        `${control ? '  POST /control' : ''}\n` +
+        `  POST /motion  POST /present${control ? '  POST /control' : ''}\n` +
         `  geo: ${site === undefined ? 'not placed on the Earth (set TWINKIT_SITE)' : 'placed — GET /geo for the scene→ECEF matrix'}\n`,
     );
+    // `*` is the default because the shipped viewer is served from another
+    // origin. That is only safe while nothing here can be commanded, so say so
+    // once when a control backend makes it matter.
+    if (!allowOrigin && control && host !== '127.0.0.1' && host !== 'localhost' && host !== '::1') {
+      process.stdout.write(
+        '  warning: POST /control is reachable from any origin; set TWIN_ALLOW_ORIGIN to the viewer origin\n',
+      );
+    }
   });
 
   const shutdown = (signal: string): void => {
