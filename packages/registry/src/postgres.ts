@@ -80,6 +80,23 @@ export class PostgresRegistryStore implements RegistryStore {
       throw error;
     }
 
+    // `assemblies.updated_at` mirrors the *live* version's `published_at`, which
+    // is exactly what `MemoryRegistryStore.list()` reports as `updatedAt`.
+    //
+    // Publishing is not "updating" an assembly in that sense: a new version waits
+    // for `activate` (ARCHITECTURE §7), so the document a plant runs has not
+    // changed and the assembly must not jump in a list sorted by this column. The
+    // one exception is the first publish — `active_version` stays NULL and
+    // resolves to the earliest version on read, so that version is already live.
+    await this.db.query(
+      `UPDATE assemblies
+          SET updated_at = (SELECT v.published_at FROM assembly_versions v
+                             WHERE v.assembly_id = $1 AND v.version = $2)
+        WHERE assembly_id = $1
+          AND active_version IS NULL`,
+      [definition.assemblyId, definition.version],
+    );
+
     const activeVersion = await this.activeVersionOf(definition.assemblyId);
     return this.record(definition.assemblyId, inserted, activeVersion);
   }
@@ -154,9 +171,15 @@ export class PostgresRegistryStore implements RegistryStore {
     const activeVersion = await this.activeVersionOf(assemblyId);
     if (activeVersion === undefined) throw new RegistryError('not_found', `Unknown assembly: ${assemblyId}`);
 
+    // Same invariant as `publish`: the sort key is the live version's own
+    // publication time, not the moment an operator moved the pointer. Using
+    // `now()` here was the other half of the drift — a rollback to an older
+    // version would have made an old document look like the newest one.
     const updated = await this.db.query(
       `UPDATE assemblies
-          SET active_version = $2, updated_at = now()
+          SET active_version = $2,
+              updated_at = (SELECT v.published_at FROM assembly_versions v
+                             WHERE v.assembly_id = $1 AND v.version = $2)
         WHERE assembly_id = $1
           AND EXISTS (SELECT 1 FROM assembly_versions v WHERE v.assembly_id = $1 AND v.version = $2)
         RETURNING assembly_id`,
