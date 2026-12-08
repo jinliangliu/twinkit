@@ -59,7 +59,7 @@ test('interfaceCandidates 只列出指定 CAD 零件的锚点并保留 socket/de
 test('接口名是稳定的小写契约，拒绝空格、大写与超长', () => {
   for (const name of ['inlet', 'outlet-a', 'port_2']) assert.doesNotThrow(() => validateInterfaceName(name));
   for (const name of ['Inlet', 'in let', '', 'a'.repeat(41), '2port']) {
-    assert.throws(() => validateInterfaceName(name), /接口名/);
+    assert.throws(() => validateInterfaceName(name), /Interface name/);
   }
 });
 
@@ -82,10 +82,10 @@ test('替换同名接口不留下旧目标', () => {
 
 test('拒绝不存在的节点与锚点；无 manifest 时跳过锚点校验供 agent 声明', () => {
   const original = template();
-  assert.throws(() => setInterface(original, 'x', { nodeId: 'nope', anchorId: 'inlet' }, [manifest]), /不存在的节点/);
-  assert.throws(() => setInterface(original, 'x', { nodeId: 'part_root', anchorId: 'nope' }, [manifest]), /不存在的锚点/);
+  assert.throws(() => setInterface(original, 'x', { nodeId: 'nope', anchorId: 'inlet' }, [manifest]), /unknown node/);
+  assert.throws(() => setInterface(original, 'x', { nodeId: 'part_root', anchorId: 'nope' }, [manifest]), /does not declare/);
   const otherAsset = { ...manifest, assetId: 'other_geometry' };
-  assert.throws(() => setInterface(original, 'x', { nodeId: 'part_root', anchorId: 'inlet' }, [otherAsset]), /不在当前清单中/);
+  assert.throws(() => setInterface(original, 'x', { nodeId: 'part_root', anchorId: 'inlet' }, [otherAsset]), /not in the current catalog/);
   // An agent without manifests may still author an interface; the asset id is
   // checked when the template is published against a real catalog.
   assert.deepEqual(setInterface(original, 'x', { nodeId: 'part_root', anchorId: 'inlet' }, []).interfaces.x,
@@ -94,7 +94,7 @@ test('拒绝不存在的节点与锚点；无 manifest 时跳过锚点校验供 
 
 test('子装配接口必须指向真实子装配', () => {
   const original = template();
-  assert.throws(() => setInterface(original, 'x', { componentId: 'missing', interface: 'inlet' }, [manifest]), /不存在的子装配/);
+  assert.throws(() => setInterface(original, 'x', { componentId: 'missing', interface: 'inlet' }, [manifest]), /unknown component/);
   const withComponent = {
     ...original,
     components: [{ id: 'child', template: { partId: 'child', version: '1.0.0' }, pose: { position: [0, 0, 0], rotation: [0, 0, 0, 1] } }],
@@ -117,8 +117,8 @@ test('renameInterface 保留目标，拒绝冲突与非法新名', () => {
   const renamed = renameInterface(current, 'a', 'c', [manifest]);
   assert.deepEqual(Object.keys(renamed.interfaces).sort(), ['b', 'c']);
   assert.deepEqual(renamed.interfaces.c, { nodeId: 'part_root', anchorId: 'inlet' });
-  assert.throws(() => renameInterface(current, 'a', 'b', [manifest]), /已存在/);
-  assert.throws(() => renameInterface(current, 'a', 'Bad', [manifest]), /接口名/);
+  assert.throws(() => renameInterface(current, 'a', 'b', [manifest]), /already exists/);
+  assert.throws(() => renameInterface(current, 'a', 'Bad', [manifest]), /Interface name/);
 });
 
 test('instanceInterfaces 把模板接口映射到展开节点，非实例节点返回空', () => {
@@ -142,7 +142,7 @@ test('instanceInterfaces 把模板接口映射到展开节点，非实例节点�
 
 test('validateInterfaceTarget 拒绝 null、数组与缺失字段', () => {
   const original = template();
-  assert.throws(() => validateInterfaceTarget(original, 'x', null, [manifest]), /必须是对象/);
-  assert.throws(() => validateInterfaceTarget(original, 'x', [], [manifest]), /必须是对象/);
+  assert.throws(() => validateInterfaceTarget(original, 'x', null, [manifest]), /must be an object/);
+  assert.throws(() => validateInterfaceTarget(original, 'x', [], [manifest]), /must be an object/);
   assert.throws(() => validateInterfaceTarget(original, 'x', { nodeId: 'part_root' }, [manifest]), /anchorId/);
 });

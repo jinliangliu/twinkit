@@ -118,15 +118,23 @@ that send this token, and treat the Studio origin as trusted code only. To
 rotate the token, edit the file and restart both units (Twin also reads it to
 fetch definitions).
 
-Twin starts with both write routes disabled. To enable internal writes, add
+Twin starts with its write routes disabled. To enable internal writes, add
 `TWIN_TELEMETRY_TOKEN` and `TWIN_TELEMETRY_SIGNALS` (comma-separated exact point
-names), and/or `TWIN_RELOAD_TOKEN`, then restart Twin. Generate each token
+names), and/or `TWIN_RELOAD_TOKEN`, then restart Twin.
+
+`POST /control` is a third, separately disabled route: a forwarding path that
+validates intent and a node allow-list, then hands the intent to a business
+backend with a server-side credential (`TWIN_CONTROL_BACKEND_URL` +
+`TWIN_CONTROL_TOKEN`, optionally narrowed by `TWIN_CONTROL_NODES`). The browser
+never receives that token, and the public nginx ingress above is GET-only, so
+`/control` is unreachable from the reference site even when enabled. Enable it
+only when a gateway is the sole caller. Generate each token
 independently (e.g. `openssl rand -hex 32`); do not reuse the registry token.
 The installer leaves these variables unset. The reference nginx path, including
 its SSH-tunneled site, is read-only for Twin. Authorized gateways and operators
 send the matching bearer token directly to Twin's loopback port `8791`, via a
 separate SSH forward, or via an explicitly configured internal TLS ingress.
-Never put either Twin write token in Studio or Viewer. Set `TWIN_TELEMETRY_STALE_AFTER_MS`
+Never put any of these Twin tokens in Studio or Viewer. Set `TWIN_TELEMETRY_STALE_AFTER_MS`
 (default `5000`) in the same environment file if the point's reporting interval
 and jitter need a different window. The Viewer keeps the last pose when data
 becomes stale; a connected stream is not proof of recent data. Send strictly increasing producer

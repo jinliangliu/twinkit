@@ -38,11 +38,11 @@ const DEFAULT: DraftState = {
 
 function templateFrom(state: DraftState): PartTemplate {
   const partId = state.partId.trim();
-  if (!partId) throw new Error('零件模板需要 partId。');
+  if (!partId) throw new Error('A part template needs a part id.');
   if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(state.version.trim())) {
-    throw new Error('版本必须是 1.0.0 这样的精确版本。');
+    throw new Error('Version must be an exact value such as 1.0.0.');
   }
-  if (!state.assetId) throw new Error('请选择几何资产。');
+  if (!state.assetId) throw new Error('Choose a geometry asset.');
   const dynamic = state.constraint !== 'fixed';
   return {
     schemaVersion: 1,
@@ -126,7 +126,7 @@ export function mountPartsLibrary(root: HTMLElement, app: StudioApp): () => void
     partSelectHost.replaceChildren();
     const options = partOptions(draft.assetId);
     if (options.length === 0) {
-      partSelectHost.append(el('p', { class: 'hint', text: '所选资产没有可实例化的零件。' }));
+      partSelectHost.append(el('p', { class: 'hint', text: 'This asset has no parts to instantiate.' }));
       return;
     }
     if (!options.some((option) => option.value === draft.assetNodeId)) draft.assetNodeId = options[0]!.value;
@@ -138,6 +138,8 @@ export function mountPartsLibrary(root: HTMLElement, app: StudioApp): () => void
   }
 
   const idInput = el('input', { class: 'input', type: 'text', value: draft.partId, autocomplete: 'off' });
+  // Set after the version field exists; the part-id handler needs to move it.
+  let versionInputRef: HTMLInputElement | undefined;
   idInput.addEventListener('change', () => {
     draft.partId = idInput.value;
     // A new version of an existing part starts from the latest published
@@ -145,10 +147,17 @@ export function mountPartsLibrary(root: HTMLElement, app: StudioApp): () => void
     // assembly-facing contract the operator already connected against.
     const versions = store.parts.versionsOf(idInput.value.trim());
     const latest = versions.at(-1);
-    if (latest) draft.interfaces = structuredClone(latest.interfaces);
+    if (latest) {
+      draft.interfaces = structuredClone(latest.interfaces);
+      // Prefill the next free version: leaving the published one in the field
+      // guarantees a rejection the operator has to discover by clicking.
+      draft.version = bumpVersion(latest.version, 'patch');
+      if (versionInputRef) versionInputRef.value = draft.version;
+    }
     renderInterfaces();
   });
   const versionInput = el('input', { class: 'input', type: 'text', value: draft.version, autocomplete: 'off' });
+  versionInputRef = versionInput;
   versionInput.addEventListener('change', () => { draft.version = versionInput.value; });
   const bindingInput = el('input', { class: 'input', type: 'text', autocomplete: 'off' });
   bindingInput.addEventListener('change', () => { draft.dataBinding = bindingInput.value; });
@@ -221,7 +230,7 @@ export function mountPartsLibrary(root: HTMLElement, app: StudioApp): () => void
     const name = newInterfaceName.value.trim();
     const candidate = interfaceCandidatesForSelection()[0];
     if (!candidate) {
-      showInterfaceError('所选零件没有可声明的锚点。');
+      showInterfaceError('This part has no anchors to declare an interface on.');
       return;
     }
     try {
@@ -258,6 +267,16 @@ export function mountPartsLibrary(root: HTMLElement, app: StudioApp): () => void
       publish.disabled = true;
       for (const stale of document.querySelectorAll('.toasts .toast-info')) stale.remove();
     }
+    // Mark the field the message is about. The rejected value stays in the
+    // input on purpose: clearing it would leave an error quoting a name that is
+    // no longer on screen.
+    newInterfaceName.classList.toggle('is-invalid', Boolean(message));
+    // The interface editor sits at the bottom of a form taller than the pane;
+    // bring the field and its message into view instead of letting the pinned
+    // publish bar cover the last line.
+    // Center, not "nearest": the message is two lines and the pinned publish bar
+    // covers the pane's last 56px, so nearest leaves the second line clipped.
+    if (message) host.scrollIntoView({ block: 'center' });
   }
 
   function draftTemplate(): PartTemplate {
@@ -272,8 +291,10 @@ export function mountPartsLibrary(root: HTMLElement, app: StudioApp): () => void
     const hint = el('p', {
       class: 'muted note',
       text: candidates.length === 0
-        ? '当前零件没有锚点。只有资产清单声明过锚点的零件才能对外暴露安装接口。'
-        : '接口名是装配侧契约；锚点来自资产清单，重转换后可在这里重新选择。',
+        ? 'This part has no anchors. Only parts whose asset manifest declares anchors can expose mounting interfaces.'
+        // The rule, before the attempt: a rejected name should not be the first
+        // place an author learns the naming grammar.
+        : 'Lowercase letters, digits, "-" or "_" (start with a letter, max 40). The name is the assembly-facing contract; anchors come from the asset manifest.',
     });
     const rows = Object.entries(draft.interfaces).map(([name, target]) => {
       const anchorId = 'anchorId' in target ? target.anchorId : '';
@@ -292,7 +313,7 @@ export function mountPartsLibrary(root: HTMLElement, app: StudioApp): () => void
         },
       );
       if (!candidates.some((item) => item.anchorId === anchorId)) {
-        const stale = el('option', { value: anchorId, text: `缺失锚点: ${anchorId}` });
+        const stale = el('option', { value: anchorId, text: `Missing anchor: ${anchorId}` });
         stale.selected = true;
         select.append(stale);
       }
@@ -335,9 +356,16 @@ export function mountPartsLibrary(root: HTMLElement, app: StudioApp): () => void
     };
     detail.replaceChildren(
       el('div', { class: 'panel-head' }, el('h2', { text: 'Draft — next version' })),
+      // Above the fields, not below the publish button: the rejection names
+      // Part id or Version, and 400px of form between the message and the field
+      // made it read as a general warning.
+      error,
       el('div', { class: 'parts-form' },
         field('Part id', idInput),
         field('Version', versionInput),
+        // Say the rule before the click, not after the rejection. One line: the
+        // form already needs the height for its fields.
+        el('p', { class: 'hint', text: 'Versions are immutable — republish with a new number.' }),
         field('Geometry asset', selectAsset),
         field('Source part', partSelectHost),
         field('Joint type', jointSelect),
@@ -350,7 +378,6 @@ export function mountPartsLibrary(root: HTMLElement, app: StudioApp): () => void
         ] : []),
         interfaceHost,
       ),
-      error,
       // The publish action sits below the fields it validates, so an empty
       // form cannot be accepted by a stray click on a header control.
       el('div', { class: 'parts-publish' }, publish),
@@ -419,7 +446,7 @@ export function mountPartsLibrary(root: HTMLElement, app: StudioApp): () => void
               store.addPartInstance(template, id, [0, 0, 0]);
               app.navigate('#/assembly');
               app.toast(`Added ${id}`);
-            }, 'ghost', '展开一份实例并切换到组装台'),
+            }, 'ghost', 'Add an instance and open it in Assembly'),
           ),
         )),
       );

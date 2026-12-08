@@ -33,7 +33,7 @@ const INTERFACE_NAME = /^[a-z][a-z0-9_-]{0,39}$/;
 /** Assembly-facing names stay short enough for the narrow inspector label. */
 export function validateInterfaceName(name: string): void {
   if (typeof name !== 'string' || !INTERFACE_NAME.test(name)) {
-    throw new Error(`接口名 "${String(name)}" 需以小写字母开头，只能含小写字母、数字、- 或 _，最长 40 字符。`);
+    throw new Error(`Interface name "${String(name)}" must start with a lowercase letter and contain only lowercase letters, digits, "-" or "_" (max 40 characters).`);
   }
 }
 
@@ -72,27 +72,27 @@ export function validateInterfaceTarget(
 ): void {
   validateInterfaceName(name);
   if (!target || typeof target !== 'object' || Array.isArray(target)) {
-    throw new TypeError(`安装接口 ${name} 必须是对象。`);
+    throw new TypeError(`Interface ${name} must be an object.`);
   }
   if ('componentId' in target) {
     if (typeof target.componentId !== 'string' || !target.componentId.trim()) {
-      throw new TypeError(`安装接口 ${name} 的 componentId 必须是非空字符串。`);
+      throw new TypeError(`Interface ${name} needs a non-empty componentId.`);
     }
     if (typeof target.interface !== 'string' || !target.interface.trim()) {
-      throw new TypeError(`安装接口 ${name} 的 interface 必须是非空字符串。`);
+      throw new TypeError(`Interface ${name} needs a non-empty interface name.`);
     }
     const component = template.components?.find((item) => item.id === target.componentId);
-    if (!component) throw new Error(`安装接口 ${name} 引用了不存在的子装配 ${target.componentId}。`);
+    if (!component) throw new Error(`Interface ${name} points at unknown component ${target.componentId}.`);
     return;
   }
   if (typeof target.nodeId !== 'string' || !target.nodeId.trim()) {
-    throw new TypeError(`安装接口 ${name} 的 nodeId 必须是非空字符串。`);
+    throw new TypeError(`Interface ${name} needs a non-empty nodeId.`);
   }
   if (typeof target.anchorId !== 'string' || !target.anchorId.trim()) {
-    throw new TypeError(`安装接口 ${name} 的 anchorId 必须是非空字符串。`);
+    throw new TypeError(`Interface ${name} needs a non-empty anchorId.`);
   }
   const node = template.nodes.find((item) => item.id === target.nodeId);
-  if (!node) throw new Error(`安装接口 ${name} 引用了不存在的节点 ${target.nodeId}。`);
+  if (!node) throw new Error(`Interface ${name} points at unknown node ${target.nodeId}.`);
   // An anchor may only be bound when the asset is actually pinned by the
   // template. Otherwise a renamed asset would silently leave a dead interface.
   // An empty manifest set means an agent is authoring offline; publish-time
@@ -101,14 +101,14 @@ export function validateInterfaceTarget(
   if (manifests.length === 0) return;
   const manifest = manifests.find((item) => item.assetId === node.assetId);
   if (!manifest) {
-    throw new Error(`安装接口 ${name} 引用的资产 ${node.assetId} 不在当前清单中。`);
+    throw new Error(`Interface ${name} references asset ${node.assetId}, which is not in the current catalog.`);
   }
   // A template node has its own id; the anchor belongs to the manifest node it
   // was instantiated from. Comparing against `target.nodeId` would reject every
   // interface on a renamed template root.
   const manifestNodeId = node.assetNodeId ?? node.id;
   if (!findAnchor(manifest, manifestNodeId, target.anchorId)) {
-    throw new Error(`安装接口 ${name} 引用了资产 ${node.assetId} 上不存在的锚点 ${target.anchorId}。`);
+    throw new Error(`Interface ${name} points at anchor ${target.anchorId}, which asset ${node.assetId} does not declare.`);
   }
 }
 
@@ -149,9 +149,9 @@ export function renameInterface(
 ): PartTemplate {
   validateInterfaceName(to);
   const target = template.interfaces[from];
-  if (!target) throw new Error(`接口 ${from} 不存在。`);
+  if (!target) throw new Error(`Interface ${from} does not exist.`);
   if (from === to) return template;
-  if (to in template.interfaces) throw new Error(`接口 ${to} 已存在。`);
+  if (to in template.interfaces) throw new Error(`Interface ${to} already exists.`);
   let next = setInterface(template, to, target, manifests);
   next = removeInterface(next, from);
   return next;

@@ -91,7 +91,7 @@ nodes` is what a publish would write and hiding never changes it — so the view
 in the tree footer, next to the eyes that produced it.
 
 The three columns are not fixed: the divider between the tree and the viewport drags (double-click
-returns it, `←`/`→` move it when it has focus, and the width is remembered). It ships at 320 px rather
+returns it, `←`/`→` move it when it has focus, and the width is remembered). It ships at 360 px rather
 than the 270 it had: at 270 a three-deep branch spent 54 px on its rails and 51 px on the occurrence
 code, which left four characters of a name that needs twenty-eight — a 500-part export is full of
 `asme_b16_5_flange_welding_neck_class_150_…`, and the tree is where those names are read. Dragging it

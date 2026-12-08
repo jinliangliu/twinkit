@@ -87,6 +87,20 @@ test('previewBatchUpgrade 汇总两实例的渲染成本且不修改 draft', () 
   assert.equal(JSON.stringify(draft), before);
 });
 
+test('previewBatchUpgrade 报告模板字段变化，而非只比节点数', () => {
+  const { library, draft } = setup();
+  const review = previewBatchUpgrade(draft, upgradableTargets(draft, library), library, catalog);
+  // v2 raises the wheel limit from 90 to 120; node list is identical.
+  for (const item of review.items) {
+    assert.equal(item.fieldChanges.limits, 1, `${item.instanceId} 应报告一个 limits 变化`);
+    assert.equal(item.fieldChanges.addedNodes, 0);
+    assert.equal(item.fieldChanges.removedNodes, 0);
+    // The note carries the actual values, not just a count.
+    assert.match(item.fieldChanges.notes.join(' '), /limits \(0, 90\) → \(0, 120\)/,
+      `应给出具体前后值，实际 ${item.fieldChanges.notes.join(' ')}`);
+  }
+});
+
 test('rebindMany 一次提交升级多个实例，版本、覆盖与运动轨道都更新', () => {
   const { library, draft } = setup();
   const review = rebindMany(draft, upgradableTargets(draft, library), library, catalog);

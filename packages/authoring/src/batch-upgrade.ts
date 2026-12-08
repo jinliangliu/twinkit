@@ -15,7 +15,7 @@ import type { Catalog } from './catalog.js';
 import type { AssemblyDraft } from './draft.js';
 import { cloneMotion } from './motion-edit.js';
 import { effectiveOverrides, previewRebind, type PartBinding, type RebindPreview } from './part-bindings.js';
-import { resolvePart } from './parts.js';
+import { resolvePart, type PartTemplate } from './parts.js';
 import type { PartLibrary } from './part-library.js';
 
 /** One target in a batch, with the version it should move to. */
@@ -30,6 +30,22 @@ export interface BatchUpgradeItem extends RebindPreview {
   partId: string;
   /** Whether any sub-assembly version moves with this upgrade. */
   movesDependencies: boolean;
+  /**
+   * How the template itself changed between the pinned version and the target.
+   * Same node count is not the same shape: a pivot or a limit can move while
+   * the node list stays identical, and that is exactly what an operator needs
+   * to see before approving.
+   */
+  fieldChanges: {
+    pivot: number;
+    limits: number;
+    dataBinding: number;
+    constraint: number;
+    addedNodes: number;
+    removedNodes: number;
+    /** Human-readable diffs, e.g. `limits 90 → 120`. Empty when nothing moved. */
+    notes: string[];
+  };
 }
 
 /** Whole-batch review. Nothing here mutates the draft. */
@@ -40,6 +56,45 @@ export interface BatchUpgradePreview {
   droppedOverrides: number;
   dependencyChanges: number;
   replacedTracks: number;
+}
+
+/**
+ * Compare two template versions node by node. A template whose node list is
+ * unchanged can still move a pivot or widen a limit; "same node count" would
+ * hide that, and the pivot is exactly what determines how a joint swings.
+ */
+function templateFieldChanges(from: PartTemplate, to: PartTemplate): BatchUpgradeItem['fieldChanges'] {
+  type TemplateNode = PartTemplate['nodes'][number];
+  const before = new Map<string, TemplateNode>();
+  for (const node of from.nodes) before.set(node.id, node);
+  const after = new Map<string, TemplateNode>();
+  for (const node of to.nodes) after.set(node.id, node);
+  const changes: BatchUpgradeItem['fieldChanges'] = {
+    pivot: 0, limits: 0, dataBinding: 0, constraint: 0, addedNodes: 0, removedNodes: 0, notes: [],
+  };
+  const num = (value: unknown): string => Array.isArray(value) ? `(${value.join(', ')})` : String(value);
+  for (const [id, next] of after) {
+    const previous = before.get(id);
+    if (!previous) { changes.addedNodes += 1; continue; }
+    if (JSON.stringify(previous.pivot ?? null) !== JSON.stringify(next.pivot ?? null)) {
+      changes.pivot += 1;
+      changes.notes.push(`${id} pivot ${num(previous.pivot ?? [0, 0, 0])} → ${num(next.pivot ?? [0, 0, 0])}`);
+    }
+    if (JSON.stringify(previous.limits ?? null) !== JSON.stringify(next.limits ?? null)) {
+      changes.limits += 1;
+      changes.notes.push(`${id} limits ${num(previous.limits ?? [])} → ${num(next.limits ?? [])}`);
+    }
+    if ((previous.dataBinding ?? '') !== (next.dataBinding ?? '')) {
+      changes.dataBinding += 1;
+      changes.notes.push(`${id} signal ${previous.dataBinding || 'none'} → ${next.dataBinding || 'none'}`);
+    }
+    if ((previous.constraint ?? 'fixed') !== (next.constraint ?? 'fixed')) {
+      changes.constraint += 1;
+      changes.notes.push(`${id} joint ${previous.constraint ?? 'fixed'} → ${next.constraint ?? 'fixed'}`);
+    }
+  }
+  for (const id of before.keys()) if (!after.has(id)) changes.removedNodes += 1;
+  return changes;
 }
 
 /** Resolve the latest version of every binding that has one available. */
@@ -89,6 +144,10 @@ export function previewBatchUpgrade(
       ...preview,
       partId: binding.template.partId,
       movesDependencies: preview.dependencyChanges.length > 0,
+      fieldChanges: templateFieldChanges(
+        library.require(binding.template.partId, binding.template.version),
+        library.require(binding.template.partId, toVersion),
+      ),
     });
   }
 

@@ -60,7 +60,12 @@ const shot = async (name, scrollToSelector) => {
   if (scrollToSelector) {
     await page.locator(scrollToSelector).first().scrollIntoViewIfNeeded();
   } else {
-    await page.evaluate(() => document.querySelector('.inspector')?.scrollTo(0, 0));
+    await page.evaluate(() => {
+      document.querySelector('.inspector')?.scrollTo(0, 0);
+      // The Parts pane is left where the check put it: a top-of-form error and
+      // a bottom-of-form error need different scroll positions, and the app
+      // scrolls to the message it just showed.
+    });
   }
   await page.evaluate(() => document.fonts.ready);
   const file = `${String(shotIndex).padStart(3, '0')}-${name}.png`;
@@ -115,6 +120,11 @@ try {
     // Publishing advances the version field; set it back to the one already
     // published so the immutability rule is actually exercised.
     const version = page.locator('.parts-form .input[type=text]').nth(1);
+    // Publishing moved the field to the next free version; capture that before
+    // typing the duplicate on purpose, so the rejection is clearly a deliberate
+    // test rather than the form's default.
+    assert.equal(await version.inputValue(), '1.0.1', '发布后版本字段应预填下一个可用版本');
+    await shot('parts-version-prefilled');
     await version.fill('1.0.0');
     await version.dispatchEvent('change');
     await page.locator('.parts-publish-button').click();
@@ -129,13 +139,21 @@ try {
     await page.locator('.parts-interface-add input').fill('Bad Name');
     await page.getByRole('button', { name: 'Add interface' }).click();
     const message = await page.locator('.parts-interface-error').innerText();
-    assert.match(message, /接口名/);
+    assert.match(message, /Interface name/);
     assert.equal(await page.locator('.parts-interface-row').count(), before,
       '被拒绝的接口不应进入草稿');
     assert.equal(await page.locator('.parts-publish-button').isDisabled(), true,
       '接口错误必须同时禁用 Publish，不能提交已知非法数据');
+    // The rejected value must stay in the field with a marked input: an error
+    // that quotes a name no longer on screen is not actionable. Clear it only
+    // after the evidence shot.
+    assert.equal(await page.locator('.parts-interface-add input').inputValue(), 'Bad Name',
+      '被拒绝的值应保留在输入框');
+    assert.equal(await page.locator('.parts-interface-add input').evaluate((el) =>
+      el.classList.contains('is-invalid')), true, '接口输入框应显示错误态');
+    const screenshot = await shot('parts-interface-invalid');
     await page.locator('.parts-interface-add input').fill('');
-    return { screenshot: await shot('parts-interface-invalid'), message };
+    return { screenshot, message };
   });
 
   await check('同源零件放入组装台两次，两个实例均可见', async () => {
@@ -156,7 +174,7 @@ try {
     // Capture the real scoped node ids from the DOM so a reviewer does not
     // have to read them off a truncated screenshot.
     const nodeIds = await page.evaluate(() =>
-      [...document.querySelectorAll('.scene-tree .tree-row')]
+      [...document.querySelectorAll('.tree-body .tree-row')]
         .map((row) => row.getAttribute('data-node-id')).filter(Boolean));
     return { screenshot: await shot('assembly-two-instances'), tree, bindings, nodeIds };
   });
@@ -175,6 +193,9 @@ try {
     await partId.fill('qa_valve');
     await partId.dispatchEvent('change');
     const version = page.locator('.parts-form .input[type=text]').nth(1);
+    // Pointing at an existing part prefills the next free version, so the
+    // operator is not led into a guaranteed rejection.
+    assert.equal(await version.inputValue(), '1.0.1', '同一 partId 应预填下一个可用版本');
     await version.fill('2.0.0');
     await version.dispatchEvent('change');
     await page.locator('.parts-publish-button').click();
@@ -271,7 +292,7 @@ try {
     assert.match(state.parent, /qv1/, '连接后父级应是选中的同级零件');
     // A parent that now has a child renders an expand control on its row.
     const nested = await page.evaluate(() =>
-      [...document.querySelectorAll('.scene-tree .tree-row')]
+      [...document.querySelectorAll('.tree-body .tree-row')]
         .some((row) => /qv1/.test(row.textContent ?? '') && row.querySelector('[aria-expanded]') !== null));
     return { screenshot: await shot('connect-result'), state, nested };
   });
@@ -447,6 +468,12 @@ try {
     const version = page.locator('.parts-form .input[type=text]').nth(1);
     await version.fill('3.0.0');
     await version.dispatchEvent('change');
+    // Change a field so the review table has a real difference to report: a
+    // template that only renumbers its version is the one case where "same node
+    // count" is genuinely the whole story.
+    const highLimit = page.locator('.parts-form .field', { hasText: 'High limit' }).locator('input');
+    await highLimit.fill('120');
+    await highLimit.dispatchEvent('change');
     await page.locator('.parts-publish-button').click();
     await page.waitForFunction(() => document.querySelector('.parts-list')?.textContent?.includes('3.0.0'));
     await shot('batch-new-version-published');
@@ -467,6 +494,8 @@ try {
     const safeFocus = await page.evaluate(() =>
       document.activeElement?.textContent?.trim());
     assert.equal(safeFocus, 'Keep current', '批量确认的安全动作应默认获得焦点');
+    const initialCount = await page.locator('.batch-selected-count').innerText();
+    assert.match(initialCount, new RegExp(`${rows} of ${rows} selected`), '初始应全选并显示计数');
     await shot('batch-upgrade-review');
 
     // Uncheck the first row: the applied count must follow the selection.
@@ -480,6 +509,14 @@ try {
     // The scope summary must describe the pending selection, not the full set.
     const selectedScope = await page.locator('.batch-summary dd').first().innerText();
     assert.match(selectedScope, /1 → 1 nodes/, `Scope 应随勾选缩减，实际 ${selectedScope}`);
+    const partialCount = await page.locator('.batch-selected-count').innerText();
+    assert.match(partialCount, new RegExp(`1 of ${rows} selected`), '已选计数应随勾选更新');
+    const selectAllState = await page.evaluate(() => {
+      const box = document.querySelector('.batch-select-all input');
+      return box ? { checked: box.checked, indeterminate: box.indeterminate } : undefined;
+    });
+    assert.equal(selectAllState?.checked, false, '部分选中时全选框不应为勾选态');
+    assert.equal(selectAllState?.indeterminate, true, '部分选中时全选框应为不定态');
     await shot('batch-upgrade-selection');
     await page.locator('dialog.batch-upgrade-dialog button[value=confirm]').click();
     // The dialog's close handler (where onConfirm runs) fires asynchronously
@@ -498,37 +535,62 @@ try {
     assert.match(pinned.trim(), /@3\.0\.0$/, '右侧应显示升级后的模板版本');
     await shot('batch-upgrade-applied', '.part-version-readout');
 
-    // The remaining (unchecked) instance is still upgradable, so the bar must
-    // switch back to the available state after dismissing the result.
-    await page.locator('.upgrade-bar-dismiss').click();
-    const remaining = await page.locator('.upgrade-bar.is-available .upgrade-bar-text').innerText();
-    assert.match(remaining, /1 upgrade available/, `取消勾选的实例应保持原版本，实际 ${remaining}`);
-
-    // Undo from the undo button path: re-apply, then undo via the bar.
-    await page.locator('.upgrade-bar-review').click();
-    await page.waitForSelector('dialog.batch-upgrade-dialog');
-    await page.locator('dialog.batch-upgrade-dialog button[value=confirm]').click();
-    await page.waitForSelector('.upgrade-bar.is-done');
+    // Undo the same batch that was just applied: the receipt and the rollback
+    // must name the same instance, or a reviewer cannot tell what reverted.
     await page.locator('.upgrade-bar-undo').click();
     // Undo reports on the same durable strip, naming the instance it reverted.
     await page.waitForSelector('.upgrade-bar.is-undone');
     const undoneText = await page.locator('.upgrade-bar.is-undone .upgrade-bar-text').innerText();
-    assert.match(undoneText, /Undid qv1/, `撤销结果应点名实例，实际 ${undoneText}`);
+    assert.match(undoneText, /Undid qv20/, `撤销结果应与被撤销的实例一致，实际 ${undoneText}`);
     // Undo restores the pre-edit selection, which would hide the Part template
     // readout. The strip must put the reverted instance back in focus so the
     // rollback stays checkable.
     const pinnedAfterUndo = await page.locator('.part-version-readout code').innerText().catch(() => '');
-    assert.match(pinnedAfterUndo.trim(), /@1\.0\.0$/, '撤销后仍应选中实例并可核对版本回退');
+    assert.match(pinnedAfterUndo.trim(), /@2\.0\.0$/, '撤销后应选中同一实例并显示回退后的版本');
     // Capture the undo receipt before dismissing it.
     const screenshot = await shot('batch-upgrade-undone', '.part-version-readout');
+    // Dismissing must hand the slot back to the pending list: both instances
+    // are upgradable again after the rollback.
     await page.locator('.upgrade-bar-dismiss').click();
     await page.waitForSelector('.upgrade-bar.is-available');
+    const remaining = await page.locator('.upgrade-bar.is-available .upgrade-bar-text').innerText();
+    assert.match(remaining, /2 upgrades available/, `撤销后应恢复两个待升级项，实际 ${remaining}`);
     return {
       screenshot, label, rows,
       doneText, selected, pinned, undoneText,
       remaining,
       afterUndo: await page.locator('.upgrade-bar.is-available .upgrade-bar-text').innerText(),
     };
+  });
+
+  await check('极限态：超长节点名不撑破树行，完整值仍在 title', async () => {
+    const row = page.locator('.tree-body .tree-row').nth(1);
+    await row.click();
+    const name = page.locator('.node-identity .node-name');
+    await name.waitFor();
+    const long = 'extremely_long_pressure_transmitter_manifold_assembly_left_bank_01';
+    await name.fill(long);
+    await name.press('Enter');
+    await page.waitForFunction((expected) =>
+      [...document.querySelectorAll('.tree-body .tree-name')]
+        .some((el) => el.textContent === expected), long);
+    const metrics = await page.evaluate(() => {
+      const treeName = [...document.querySelectorAll('.tree-body .tree-name')]
+        .find((el) => el.textContent?.startsWith('extremely_long'));
+      const row = treeName?.closest('.tree-row');
+      return treeName && row ? {
+        rowOverflow: row.scrollWidth - row.clientWidth,
+        nameClips: treeName.scrollWidth > treeName.clientWidth,
+        title: treeName.getAttribute('title') ?? '',
+      } : undefined;
+    });
+    assert.ok(metrics, '超长名称应出现在树中');
+    assert.ok(metrics.rowOverflow <= 1, `树行不应横向溢出，实际 ${metrics.rowOverflow}px`);
+    assert.equal(metrics.nameClips, true, '超长名称应由省略号截断');
+    assert.match(metrics.title, new RegExp(long.slice(0, 20)), 'title 应保留完整名称');
+    const screenshot = await shot('tree-long-name');
+    await page.keyboard.press('Control+z');
+    return { screenshot, metrics };
   });
 } finally {
   if (errors.length) {

@@ -566,14 +566,14 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         if (lastUpgrade) lastUpgrade = { ...lastUpgrade, undone: true };
         renderUpgradeBar();
         if (!label) lastUpgrade = undefined;
-      }, 'ghost');
+      }, 'primary');
       undo.classList.add('btn-compact', 'upgrade-bar-undo');
       const stillAvailable = upgradableTargets(store.state.draft, store.parts).length;
       // Primary for the next useful step, quiet for the two closing actions:
       // three equally weighted buttons in a 200px strip invite a misclick on
       // Dismiss, which throws away the undo receipt.
       const reviewMore = stillAvailable > 0
-        ? button(`Review remaining ${stillAvailable}`, openBatchUpgrade, 'primary')
+        ? button(`Review remaining ${stillAvailable}`, openBatchUpgrade, 'ghost')
         : undefined;
       reviewMore?.classList.add('btn-compact', 'upgrade-bar-more');
       upgradeBar.className = 'upgrade-bar is-done';
@@ -679,7 +679,10 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       container: workspace,
       cssVar: '--tree-w',
       storageKey: 'twinkit.studio.treeWidth.v1',
-      fallback: 320,
+      // 360, not 320: at the old default a depth-3 row had ~27px left for the
+      // name once indent, icons and the occurrence badge took theirs, so every
+      // nested part read as "valve_…". The viewport keeps its 380px floor.
+      fallback: 360,
       // 300 is the width at which the panel still has its own name: narrower,
       // the header title was the first thing to go ("SCENE TR…") while the two
       // buttons beside it kept their full labels, which reads as a broken
@@ -1567,7 +1570,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
                 class: 'tree-upgrade-mark',
                 title: `Part template can upgrade to ${upgradeByRoot.get(node.id)}`,
                 'aria-label': `Can upgrade to ${upgradeByRoot.get(node.id)}`,
-                text: '↑',
+                text: '▲',
               })
             : null,
           // Folding a module away hides the rows that would have shown what is
@@ -1928,7 +1931,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       // A shape key for the upgrade marker, which is not a coloured dot.
       ...(upgradable > 0
         ? [el('span', { class: 'tree-legend-item', title: 'Up-arrow badge on a row: this part template has a newer version' },
-            el('i', { class: 'tree-legend-upgrade', text: '↑' }), `${upgradable} upgradable`)]
+            el('i', { class: 'tree-legend-upgrade', text: '▲' }), `${upgradable} upgradable`)]
         : []),
     );
   }
@@ -2462,7 +2465,9 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     const source = isAsset
       ? badge('from asset', 'ok')
       : isOrigin
-        ? badge('unset · origin', 'warn')
+        // "unset · origin" read as two juxtaposed labels; spell out that zero
+        // means unset and where that leaves the joint.
+        ? badge('not set — at origin', 'warn')
         : badge('custom', 'accent');
 
     // Millimetre precision is what a pivot is set to; six decimals made the
@@ -2554,9 +2559,12 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       : isOrigin
         ? el('p', {
             class: 'note is-warn',
+            // "Machine origin" is only the same point for a baked part; the
+            // contract's pivot lives in the node's own geometry frame. Name the
+            // general case and the common consequence.
             text: centre
-              ? 'Not set: the joint turns about the machine origin and throws the part across the skid. Type a point, or use the part centre.'
-              : 'Not set: the joint turns about the machine origin and throws the part across the skid. Type the three coordinates above.',
+              ? 'The pivot is not set, so the joint turns about the node origin (the machine origin for baked parts) and will throw the part across the skid. Type a point, or use the part centre.'
+              : 'The pivot is not set, so the joint turns about the node origin (the machine origin for baked parts) and will throw the part across the skid. Type the three coordinates above.',
           })
         : el('p', {
             class: 'muted note',
@@ -3079,6 +3087,9 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     return section(
       'Module',
       el('p', { class: 'muted note', text: 'Publish this subtree as a reusable part. Part instances inside it are recorded as pinned child templates.' }),
+      // Same rule as the Parts editor, stated before the click rather than as a
+      // rejection: two publish surfaces must not teach different rules.
+      el('p', { class: 'hint', text: 'Versions are immutable — republish with a new number.' }),
       field('Part id', idInput),
       // After a successful publish the box points at the next version, so it
       // must not be labelled as the version that was just written.
@@ -3179,11 +3190,28 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       class: 'confirm-message',
       text: `${review.items.length} instances can move to a newer template version.`,
     });
+    // Select-all mirrors the rows both ways: checked when every row is on,
+    // indeterminate when some are. Without it a long batch means ticking each
+    // row and no way to say "just the three I unchecked".
+    const selectAll = el('input', {
+      type: 'checkbox', id: `${id}-all`, checked: true, 'aria-label': 'Select all upgrades',
+    });
+    const selectedCount = el('span', { class: 'batch-selected-count', 'aria-live': 'polite' });
+    selectAll.addEventListener('change', () => {
+      for (const box of checkboxes) {
+        box.checked = selectAll.checked;
+        box.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    });
     const syncConfirm = (): void => {
       const chosen = review.items.filter((_, index) => checkboxes[index]?.checked);
         confirm.textContent = chosen.length === 0 ? 'Select upgrades'
         : `Upgrade ${chosen.length} ${chosen.length === 1 ? 'instance' : 'instances'}`;
       confirm.disabled = chosen.length === 0;
+      const total = checkboxes.length;
+      selectAll.checked = chosen.length === total && total > 0;
+      selectAll.indeterminate = chosen.length > 0 && chosen.length < total;
+      selectedCount.textContent = `${chosen.length} of ${total} selected`;
       // The scope is what the operator is about to commit, not what was
       // initially offered. Leaving it at the all-selected total would hide
       // the consequence of unchecking a row.
@@ -3217,8 +3245,15 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         : `${delta > 0 ? '+' : ''}${delta} ${Math.abs(delta) === 1 ? 'node' : 'nodes'}`;
       // Say what else changes: a bare node count leaves the operator without a
       // reason to review one row over another.
+      // What actually changed inside the template: a node count alone hides a
+      // moved pivot or a widened limit, which is the part that changes motion.
+      // Exact before → after for each field that moved: "1 limits" still leaves
+      // the operator guessing, and the pivot is what changes how it moves.
+      const changed = [...item.fieldChanges.notes];
+      if (item.fieldChanges.addedNodes) changed.push(`+${item.fieldChanges.addedNodes} nodes`);
+      if (item.fieldChanges.removedNodes) changed.push(`-${item.fieldChanges.removedNodes} nodes`);
       const detail = [
-        nodeCost,
+        changed.length ? changed.join('; ') : nodeCost,
         item.replacedTrackIds.length ? `${item.replacedTrackIds.length} motion ${item.replacedTrackIds.length === 1 ? 'track' : 'tracks'}` : '',
         item.droppedOverrides.length ? `${item.droppedOverrides.length} overrides dropped` : '',
         item.movesDependencies
@@ -3249,9 +3284,12 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     const table = el('table', { class: 'batch-upgrade-table' },
       el('caption', { class: 'sr-only', text: 'Available part template upgrades' }),
       el('thead', {}, el('tr', {},
-        el('th', { scope: 'col', text: 'Apply' }),
+        el('th', { scope: 'col' }, el('label', { for: selectAll.id, class: 'batch-select-all' }, selectAll,
+          el('span', { class: 'sr-only', text: 'Select all' }))),
         el('th', { scope: 'col', text: 'Instance / version' }),
-        el('th', { scope: 'col', text: 'Cost' }),
+        // "Changes", not "Cost": the column lists what moves in the template
+        // (limits, pivot, signal), and "cost" reads as a price to pay.
+        el('th', { scope: 'col', text: 'Changes' }),
       )),
       el('tbody', {}, ...rows),
     );
@@ -3262,7 +3300,10 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       class: 'confirm-popover batch-upgrade-dialog',
       'aria-labelledby': `${id}-title`, 'aria-describedby': `${id}-detail`,
     },
-      el('h1', { id: `${id}-title`, class: 'confirm-title', text: 'Review part upgrades' }),
+      el('div', { class: 'batch-title-row' },
+        el('h1', { id: `${id}-title`, class: 'confirm-title', text: 'Review part upgrades' }),
+        selectedCount,
+      ),
       intro,
       wrapper,
       el('dl', { id: `${id}-detail`, class: 'batch-summary' },
@@ -3286,6 +3327,8 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       const chosen = targets.filter((_, index) => checkboxes[index]?.checked);
       if (chosen.length) onConfirm(chosen);
     }, { once: true });
+    // Seed the count and the select-all state before the first paint.
+    syncConfirm();
     document.body.append(dialog);
     dialog.showModal();
   }

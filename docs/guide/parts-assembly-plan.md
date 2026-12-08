@@ -66,13 +66,11 @@ Assembly：添加/复制实例 → 自由摆放 → 选接口并预览对齐 →
 ### 限制与待办
 
 - 当前仅单根、非嵌套模板；同一 draft 的动作只合并相同时长和循环模式，不自动重定时。
-- 模板仓库已可持久化，但尚未实现升级差异的界面预览与确认；`previewRebind()` 只提供数据，UI 需自行呈现。
 - 现有 Catalog 按 assetId 唯一，尚不支持同一资产多版本并存；需要存储与发布依赖设计，不能仅添加版本字段假装支持。
 - 复用按 node id 与身份签名匹配；改变零件、裁剪集或资产仍会重建该实例。484+ 实例的逐帧位姿更新应走 `setNodeMatrix`，不要整表 `setNodes`。
 - 复用依赖 luma 9.4 私有 `Model.props` / `_gpuGeometry.attributes` 的集中兼容访问；luma 升级时先核对 `assets.ts` 的读取点。
 - 浏览器验收在当前环境实际后端为 WebGL2（含强制与正常路径），未验证到 WebGPU；需在具备适配器的环境复跑。
-- Parts 编辑器目前支持单节点模板；安装接口与多节点子装配仍只能在 authoring API 层表达，没有界面。
-- 组装台的模板升级用原生 `<dialog>` 展示差异并确认；差异数据来自 `previewRebind()`，界面不呈现节点级手工修改的逐项对比。
+- 组装台的模板升级用原生 `<dialog>` 展示差异并确认；差异数据来自 `previewRebind()`，界面不呈现节点级手工修改的逐项对比。批量升级见下文「跨模块批量升级审查」。
 
 ### 已完成：P1 Parts 编辑界面与模板升级交互
 
@@ -130,6 +128,20 @@ Assembly：添加/复制实例 → 自由摆放 → 选接口并预览对齐 →
 - 批量升级后自动选中第一个被升级实例的根节点并展开其祖先，右侧 `Part template` 段显示 `pinned @版本`、`Instance <id>`、`Outdated: pinned x, latest y`；撤销后同样保留选中，回退状态可就地核对。
 - 结果改为常驻条（两行布局，文字不省略）：成功态 `✓ Upgraded qv20 → 3.0.0 · 1 upgrade left`，撤销态 `↶ Undid qv1 upgrade → back to 1.0.0`，都带 `Review remaining N` 与 `×`。去掉了与条重复的成功 toast。
 - 审查表的未勾选行置灰并加 `Skipped` 标签与删除线；Cost 改为增量语义（`same node count` / `+1 node`）并补运动轨道数；确认键从破坏性红改为正向 primary。
-- 浏览器回归扩到 17 项断言，round16 17/17；全量 test 564/564。盲测 16 轮，无 Blocker；剩余 Major 为信息密度与既有全局问题（名称截断、徽标硬裁、pivot 警告），已记录。
+- 浏览器回归扩到 17 项断言，round16 17/17；全量 test 564/564。
 
-下一步：无既定路线图项。既有全局问题（场景树列宽导致名称截断、右侧草稿面板底部被裁、pivot 警告文案、版本错误定位、类型徽标硬裁）仍未处理。
+### 已完成：可读性与反馈收口（2026-12-08）
+
+- 场景树默认宽 320 → 360 px，`min` 仍 300、视口下限 380；行内 occurrence 短码改为可收缩并加省略号（此前 `flex: none` 会把 `valvestem_01` 硬裁成 `valveste`）。短码本身仍是契约约定的 8 字符，完整 `assetNodeId` 在悬停 title。
+- pivot 警告改为完整句子（`The pivot is not set, so the joint turns about the machine origin and will throw the part across the skid…`），状态徽标从 `unset · origin` 改为 `not set — at origin`。
+- 零件库发布错误从表单底部移到顶部、紧邻 Part id / Version，无效字段同时聚焦并加红框，消除原先约 400 px 的错位。
+- 批量审查表增加全选复选框（部分选中时 indeterminate）、`N of M selected` 计数，复选框用 `accent-color` 对齐主色。
+- 接口文案英文化：规则层错误与界面提示不再中英混排；命名规则前置到接口区说明，`min-width: 0` 修复 grid 子项溢出导致的文字截断，错误出现时居中滚动到消息处。
+- 发布表单：错误移至表单顶部紧邻 Part id / Version；「版本不可变」规则前置为一行提示；同名 partId 预填下一个可用版本；Publish 固定在面板底部，错误与提交同时可见。
+- 审查表 `Cost` 改名为 `Changes` 并列出具体前后值（`part_root limits (0, 90) → (0, 120)`），由 `templateFieldChanges()` 逐节点比对 pivot/limits/signal/joint 生成；跳过行连同变更值一起灰化划线。
+- 应用后撤销改为 primary、Review remaining 降为 ghost；撤销回执常驻并可再点 Review remaining。
+- 浏览器回归扩到 18 项（含超长节点名极限态、版本预填、同批次撤销），round15 18/18；全量 test 565/565（含 `fieldChanges` 与接口英文断言）。
+- 并行评审团四组：契约与渲染参数无 Blocker/Major；文档与安全维度 5 项 Major 已修（`studio.md` 树宽 320→360、路线图过期待办、`twinkit-project.md` 压力场/流场表述与 `/control` 描述、deploy README 补 `/control` 与 GET-only 入口）。
+- 盲测 7 轮：首轮 1 Blocker（中文文案阻断）→ 逐轮修至无 Blocker；剩余 Major 为产品设计取舍（发布无二次确认、发布与 Add to assembly 主次）与既有全局问题。
+
+下一步：无既定路线图项。剩余已知问题：检查器 NAME 在窄容器内截断、场景树垃圾桶图标无文字标签、发布成功仅 toast、右侧草稿面板底部被裁、发布无二次确认、结果条无 Redo。

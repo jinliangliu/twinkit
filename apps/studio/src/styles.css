@@ -455,6 +455,35 @@ body.is-resizing {
   font-weight: 600;
 }
 
+/* Brand checkbox, native behaviour: accent-color keeps the keyboard, focus and
+   checked-state semantics the browser already gets right. */
+.batch-upgrade-table input[type="checkbox"] {
+  inline-size: 14px;
+  block-size: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.batch-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+
+.batch-title-row .confirm-title {
+  margin: 0;
+}
+
+.batch-selected-count {
+  flex: none;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
 .batch-upgrade-table tbody th {
   display: grid;
   gap: 2px;
@@ -508,6 +537,14 @@ body.is-resizing {
   text-decoration: line-through;
 }
 
+/* The change text belongs to the same excluded row: leaving it at full strength
+   made the skipped row look like it was still going to be applied. */
+.batch-upgrade-table tbody tr.is-excluded .batch-cost {
+  opacity: 0.55;
+  text-decoration: line-through;
+  text-decoration-color: rgba(255, 255, 255, 0.25);
+}
+
 .batch-part {
   color: var(--text);
   font-size: 11.5px;
@@ -540,7 +577,7 @@ body.is-resizing {
      from the hidden-state dots at this size. */
   background: var(--accent);
   color: #06222a;
-  font-size: 10px;
+  font-size: 8px;
   font-weight: 700;
   line-height: 1;
 }
@@ -1747,8 +1784,19 @@ body.is-resizing {
   border-radius: 3px;
   padding: 1px 4px;
   letter-spacing: 0.2px;
-  flex: none;
   margin-left: 2px;
+  /* A badge that cannot shrink hard-clips to "valvebod" with no ellipsis,
+     which reads as a typo. Shrink it like the name, keep the full text in the
+     DOM, and let the title carry it. */
+  /* Name wins the fight for width: the badge shrinks first (higher shrink
+     factor) and never below a readable stub, so a deep row keeps its name and
+     the badge degrades to "valve…" instead of "val…". */
+  flex: 0 4 auto;
+  min-width: 46px;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tree-code.is-match {
@@ -3819,7 +3867,9 @@ input[type="number"].input {
 
 .parts-detail {
   overflow: auto;
-  padding-bottom: 12px;
+  /* Clears the pinned publish bar: without it the last line of an error scrolls
+     underneath the bar and reads as truncated. */
+  padding-bottom: 56px;
 }
 
 .parts-head-actions {
@@ -3887,7 +3937,14 @@ input[type="number"].input {
 .parts-publish {
   display: flex;
   justify-content: flex-end;
-  padding: 0 12px;
+  padding: 8px 12px;
+  /* The form is taller than the pane, and the error sits at the top. A pinned
+     action keeps the submit visible next to the message that explains why it
+     is disabled, instead of below the fold. */
+  position: sticky;
+  inset-block-end: 0;
+  background: var(--panel);
+  border-top: 1px solid var(--line-soft);
 }
 
 .parts-interfaces {
@@ -3897,6 +3954,14 @@ input[type="number"].input {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface-2);
+  /* Grid items default to min-width: auto and refuse to shrink, so a long rule
+     sentence widened the column and got clipped at the panel edge instead of
+     wrapping. */
+  min-width: 0;
+}
+
+.parts-interfaces > * {
+  min-width: 0;
 }
 
 .parts-interface-head {
@@ -3937,6 +4002,11 @@ input[type="number"].input {
   margin: 0;
   color: var(--error);
   font-size: 12px;
+  /* A rule sentence is longer than the column; wrapping keeps it readable
+     instead of running under the Add button. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
 }
 
 .parts-interface-error[hidden] {
