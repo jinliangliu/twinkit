@@ -72,6 +72,38 @@ class IssueCollector {
   }
 }
 
+/**
+ * The closed key sets, kept in lockstep with
+ * `schemas/assembly-definition.schema.json` (`additionalProperties: false`).
+ *
+ * They are exported because a document the schema rejects and this validator
+ * accepts is a contract bug: `packages/protocol/test/schema-parity.test.mjs`
+ * reads the schema file and fails when these lists and its `properties` diverge.
+ */
+export const ASSEMBLY_ROOT_KEYS = ['assemblyId', 'version', 'nodes', 'viewGroups', 'views', 'motion'] as const;
+export const ASSEMBLY_NODE_KEYS = ['id', 'assetId', 'assetNodeId', 'parentId', 'transform', 'constraints'] as const;
+export const ASSEMBLY_TRANSFORM_KEYS = ['position', 'rotation'] as const;
+export const ASSEMBLY_CONSTRAINT_KEYS = ['type', 'axis', 'limits', 'pivot', 'dataBinding'] as const;
+
+/** Report every key a closed object does not declare. */
+function rejectUnknownKeys(
+  value: Record<string, unknown>,
+  allowed: readonly string[],
+  path: string,
+  out: IssueCollector,
+): void {
+  const permitted = new Set(allowed);
+  for (const key of Object.keys(value)) {
+    if (!permitted.has(key)) {
+      out.add(
+        path === '' ? key : `${path}.${key}`,
+        'unknown-field',
+        `Unknown field "${key}"; the contract is closed. Remove it or add it to the schema first.`,
+      );
+    }
+  }
+}
+
 /** Validate a document and collect every issue instead of stopping at the first. */
 export function validateAssemblyDefinition(value: unknown): ValidationReport {
   const out = new IssueCollector();
@@ -80,6 +112,8 @@ export function validateAssemblyDefinition(value: unknown): ValidationReport {
     out.add('', 'expected-object', 'An assembly definition must be a JSON object.');
     return out.report();
   }
+
+  rejectUnknownKeys(value, ASSEMBLY_ROOT_KEYS, '', out);
 
   if (!isNonEmptyString(value['assemblyId'])) {
     out.add('assemblyId', 'missing-string', 'assemblyId must be a non-empty string.');
@@ -231,6 +265,11 @@ function validateViews(value: unknown, out: IssueCollector): void {
 
 const EASINGS = new Set(['linear', 'ease-in', 'ease-out', 'ease-in-out', 'step']);
 
+/** Closed key sets for the motion clip, as `$defs.motion*` declares them. */
+const MOTION_KEYS = ['id', 'name', 'duration', 'loop', 'tracks'] as const;
+const MOTION_TRACK_KEYS = ['nodeId', 'keys'] as const;
+const MOTION_KEYFRAME_KEYS = ['time', 'value', 'ease'] as const;
+
 /**
  * A motion clip is only useful if every track points at a real node and every
  * key can be sampled. Out-of-range or unordered keys are rejected here rather
@@ -243,6 +282,8 @@ function validateMotion(value: unknown, nodeIds: ReadonlySet<string>, out: Issue
     out.add('motion', 'expected-object', 'motion must be a JSON object when present.');
     return;
   }
+
+  rejectUnknownKeys(value, MOTION_KEYS, 'motion', out);
 
   if (!isNonEmptyString(value['id'])) {
     out.add('motion.id', 'missing-string', 'motion.id must be a non-empty string.');
@@ -276,6 +317,8 @@ function validateMotion(value: unknown, nodeIds: ReadonlySet<string>, out: Issue
       continue;
     }
 
+    rejectUnknownKeys(track, MOTION_TRACK_KEYS, path, out);
+
     const nodeId = track['nodeId'];
     if (!isNonEmptyString(nodeId)) {
       out.add(`${path}.nodeId`, 'missing-string', 'nodeId must name the node the track drives.');
@@ -301,6 +344,7 @@ function validateMotion(value: unknown, nodeIds: ReadonlySet<string>, out: Issue
         out.add(keyPath, 'expected-object', 'Each keyframe must be a JSON object.');
         continue;
       }
+      rejectUnknownKeys(key, MOTION_KEYFRAME_KEYS, keyPath, out);
       const time = key['time'];
       if (!isNumber(time) || time < 0) {
         out.add(`${keyPath}.time`, 'invalid-time', 'time must be a finite number of seconds >= 0.');
@@ -342,6 +386,8 @@ function validateNodes(nodes: unknown[], out: IssueCollector): boolean {
       continue;
     }
 
+    rejectUnknownKeys(node, ASSEMBLY_NODE_KEYS, path, out);
+
     if (!isNonEmptyString(node['id'])) {
       out.add(`${path}.id`, 'missing-string', 'id must be a non-empty string.');
       ok = false;
@@ -368,6 +414,7 @@ function validateNodes(nodes: unknown[], out: IssueCollector): boolean {
       out.add(`${path}.transform`, 'expected-object', 'transform must declare position and rotation.');
       ok = false;
     } else {
+      rejectUnknownKeys(transform, ASSEMBLY_TRANSFORM_KEYS, `${path}.transform`, out);
       if (!isVec3(transform['position'])) {
         out.add(
           `${path}.transform.position`,
@@ -391,8 +438,25 @@ function validateNodes(nodes: unknown[], out: IssueCollector): boolean {
       if (!Array.isArray(constraints)) {
         out.add(`${path}.constraints`, 'expected-array', 'constraints must be an array when present.');
         ok = false;
-      } else if (!validateConstraints(constraints, `${path}.constraints`, out)) {
-        ok = false;
+      } else {
+        // The solver drives exactly one joint per node (`findJointConstraint`
+        // returns the first match). A second non-fixed constraint would be
+        // silently ignored, so a document that declares one is a document the
+        // author believes does something it does not.
+        const active = constraints.filter(
+          (constraint) => isObject(constraint) && constraint['type'] !== 'fixed',
+        );
+        if (active.length > 1) {
+          out.add(
+            `${path}.constraints`,
+            'multiple-active-constraints',
+            `This node declares ${active.length} non-fixed constraints; only one can drive it. Keep one and model the other joint on its own node.`,
+          );
+          ok = false;
+        }
+        if (!validateConstraints(constraints, `${path}.constraints`, out)) {
+          ok = false;
+        }
       }
     }
   }
@@ -408,6 +472,8 @@ function validateConstraints(constraints: unknown[], basePath: string, out: Issu
       ok = false;
       continue;
     }
+
+    rejectUnknownKeys(constraint, ASSEMBLY_CONSTRAINT_KEYS, path, out);
 
     const type = constraint['type'];
     if (type !== 'fixed' && type !== 'revolute' && type !== 'prismatic') {

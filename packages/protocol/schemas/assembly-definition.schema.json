@@ -57,7 +57,8 @@
     "nodes": {
       "type": "array",
       "items": { "$ref": "#/$defs/node" }
-    }
+    },
+    "motion": { "$ref": "#/$defs/motion" }
   },
   "$defs": {
     "vec3": {
@@ -117,8 +118,48 @@
         "parentId": { "type": "string", "minLength": 1 },
         "transform": { "$ref": "#/$defs/transform" },
         "constraints": {
+          "description": "At most one non-fixed constraint per node; the solver drives that one. A second one would be silently ignored, so the validator rejects it.",
           "type": "array",
           "items": { "$ref": "#/$defs/constraint" }
+        }
+      }
+    },
+    "motionKeyframe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["time", "value"],
+      "properties": {
+        "time": { "type": "number", "minimum": 0 },
+        "value": { "type": "number" },
+        "ease": { "enum": ["linear", "ease-in", "ease-out", "ease-in-out", "step"] }
+      }
+    },
+    "motionTrack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["nodeId", "keys"],
+      "properties": {
+        "nodeId": { "type": "string", "minLength": 1 },
+        "keys": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/motionKeyframe" }
+        }
+      }
+    },
+    "motion": {
+      "description": "A preset action sequence. Keys are seconds from the clip start and values use the joint's own unit.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "duration", "tracks"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string" },
+        "duration": { "type": "number", "exclusiveMinimum": 0 },
+        "loop": { "enum": ["once", "loop", "pingpong"] },
+        "tracks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/motionTrack" }
         }
       }
     }

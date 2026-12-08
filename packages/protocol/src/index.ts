@@ -11,7 +11,15 @@ import {
 } from './validate.js';
 
 export type { ValidationIssue, ValidationReport } from './validate.js';
-export { validateAssemblyDefinition, validateAssetManifest, formatValidationIssues };
+export {
+  validateAssemblyDefinition,
+  validateAssetManifest,
+  formatValidationIssues,
+  ASSEMBLY_CONSTRAINT_KEYS,
+  ASSEMBLY_NODE_KEYS,
+  ASSEMBLY_ROOT_KEYS,
+  ASSEMBLY_TRANSFORM_KEYS,
+} from './validate.js';
 
 export type Vec3 = [number, number, number];
 export type Quat = [number, number, number, number];
