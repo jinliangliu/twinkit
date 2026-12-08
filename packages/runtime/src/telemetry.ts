@@ -33,6 +33,18 @@ export interface TelemetryStats {
   stale: number;
   /** Valid frames whose signal no node binds to. */
   unmatched: number;
+  /**
+   * Frames dropped because they arrived with a `ts` equal to the one already
+   * applied. Two frames stamped the same instant cannot be ordered, so the one
+   * already on screen wins.
+   */
+  duplicate: number;
+  /**
+   * Times a producer's clock jumped backwards by more than `staleAfterMs`.
+   * Keeping the old high-water mark would have dropped every following frame
+   * forever, so the baseline is reset and this counter records it.
+   */
+  clockResets: number;
   lastSignal?: string;
   lastValue?: number;
   /** Timestamp carried by the last applied frame. */
@@ -112,6 +124,8 @@ export class TelemetryLink {
     rejected: 0,
     stale: 0,
     unmatched: 0,
+    duplicate: 0,
+    clockResets: 0,
   };
   private source?: TelemetrySource;
   private statusValue: TelemetryStatus = 'idle';
@@ -131,8 +145,12 @@ export class TelemetryLink {
     return this.counters;
   }
 
-  /** True when no frame has arrived, or the last one is older than the threshold. */
+  /** True when no frame has been applied, or the last one is older than the threshold. */
   isStale(now = this.now()): boolean {
+    // A closed link is not a healthy one, however recently it last heard from a
+    // gateway; reporting it fresh is exactly the "dead stream looks alive" case
+    // this method exists to prevent.
+    if (this.statusValue === 'closed') return true;
     const last = this.counters.lastFrameAt;
     if (last === undefined) return true;
     return now - last > this.staleAfterMs;
@@ -143,6 +161,9 @@ export class TelemetryLink {
    * can hand over `MessageEvent.data` verbatim.
    */
   ingest(input: unknown): TelemetryFrame | undefined {
+    // `stop()` and a source swap both leave an in-flight callback able to call
+    // back in. A closed link must not keep mutating a scene it no longer owns.
+    if (this.statusValue === 'closed') return undefined;
     this.counters.received += 1;
 
     const parsed = parseFrame(input);
@@ -163,7 +184,21 @@ export class TelemetryLink {
 
     const previous = this.lastTsBySignal.get(payload.signal);
     if (previous !== undefined && payload.ts < previous) {
-      this.counters.stale += 1;
+      // A large backwards jump is a producer clock reset, not a late packet.
+      // Keeping the high-water mark would reject every future frame from this
+      // signal for the life of the process, so the baseline is re-established.
+      if (previous - payload.ts > this.staleAfterMs) {
+        this.counters.clockResets += 1;
+        this.lastTsBySignal.clear();
+      } else {
+        this.counters.stale += 1;
+        this.options.onReject?.('stale', payload);
+        return undefined;
+      }
+    } else if (previous !== undefined && payload.ts === previous) {
+      // Equal stamps cannot be ordered. Applying both would make the result
+      // depend on arrival order, so the frame already on screen stays.
+      this.counters.duplicate += 1;
       this.options.onReject?.('stale', payload);
       return undefined;
     }
@@ -182,7 +217,6 @@ export class TelemetryLink {
     this.counters.lastSignal = payload.signal;
     this.counters.lastValue = payload.value;
     this.counters.lastTs = payload.ts;
-    this.counters.lastFrameAt = this.now();
 
     if (moved.length === 0) {
       this.counters.unmatched += 1;
@@ -190,6 +224,9 @@ export class TelemetryLink {
       return undefined;
     }
 
+    // Freshness is about frames that reached the picture. A well-formed frame
+    // for a signal nothing binds to must not make a dead assembly look alive.
+    this.counters.lastFrameAt = this.now();
     this.counters.applied += 1;
     const frame: TelemetryFrame = {
       signal: payload.signal,

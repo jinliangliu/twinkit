@@ -370,3 +370,67 @@ test('a real gateway feeds a real socket end to end', async (t) => {
   await waitFor(() => handwheel(runtime).jointValue !== firstAngle, { label: 'a new angle' });
   assert.ok(link.stats.applied >= 4);
 });
+
+test('an unbound signal cannot make a dead link look fresh', () => {
+  let now = 1_000;
+  const link = new TelemetryLink(newRuntime(), { now: () => now, staleAfterMs: 500 });
+
+  link.ingest(frame(10, 1_000));
+  assert.equal(link.isStale(), false);
+
+  // Well-formed, accepted, and bound to nothing: it must not stamp lastFrameAt.
+  // `apps/twin` already documents this rule for its own status; the link is the
+  // other implementation of the same contract.
+  assert.equal(link.ingest(frame(11, 1_400, 'PLC.nothing_binds_this')), undefined);
+  assert.equal(link.stats.unmatched, 1);
+
+  now = 1_600;
+  assert.equal(link.isStale(), true, 'the applied frame is now 600 ms old');
+});
+
+test('two frames stamped the same instant cannot both apply', () => {
+  const runtime = newRuntime();
+  const link = new TelemetryLink(runtime);
+
+  link.ingest(frame(10, 1_000));
+  assert.equal(link.ingest(frame(20, 1_000)), undefined, 'equal timestamps are unorderable');
+
+  assert.equal(link.stats.duplicate, 1);
+  assert.equal(link.stats.stale, 0);
+  assert.equal(handwheel(runtime).jointValue, 10, 'the frame already on screen wins');
+});
+
+test('a closed link refuses frames from a source it no longer owns', () => {
+  const runtime = newRuntime();
+  const link = new TelemetryLink(runtime);
+
+  link.ingest(frame(10, 1_000));
+  link.stop();
+  assert.equal(link.ingest(frame(20, 2_000)), undefined);
+
+  assert.equal(link.stats.applied, 1);
+  assert.equal(link.stats.received, 1, 'a closed link does not even count the frame');
+  assert.equal(link.isStale(), true, 'a closed link is never fresh');
+});
+
+test('a producer clock reset re-establishes the baseline instead of blocking forever', () => {
+  const runtime = newRuntime();
+  const link = new TelemetryLink(runtime, { staleAfterMs: 500 });
+
+  link.ingest(frame(10, 1_000_000));
+
+  // A genuinely late packet is still dropped: 100 ms behind, inside the window.
+  assert.equal(link.ingest(frame(20, 999_900)), undefined);
+  assert.equal(link.stats.stale, 1);
+  assert.equal(link.stats.clockResets, 0);
+
+  // A jump far past the window is a restarted clock, not a late frame. Keeping
+  // the high-water mark would reject this signal for the life of the process.
+  assert.ok(link.ingest(frame(30, 100)));
+  assert.equal(link.stats.clockResets, 1);
+  assert.equal(handwheel(runtime).jointValue, 30);
+
+  // And the reset baseline is in force: the next frame orders against 100.
+  assert.equal(link.ingest(frame(40, 90)), undefined);
+  assert.equal(link.stats.stale, 2);
+});
