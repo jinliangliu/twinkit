@@ -15,7 +15,7 @@ Environment: `PORT`, `HOST`, `DATABASE_URL`, `REGISTRY_STORE` (`memory` | `postg
 | `--migrate` | Apply `packages/registry/sql/schema.sql` (idempotent) before listening |
 | `--seed <file>` | Publish a definition when the registry is empty |
 
-A token, when set, is required on every route except `/health`. The service logs its store and
+A token, when set, is required on every route except `/health` and `/metrics` (the two a stock probe and a stock Prometheus scrape read). The service logs its store and
 listening address on start and shuts down cleanly on `SIGINT`/`SIGTERM`.
 
 The rules live in [`@twinkit/registry`](../../packages/registry/README.md); this app is the process

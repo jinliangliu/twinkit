@@ -181,16 +181,26 @@ rebuilding.
 
 ## Security posture
 
-- Set `REGISTRY_TOKEN` to require `Authorization: Bearer …` on every route except `/health`. A
-  definition is the plant's IP.
+- Set `REGISTRY_TOKEN` to require `Authorization: Bearer …` on every route except `/health` and
+  `/metrics`, and to allow listening on anything but loopback — without it, `apps/registry` refuses to
+  bind a non-loopback address rather than publish every definition unauthenticated. A definition is the
+  plant's IP.
 - `REGISTRY_ALLOW_ORIGIN` narrows CORS; it defaults to `*` for local development.
+- The conversion service is reachable from the browser through the reference nginx ingress, so its own
+  gate matters: run `scripts/convert-http.mjs` with `CONVERT_TOKEN` (32–256 chars) and build Studio with
+  the matching `VITE_CONVERT_TOKEN`, or anyone who can reach `/twinkit/api/convert/` can queue CPU-bound
+  conversions. `CONVERT_MAX_QUEUE` (default 32) bounds how many uploads may wait.
 - Twin reads remain unauthenticated; protect this read surface at the ingress if it contains plant data.
 - Twin write routes are disabled unless configured. Set `TWIN_TELEMETRY_TOKEN` together with
   `TWIN_TELEMETRY_SIGNALS` (comma-separated exact point names) to allow telemetry. Set
-  `TWIN_RELOAD_TOKEN` separately to allow reload. Use different generated secrets for both, and do not
-  reuse `REGISTRY_TOKEN`. Send the relevant bearer token over a trusted loopback link or a secure
-  transport, never over the network via plain HTTP. The reference nginx Twin path denies writes;
-  a gateway or operator uses a separate internal channel. The Twin never sends commands to equipment.
+  `TWIN_RELOAD_TOKEN` separately to allow reload, and `TWIN_PRESENT_TOKEN` for presentation intents. Use
+  different generated secrets for each, and do not reuse `REGISTRY_TOKEN`. `POST /motion` only moves the
+  twin's own playhead, so it stays open for the read-only viewer until you set `TWIN_MOTION_TOKEN`.
+  `TWIN_ALLOW_ORIGIN` narrows the twin's CORS from `*`; set it to the viewer's origin whenever
+  `POST /control` is enabled and the service is reachable from a browser. Send the relevant bearer token
+  over a trusted loopback link or a secure transport, never over the network via plain HTTP. The
+  reference nginx Twin path denies writes; a gateway or operator uses a separate internal channel. The
+  Twin never sends commands to equipment.
 - Bodies are capped (2 MiB for definitions, 256 KiB for frames) and parsed as JSON only.
 - Studio keeps the registry **URL** in `localStorage` and its optional write **token** in
   `sessionStorage`. The token dies with the tab, is not copied to new tabs, and is removed from the

@@ -12,7 +12,7 @@
  *   PORT, HOST            listen address (flags win)
  *   DATABASE_URL          selects the Postgres store
  *   REGISTRY_STORE        memory | postgres (defaults to postgres when a URL exists)
- *   REGISTRY_TOKEN        bearer token required on every route but /health
+ *   REGISTRY_TOKEN        bearer token required on every route but /health and /metrics
  *   REGISTRY_ALLOW_ORIGIN CORS origin (defaults to *)
  */
 import { createServer } from 'node:http';
@@ -129,6 +129,17 @@ async function main(): Promise<void> {
   const port = Number(values.port ?? process.env.PORT ?? 8790);
   const host = values.host ?? process.env.HOST ?? '127.0.0.1';
 
+  // A registry that answers the network without a token publishes the plant's
+  // assembly definitions to whoever can route to it. Loopback is the documented
+  // way to run without one; anything else must be credentialed.
+  const loopback = host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+  if (!process.env.REGISTRY_TOKEN && !loopback) {
+    throw new Error(
+      `Refusing to listen on ${host} without REGISTRY_TOKEN: every assembly definition would be readable. ` +
+        'Set REGISTRY_TOKEN, or bind 127.0.0.1 behind a proxy that authenticates.',
+    );
+  }
+
   const server = createServer((req, res) => {
     handler(req, res).catch((error: Error) => {
       const traceId = String(res.getHeader('x-request-id') ?? 'unknown');
@@ -140,7 +151,7 @@ async function main(): Promise<void> {
 
   server.listen(port, host, () => {
     process.stdout.write(`TwinKit registry (${store.label}) on http://${host}:${port}\n`);
-    if (process.env.REGISTRY_TOKEN) process.stdout.write('bearer token required (except /health)\n');
+    if (process.env.REGISTRY_TOKEN) process.stdout.write('bearer token required (except /health and /metrics)\n');
   });
 
   const shutdown = (signal: string): void => {

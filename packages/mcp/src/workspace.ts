@@ -440,7 +440,16 @@ export class TwinWorkspace {
     return real;
   }
 
-  /** Resolve an output directory, creating it inside the sandbox when needed. */
+  /**
+   * Resolve an output directory, creating it inside the sandbox when needed.
+   *
+   * `mkdir(..., { recursive: true })` follows symlinks, so checking `realpath`
+   * *after* the call is too late: a link inside the workspace pointing out of it
+   * would already have created the directories on the far side. This walks the
+   * path from the real workspace root one component at a time, refusing any
+   * component that is already a symlink, and only ever creates directories it
+   * has just proven to be inside.
+   */
   async resolveOutputDirectory(candidate: string): Promise<string> {
     const absolute = path.isAbsolute(candidate)
       ? path.resolve(candidate)
@@ -450,12 +459,36 @@ export class TwinWorkspace {
       throw new Error(`Output directory is outside the workspace root: ${candidate}`);
     }
 
-    await fs.mkdir(absolute, { recursive: true });
-    const real = await fs.realpath(absolute);
-    if (escapesRoot(path.relative(this.realRoot, real))) {
+    // Re-anchor on the real root so a symlinked workspace is still writable,
+    // then refuse anything that resolves away from it.
+    const relative = path.relative(this.root, absolute);
+    if (relative === '' || relative === '.') return this.realRoot;
+
+    let current = this.realRoot;
+    for (const segment of relative.split(path.sep)) {
+      if (segment === '' || segment === '.') continue;
+      if (segment === '..') throw new Error(`Output directory is outside the workspace root: ${candidate}`);
+      current = path.join(current, segment);
+      let stats;
+      try {
+        stats = await fs.lstat(current);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        await fs.mkdir(current);
+        stats = await fs.lstat(current);
+      }
+      if (stats.isSymbolicLink()) {
+        throw new Error(`Output directory resolves outside the workspace root through a symlink: ${candidate}`);
+      }
+      if (!stats.isDirectory()) {
+        throw new Error(`Not a directory: ${candidate}`);
+      }
+    }
+
+    if (escapesRoot(path.relative(this.realRoot, current))) {
       throw new Error(`Output directory resolves outside the workspace root: ${candidate}`);
     }
-    return real;
+    return current;
   }
 
   summary(): WorkspaceSummary {

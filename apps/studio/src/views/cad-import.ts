@@ -56,6 +56,18 @@ function api(path: string): string {
   return `${convertBase().replace(/\/$/, '')}${path}`;
 }
 
+/**
+ * The conversion service's bearer token, when the deployment sets one.
+ *
+ * `VITE_` variables are compiled into the bundle, so this is a per-deployment
+ * *gate* against anonymous queueing, not a secret that protects the plant. The
+ * service stays bound to loopback; nginx is the only public ingress.
+ */
+function convertToken(): string | undefined {
+  const token = import.meta.env.VITE_CONVERT_TOKEN;
+  return typeof token === 'string' && token.length > 0 ? token : undefined;
+}
+
 export function mountCadImport(root: HTMLElement, app: StudioApp): () => void {
   const form = el('form', { class: 'convert-form' });
   const fileInput = el('input', {
@@ -263,8 +275,12 @@ export function mountCadImport(root: HTMLElement, app: StudioApp): () => void {
     else if (action === 'replace') fileInput.click();
   });
 
-  async function request(path: string, init?: RequestInit): Promise<Response> {
-    const response = await fetch(api(path), init);
+  async function request(path: string, init: RequestInit = {}): Promise<Response> {
+    const token = convertToken();
+    const headers = token
+      ? { ...(init.headers as Record<string, string> | undefined), authorization: `Bearer ${token}` }
+      : init.headers;
+    const response = await fetch(api(path), { ...init, ...(headers ? { headers } : {}) });
     if (!response.ok) {
       let detail = `${response.status} ${response.statusText}`;
       try {
@@ -358,6 +374,8 @@ export function mountCadImport(root: HTMLElement, app: StudioApp): () => void {
       xhr.open('POST', api('/jobs'));
       xhr.setRequestHeader('x-file-name', encodeURIComponent(file.name));
       xhr.setRequestHeader('x-preset', preset.value);
+      const token = convertToken();
+      if (token) xhr.setRequestHeader('authorization', `Bearer ${token}`);
       xhr.upload.addEventListener('progress', (event) => {
         if (!event.lengthComputable) return;
         job.progress = Math.round((event.loaded / event.total) * 30);

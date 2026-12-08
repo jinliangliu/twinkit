@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -59,5 +62,39 @@ test('inline definitions are validated with issue paths', async () => {
         },
       }),
     /nodes\[0\]\.transform\.rotation/,
+  );
+});
+
+test('creating an output directory cannot escape through a symlink', async (t) => {
+  // The failure this pins: `mkdir(dir, { recursive: true })` follows links, so
+  // validating `realpath` afterwards let a link inside the workspace create
+  // directories on the far side before the check ran.
+  const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), 'twinkit-workspace-'));
+  const outside = await mkdtemp(path.join(os.tmpdir(), 'twinkit-outside-'));
+  t.after(() => rm(workspaceRoot, { recursive: true, force: true }));
+  t.after(() => rm(outside, { recursive: true, force: true }));
+
+  try {
+    // A junction needs no privilege on Windows; elsewhere a plain dir symlink.
+    await symlink(outside, path.join(workspaceRoot, 'escape'), process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (error) {
+    t.skip(`cannot create a directory link here: ${error.code ?? error.message}`);
+    return;
+  }
+
+  const workspace = await TwinWorkspace.open(workspaceRoot);
+  await assert.rejects(() => workspace.resolveOutputDirectory('escape/nested'), /symlink/);
+  assert.equal(
+    existsSync(path.join(outside, 'nested')),
+    false,
+    'a rejected output directory must not be created outside the workspace',
+  );
+
+  // The legitimate case still works, including creating intermediate levels.
+  const created = await workspace.resolveOutputDirectory('uploads/2026/valve');
+  assert.equal(existsSync(created), true);
+  assert.ok(
+    created.startsWith(await realpath(workspaceRoot)),
+    `created directory ${created} stays under the real workspace root`,
   );
 });

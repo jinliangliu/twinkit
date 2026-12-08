@@ -8,10 +8,12 @@
  * Two rules that matter:
  * - Publishing is a POST of a whole definition and never mutates an existing
  *   version; a republish is 409, not an overwrite.
- * - If a token is configured, every route except `/health` requires it. An
- *   assembly definition is the plant's IP, not a public document.
+ * - If a token is configured, every route except `/health` and `/metrics`
+ *   requires it. An assembly definition is the plant's IP, not a public document.
+ *   The two exemptions are what a stock liveness probe and a stock Prometheus
+ *   scrape can actually read; both answer counters and status only.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import { RegistryError, type RegistryStore } from './types.js';
@@ -101,6 +103,9 @@ export function createRegistryHandler(
   const maxBody = options.maxBodyBytes ?? DEFAULT_MAX_BODY;
   const origin = options.allowOrigin ?? '*';
   const storeName = options.storeName ?? 'unknown';
+  // Digested once: `timingSafeEqual` needs equal-length buffers, and comparing
+  // digests keeps both the length and the first mismatching byte out of reach.
+  const tokenDigest = options.token ? createHash('sha256').update(options.token).digest() : undefined;
   const metrics = { requests: 0, reads: 0, writes: 0, unauthorized: 0, notFound: 0, errors: 0 };
 
   return async function handle(req, res) {
@@ -172,9 +177,10 @@ export function createRegistryHandler(
         return;
       }
 
-      if (options.token) {
+      if (tokenDigest) {
         const header = req.headers.authorization ?? '';
-        if (header !== `Bearer ${options.token}`) {
+        const supplied = /^Bearer +(\S+)$/i.exec(header)?.[1];
+        if (!supplied || !timingSafeEqual(tokenDigest, createHash('sha256').update(supplied).digest())) {
           throw new HttpError(401, 'Missing or invalid bearer token.');
         }
       }

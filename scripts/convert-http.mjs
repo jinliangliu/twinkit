@@ -20,8 +20,14 @@
  * POST /jobs/:id/retry
  * DELETE /jobs/:id
  * GET  /health
+ *
+ * `CONVERT_TOKEN` (or --token) makes every route but `/health` require that
+ * bearer token. The reference deployment proxies `/twinkit/api/convert/` to this
+ * service from the public ingress, and step2glb is CPU-bound and single-flight:
+ * an open queue there is a free denial of service. `CONVERT_MAX_QUEUE` bounds how
+ * many uploads may wait at once.
  */
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -46,6 +52,8 @@ const KEEP_FINISHED_MS = 60 * 60 * 1000;
 /** A queue entry never holds the file bytes: they live under .workbuddy/. */
 export function createConvertServer({
   maxBytes = MAX_BYTES,
+  maxQueue = Number(process.env.CONVERT_MAX_QUEUE ?? 32),
+  token = process.env.CONVERT_TOKEN,
   now = () => Date.now(),
   repoRoot = repo,
   uploads = uploadDir,
@@ -55,6 +63,12 @@ export function createConvertServer({
   const jobs = new Map();
   const waiting = [];
   let running = 0;
+  // Compared as a digest so the check is constant-time and does not leak the
+  // token's length through an early return.
+  const tokenDigest = token ? createHash('sha256').update(token).digest() : undefined;
+  if (token !== undefined && (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32,256}$/.test(token))) {
+    throw new Error('CONVERT_TOKEN must be 32–256 characters of base64url, so it is not guessable.');
+  }
 
   function snapshot(job) {
     const { controller: _controller, filePath: _filePath, outDir: _outDir, ...publicJob } = job;
@@ -216,6 +230,14 @@ export function createConvertServer({
   }
 
   async function acceptUpload(request, response) {
+    // Checked before the body is read: a full queue must cost one header parse,
+    // not a 64 MB buffer per rejected upload.
+    if (waiting.length + running >= maxQueue) {
+      return send(response, 429, {
+        error: `Conversion queue is full (${maxQueue} jobs). Wait for a job to finish or raise CONVERT_MAX_QUEUE.`,
+      });
+    }
+
     const fileName = decodeHeader(request.headers['x-file-name']);
     const nameError = validateFileName(fileName);
     if (nameError) return send(response, 400, { error: nameError });
@@ -298,10 +320,14 @@ export function createConvertServer({
       if (request.method === 'GET' && url.pathname === '/health') {
         return send(response, 200, {
           ok: true,
-          queue: { running, queued: waiting.length, total: jobs.size },
+          queue: { running, queued: waiting.length, total: jobs.size, max: maxQueue },
           extensions: [...SOURCE_EXTENSIONS],
           maxBytes,
         });
+      }
+
+      if (tokenDigest && !authorized(request, tokenDigest)) {
+        return send(response, 401, { error: 'A valid bearer token is required.' }, { 'www-authenticate': 'Bearer' });
       }
 
       if (request.method === 'POST' && url.pathname === '/jobs') {
@@ -396,12 +422,23 @@ export function validateMagic(bytes, extension) {
   return undefined;
 }
 
-function send(response, status, payload) {
+function authorized(request, tokenDigest) {
+  const match = /^Bearer +([A-Za-z0-9_-]{32,256})$/i.exec(request.headers.authorization ?? '');
+  if (!match) return false;
+  return timingSafeEqual(tokenDigest, createHash('sha256').update(match[1]).digest());
+}
+
+function send(response, status, payload, extraHeaders = {}) {
   const headers = {
+    // Credentials travel in a header, not a cookie, so a permissive default here
+    // does not let another origin act with this service's authority. It is still
+    // configurable, because a deployment that fronts this with its own UI should
+    // narrow it.
     'Access-Control-Allow-Origin': process.env.CONVERT_ALLOW_ORIGIN ?? '*',
     'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'content-type, x-file-name, x-asset-id, x-display-name, x-preset',
+    'Access-Control-Allow-Headers': 'content-type, x-file-name, x-asset-id, x-display-name, x-preset, authorization',
     'Cache-Control': 'no-store',
+    ...extraHeaders,
   };
   if (payload === undefined) {
     response.writeHead(status, headers);
@@ -421,15 +458,22 @@ async function main() {
     options: {
       port: { type: 'string', default: process.env.CONVERT_PORT ?? '8793' },
       host: { type: 'string', default: process.env.CONVERT_HOST ?? '127.0.0.1' },
+      token: { type: 'string' },
     },
   });
 
   await mkdir(uploadDir, { recursive: true });
   const port = Number(values.port);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`Invalid port: ${values.port}`);
-  const server = createConvertServer();
+  const token = values.token ?? process.env.CONVERT_TOKEN;
+  const server = createConvertServer({ ...(token === undefined ? {} : { token }) });
   await new Promise((resolve) => server.listen(port, values.host, resolve));
   process.stdout.write(`convert-http listening on http://${values.host}:${port}\n`);
+  // The shipped nginx snippet forwards /twinkit/api/convert/ here. Saying this
+  // once at start-up is cheaper than discovering it from the bill for CPU time.
+  if (token === undefined) {
+    process.stdout.write('  warning: no CONVERT_TOKEN set; anyone who can reach this port can queue conversions\n');
+  }
   const stop = () => server.close(() => process.exit(0));
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);

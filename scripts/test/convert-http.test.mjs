@@ -147,3 +147,43 @@ test('a running job can be cancelled, retried and removed', async () => {
     assert.match(after.error, /Unknown job/);
   }, { convertFn: slowConvert });
 });
+
+test('a configured token gates every route but /health', async () => {
+  // The shipped nginx snippet proxies /twinkit/api/convert/ from the public
+  // ingress, so this service has to be the thing that authenticates.
+  const token = 'a'.repeat(32);
+  await withServer(async (base) => {
+    assert.equal((await fetch(`${base}/health`)).status, 200);
+
+    assert.equal((await fetch(`${base}/jobs`)).status, 401, 'no header');
+    assert.equal(
+      (await fetch(`${base}/jobs`, { headers: { authorization: `Bearer ${'b'.repeat(32)}` } })).status,
+      401,
+      'wrong token',
+    );
+    assert.equal(
+      (await fetch(`${base}/jobs`, { headers: { authorization: 'Basic abc' } })).status,
+      401,
+      'wrong scheme',
+    );
+
+    const authed = await fetch(`${base}/jobs`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(authed.status, 200);
+    assert.deepEqual(await authed.json(), { jobs: [] });
+  }, { token });
+});
+
+test('a guessable token is refused at construction', () => {
+  assert.throws(() => createConvertServer({ token: 'short' }), /32–256 characters/);
+});
+
+test('a full queue answers 429 before reading the body', async () => {
+  await withServer(async (base) => {
+    const rejected = await post(base, glb, 'valve.glb');
+    assert.equal(rejected.status, 429);
+    assert.match((await rejected.json()).error, /queue is full/i);
+
+    const health = await (await fetch(`${base}/health`)).json();
+    assert.equal(health.queue.max, 0);
+  }, { maxQueue: 0 });
+});
