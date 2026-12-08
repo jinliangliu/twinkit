@@ -7,7 +7,7 @@
  * never writes a binary asset. Publishing creates a new immutable version, so
  * assemblies that pinned an older one keep resolving to the same behaviour.
  */
-import { bumpVersion, type PartTemplate } from '@twinkit/authoring';
+import { bumpVersion, interfaceCandidates, removeInterface, setInterface, type PartInterfaceTarget, type PartTemplate } from '@twinkit/authoring';
 
 import type { StudioApp } from '../app';
 import { badge, button, el, field, numberInput, selectInput } from '../ui/dom';
@@ -27,11 +27,13 @@ type DraftState = {
   pivot: [number, number, number];
   limits: [number, number];
   dataBinding: string;
+  /** Assembly-facing contract names mapped to anchors on the selected CAD part. */
+  interfaces: Record<string, PartInterfaceTarget>;
 };
 
 const DEFAULT: DraftState = {
   partId: '', version: '1.0.0', assetId: '', assetVersion: '', assetNodeId: '',
-  constraint: 'revolute', axis: [0, 1, 0], pivot: [0, 0, 0], limits: [0, 90], dataBinding: '',
+  constraint: 'revolute', axis: [0, 1, 0], pivot: [0, 0, 0], limits: [0, 90], dataBinding: '', interfaces: {},
 };
 
 function templateFrom(state: DraftState): PartTemplate {
@@ -59,7 +61,7 @@ function templateFrom(state: DraftState): PartTemplate {
       ...(dynamic ? { limits: state.limits } : {}),
       ...(dynamic && state.dataBinding.trim() ? { dataBinding: state.dataBinding.trim() } : {}),
     }],
-    interfaces: {},
+    interfaces: structuredClone(state.interfaces),
     ...(dynamic
       ? { parameters: [{ nodeId: 'part_root', fields: ['limits', 'dataBinding'] as ('limits' | 'dataBinding')[] }] }
       : {}),
@@ -92,6 +94,7 @@ export function mountPartsLibrary(root: HTMLElement, app: StudioApp): () => void
     draft.partId ||= next;
     syncPivot();
     renderPartSelect();
+    renderInterfaces();
   });
 
   const pivotInputs = ([0, 1, 2] as const).map((axis) => {
@@ -127,11 +130,24 @@ export function mountPartsLibrary(root: HTMLElement, app: StudioApp): () => void
       return;
     }
     if (!options.some((option) => option.value === draft.assetNodeId)) draft.assetNodeId = options[0]!.value;
-    partSelectHost.append(selectInput(options, draft.assetNodeId, (next) => { draft.assetNodeId = next; syncPivot(); }));
+    partSelectHost.append(selectInput(options, draft.assetNodeId, (next) => {
+      draft.assetNodeId = next;
+      syncPivot();
+      renderInterfaces();
+    }));
   }
 
   const idInput = el('input', { class: 'input', type: 'text', value: draft.partId, autocomplete: 'off' });
-  idInput.addEventListener('change', () => { draft.partId = idInput.value; });
+  idInput.addEventListener('change', () => {
+    draft.partId = idInput.value;
+    // A new version of an existing part starts from the latest published
+    // interfaces. Otherwise upgrading a pinned instance silently drops the
+    // assembly-facing contract the operator already connected against.
+    const versions = store.parts.versionsOf(idInput.value.trim());
+    const latest = versions.at(-1);
+    if (latest) draft.interfaces = structuredClone(latest.interfaces);
+    renderInterfaces();
+  });
   const versionInput = el('input', { class: 'input', type: 'text', value: draft.version, autocomplete: 'off' });
   versionInput.addEventListener('change', () => { draft.version = versionInput.value; });
   const bindingInput = el('input', { class: 'input', type: 'text', autocomplete: 'off' });
@@ -197,10 +213,121 @@ export function mountPartsLibrary(root: HTMLElement, app: StudioApp): () => void
   }, 'primary');
   publish.classList.add('parts-publish-button');
 
+  const interfaceHost = el('div', { class: 'parts-interfaces' });
+  const newInterfaceName = el('input', {
+    class: 'input', type: 'text', placeholder: 'interface name', autocomplete: 'off', 'aria-label': 'New interface name',
+  });
+  const addInterface = button('Add interface', () => {
+    const name = newInterfaceName.value.trim();
+    const candidate = interfaceCandidatesForSelection()[0];
+    if (!candidate) {
+      showInterfaceError('所选零件没有可声明的锚点。');
+      return;
+    }
+    try {
+      draft.interfaces = setInterface(draftTemplate(), name, {
+        nodeId: 'part_root', anchorId: candidate.anchorId,
+      }, manifestsForSelection()).interfaces;
+      newInterfaceName.value = '';
+      showInterfaceError('');
+      renderInterfaces();
+    } catch (cause) {
+      showInterfaceError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }, 'ghost', 'Declare a named mounting interface on this part');
+
+  function manifestsForSelection() {
+    const entry = assets.find((item) => item.assetId === draft.assetId);
+    return entry ? [entry.manifest] : [];
+  }
+
+  function interfaceCandidatesForSelection() {
+    const entry = assets.find((item) => item.assetId === draft.assetId);
+    if (!entry) return [];
+    return interfaceCandidates(entry.manifest, draft.assetNodeId || undefined);
+  }
+
+  function showInterfaceError(message: string): void {
+    const host = interfaceHost.querySelector<HTMLElement>('.parts-interface-error');
+    if (!host) return;
+    host.textContent = message;
+    host.hidden = !message;
+    // A rejected interface must not leave Publish available: two contradictory
+    // errors beside a live submit read as "the form is still valid".
+    if (message) {
+      publish.disabled = true;
+      for (const stale of document.querySelectorAll('.toasts .toast-info')) stale.remove();
+    }
+  }
+
+  function draftTemplate(): PartTemplate {
+    // Reuse the same builder that publishes, so an interface edit validates
+    // against exactly the template that will be stored.
+    return templateFrom(draft);
+  }
+
+  function renderInterfaces(): void {
+    interfaceHost.replaceChildren();
+    const candidates = interfaceCandidatesForSelection();
+    const hint = el('p', {
+      class: 'muted note',
+      text: candidates.length === 0
+        ? '当前零件没有锚点。只有资产清单声明过锚点的零件才能对外暴露安装接口。'
+        : '接口名是装配侧契约；锚点来自资产清单，重转换后可在这里重新选择。',
+    });
+    const rows = Object.entries(draft.interfaces).map(([name, target]) => {
+      const anchorId = 'anchorId' in target ? target.anchorId : '';
+      const select = selectInput(
+        candidates.map((item) => ({ value: item.anchorId, label: item.label })),
+        anchorId,
+        (next) => {
+          try {
+            draft.interfaces = setInterface(draftTemplate(), name, {
+              nodeId: 'part_root', anchorId: next,
+            }, manifestsForSelection()).interfaces;
+            showInterfaceError('');
+          } catch (cause) {
+            showInterfaceError(cause instanceof Error ? cause.message : String(cause));
+          }
+        },
+      );
+      if (!candidates.some((item) => item.anchorId === anchorId)) {
+        const stale = el('option', { value: anchorId, text: `缺失锚点: ${anchorId}` });
+        stale.selected = true;
+        select.append(stale);
+      }
+      const remove = button('Remove', () => {
+        draft.interfaces = removeInterface(draftTemplate(), name).interfaces;
+        renderInterfaces();
+      }, 'ghost', `Remove interface ${name}`);
+      remove.classList.add('btn-compact', 'parts-interface-remove');
+      return el('div', { class: 'parts-interface-row' },
+        el('span', { class: 'parts-interface-name', text: name }), select, remove);
+    });
+    const errorLine = el('p', { class: 'issue parts-interface-error', role: 'alert' });
+    errorLine.hidden = true;
+    interfaceHost.replaceChildren(
+      el('div', { class: 'parts-interface-head' },
+        el('h3', { class: 'parts-interface-title', text: 'Installation interfaces' }),
+        el('span', { class: 'muted', text: `${Object.keys(draft.interfaces).length} declared` }),
+      ),
+      hint,
+      ...rows,
+      ...(candidates.length > 0
+        ? [el('div', { class: 'parts-interface-add' }, newInterfaceName, addInterface)]
+        : []),
+      errorLine,
+    );
+  }
+
   function renderDetail(): void {
     // Any field edit clears a rejected state and makes the submit available
     // again; the error named the field, so the operator is already fixing it.
-    detail.oninput = () => {
+    detail.oninput = (event) => {
+      // Interface edits live in this panel too, but they are not the field the
+      // publish rejection named. Letting them re-enable Publish would offer to
+      // submit a still-invalid version, so only form fields clear that state.
+      if (event.target instanceof Node && interfaceHost.contains(event.target)) return;
       publish.disabled = false;
       fixVersion.hidden = true;
       versionInput.classList.remove('is-invalid');
@@ -221,12 +348,16 @@ export function mountPartsLibrary(root: HTMLElement, app: StudioApp): () => void
           field('High limit', numberInput(draft.limits[1], (next) => { draft.limits[1] = next; })),
           field('Signal binding', bindingInput),
         ] : []),
+        interfaceHost,
       ),
       error,
       // The publish action sits below the fields it validates, so an empty
       // form cannot be accepted by a stray click on a header control.
       el('div', { class: 'parts-publish' }, publish),
     );
+    // replaceChildren detaches the interface host; refill it after every
+    // detail rebuild (joint type changes, for instance).
+    renderInterfaces();
   }
 
   function renderTemplates(): void {

@@ -13,6 +13,7 @@ export * from './draft.js';
 export * from './history.js';
 export * from './measure.js';
 export * from './motion-edit.js';
+export * from './part-interfaces.js';
 export * from './part-library.js';
 export * from './parts.js';
 export * from './publish.js';

@@ -3629,6 +3629,59 @@ input[type="number"].input {
   padding: 0 12px;
 }
 
+.parts-interfaces {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.parts-interface-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.parts-interface-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.parts-interface-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.parts-interface-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-family: var(--mono);
+}
+
+.parts-interface-add {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.parts-interface-error {
+  margin: 0;
+  color: var(--error);
+  font-size: 12px;
+}
+
+.parts-interface-error[hidden] {
+  display: none;
+}
+
 .parts-error {
   display: flex;
   align-items: center;

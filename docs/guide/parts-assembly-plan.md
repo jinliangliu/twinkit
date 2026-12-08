@@ -105,4 +105,13 @@ Assembly：添加/复制实例 → 自由摆放 → 选接口并预览对齐 →
 - 由 Parent 下拉改父级会自动展开新父级，并提示 `Moved … under …`，否则节点会消失在折叠的树里。
 - 测试：`part-components` 8 项（命名空间嵌套与接口透传、版本锁不回溯、依赖差异、缺依赖拒绝、环状库拒绝、同零件旧版本有限链、模块发布往返、根为实例被拒）；`parts-ui.browser.mjs` 扩到 14 项断言、14 张关键截图（含模块边界、发布成功、重复版本、一键修正、零件库徽标），最后一轮 14/14。界面盲测 6 轮，最后两轮无 Blocker。
 
-下一步：安装接口的作者界面（目前子装配接口只能在 authoring API 声明）、跨模块批量升级审查。既有全局问题（场景树列宽导致名称截断、右侧草稿面板底部被裁）与 P3 无关，未在本期处理。
+### 已完成：安装接口作者界面与组装台消费（2026-12-08）
+
+- `packages/authoring/src/part-interfaces.ts`：DOM-free 接口规则层。`interfaceCandidates()` 只列资产清单声明的锚点并保留 socket/derived 语义；`setInterface()` / `removeInterface()` / `renameInterface()` 返回新模板、不修改入参；校验区分「无 manifest 的离线创作」与「有 manifest 时资产/锚点必须存在」，并映射模板节点 id 到 manifest 节点 id。
+- 同文件 `instanceInterfaces()`：按展开节点反查所属实例的声明接口，返回已映射到展开节点 id 的 `AnchorTarget`，供界面直接传给 `snapAnchor` / `connectPart`。单测 10 项，覆盖候选过滤、命名校验、克隆/替换、节点与锚点校验、子装配透传、删除/重命名、离线创作、实例映射。
+- `apps/studio/src/views/parts-library.ts`：Parts 编辑表单加入 `Installation interfaces` 段，命名后绑定锚点、可改绑与删除；接口错误就地显示且禁用 Publish，不会被其它字段输入意外清除；同名 partId 新版本预填上一版接口，避免升级静默丢失装配契约。
+- `apps/studio/src/views/assembly-workspace.ts`：`Snap` 段的源/目标下拉优先展示模板声明接口（`src:` / `dst:` 值），选择后按映射后的节点与锚点执行 Align / Connect；保留裸 anchor 选项作为非实例零件的回退。
+- `scripts/test/parts-ui.browser.mjs`：扩到 16 项断言，覆盖接口声明、非法名就地拒绝与 Publish 禁用、Snap 段展示声明接口；固定 1440×900，round4 16/16 通过，截图在 `.workbuddy/viewer-qa/parts-ui-round4/`。
+- 视觉盲测两轮：第一轮 1 Blocker（接口区输入误清发布错误态，允许提交非法版本）已修并加断言；第二轮无 Blocker。剩余 Major 均为既有 Studio 问题（截图采样断层、升级入口可见性、pivot 文案破碎、版本错误与字段错位、树折叠结果不可见、模块默认版本即报错），不属于本次接口功能，仍是路线图未关闭项。
+
+下一步：跨模块批量升级审查。既有全局问题（场景树列宽导致名称截断、右侧草稿面板底部被裁、pivot 警告文案、版本错误定位）仍未在本期处理。

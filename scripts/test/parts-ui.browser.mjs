@@ -85,6 +85,13 @@ try {
   await check('发布零件模板：版本固定、列表出现、错误态可见', async () => {
     await page.locator('.parts-form .input[type=text]').first().fill('qa_valve');
     await page.locator('.parts-form .input[type=text]').first().dispatchEvent('change');
+    // Declare an installation interface before publishing: the assembly view
+    // must offer this name instead of only raw manifest anchor ids.
+    await page.locator('.parts-interface-add input').fill('inlet');
+    await page.getByRole('button', { name: 'Add interface' }).click();
+    await page.waitForSelector('.parts-interface-row');
+    const ifaceRow = await page.locator('.parts-interface-row').innerText();
+    assert.match(ifaceRow, /inlet/);
     const publish = page.locator('.parts-publish-button');
     await publish.click();
     await page.waitForSelector('.parts-row');
@@ -106,6 +113,20 @@ try {
     const message = await page.locator('.parts-error').innerText();
     assert.match(message, /immutable/);
     return { screenshot: await shot('parts-duplicate-error'), message };
+  });
+
+  await check('接口名非法时被拒绝且错误就地显示', async () => {
+    const before = await page.locator('.parts-interface-row').count();
+    await page.locator('.parts-interface-add input').fill('Bad Name');
+    await page.getByRole('button', { name: 'Add interface' }).click();
+    const message = await page.locator('.parts-interface-error').innerText();
+    assert.match(message, /接口名/);
+    assert.equal(await page.locator('.parts-interface-row').count(), before,
+      '被拒绝的接口不应进入草稿');
+    assert.equal(await page.locator('.parts-publish-button').isDisabled(), true,
+      '接口错误必须同时禁用 Publish，不能提交已知非法数据');
+    await page.locator('.parts-interface-add input').fill('');
+    return { screenshot: await shot('parts-interface-invalid'), message };
   });
 
   await check('同源零件放入组装台两次，两个实例均可见', async () => {
@@ -192,6 +213,18 @@ try {
     const upgradeButtons = await page.locator('button', { hasText: 'Review upgrade' }).count();
     assert.equal(upgradeButtons, 0, '已是最新版本时不应保留灰化的升级按钮');
     return { screenshot: await shot('upgrade-applied'), afterCancel, afterConfirm };
+  });
+
+  await check('Snap 段展示模板声明的安装接口', async () => {
+    const snapSection = page.locator('.inspector-section', { hasText: 'This anchor' }).first();
+    if (await snapSection.count() === 0) return { skipped: 'no anchors available' };
+    const options = await snapSection.locator('select').first().locator('option').evaluateAll((all) =>
+      all.map((option) => ({ value: option.value, label: option.textContent ?? '' })));
+    const declared = options.filter((option) => option.value.startsWith('src:'));
+    assert.ok(declared.length > 0, '模板声明的接口应作为源锚点出现在 Snap 段');
+    assert.ok(declared.some((option) => /inlet/.test(option.label)),
+      `接口名应可读，实际 ${JSON.stringify(declared)}`);
+    return { screenshot: await shot('snap-declared-interface'), declared };
   });
 
   await check('连接：吸附后成为子节点并带安装关节', async () => {

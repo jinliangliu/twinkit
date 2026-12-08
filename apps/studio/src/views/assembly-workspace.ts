@@ -18,6 +18,7 @@ import {
   lastKeyTime,
   measureAnchors,
   motionOf,
+  instanceInterfaces,
   nodeIdFromName,
   occurrenceCode,
   overrideSlots,
@@ -1919,26 +1920,49 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       `${anchor.derived ? '≈ ' : ''}${anchor.name ?? anchor.id}`
       + (anchor.socket ? ` · socket ${anchor.socket.role} r=${anchor.socket.radius} m` : '');
     const sources = anchorsOf(store.state.draft, manifests, selected.id);
-    if (sources.length === 0) return undefined;
+    const catalog = buildCatalog(manifests);
+    const declared = new Map<string, { nodeId: string; anchorId: string }>();
+    // Declared interfaces are assembly-facing names; they may resolve to an
+    // anchor on a different node inside the instance, so keep the mapping here
+    // instead of pretending the interface id is an anchor id.
+    const interfaceOptions = (nodeId: string, prefix: string) =>
+      instanceInterfaces(store.state.draft, nodeId, catalog, store.parts).map((item) => {
+        const value = `${prefix}${item.name}`;
+        declared.set(value, item.target);
+        return { value, label: `${item.name} · declared interface` };
+      });
+
+    const sourceInterfaces = interfaceOptions(selected.id, 'src:');
+    const sourceOptions = [
+      ...sourceInterfaces,
+      ...sources.map((anchor) => ({ value: `raw:${anchor.id}`, label: anchorLabel(anchor) })),
+    ];
+    if (sourceOptions.length === 0) return undefined;
 
     const targets = store.state.draft.nodes
       .filter((node) => node.id !== selected.id)
-      .flatMap((node) =>
-        anchorsOf(store.state.draft, manifests, node.id).map((anchor) => ({
-          value: `${node.id}|${anchor.id}`,
+      .flatMap((node) => [
+        ...interfaceOptions(node.id, `dst:${node.id}|`),
+        ...anchorsOf(store.state.draft, manifests, node.id).map((anchor) => ({
+          value: `raw:${node.id}|${anchor.id}`,
           label: `${node.id} · ${anchor.name ?? anchor.id}`,
         })),
-      );
+      ]);
     if (targets.length === 0) return undefined;
 
-    const sourceSelect = selectInput(
-      sources.map((anchor) => ({
-        value: anchor.id,
-        label: anchorLabel(anchor),
-      })),
-      sources[0]?.id ?? '',
-      () => {},
-    );
+    const resolveSource = (value: string): { nodeId: string; anchorId: string } => {
+      const fromInterface = declared.get(value);
+      if (fromInterface) return fromInterface;
+      return { nodeId: selected.id, anchorId: value.slice('raw:'.length) };
+    };
+    const resolveTarget = (value: string): { nodeId: string; anchorId: string } => {
+      const fromInterface = declared.get(value);
+      if (fromInterface) return fromInterface;
+      const [nodeId, anchorId] = value.slice('raw:'.length).split('|');
+      return { nodeId: nodeId ?? '', anchorId: anchorId ?? '' };
+    };
+
+    const sourceSelect = selectInput(sourceOptions, sourceOptions[0]?.value ?? '', () => {});
     const targetSelect = selectInput(targets, targets[0]?.value ?? '', () => {});
 
     return section(
@@ -1964,17 +1988,18 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
             { value: 'prismatic', label: 'Slide' },
           ], 'fixed', () => {});
           const connect = button('Connect', () => {
-            const [nodeId, anchorId] = targetSelect.value.split('|');
-            if (!nodeId || !anchorId) return;
+            const target = resolveTarget(targetSelect.value);
+            const source = resolveSource(sourceSelect.value);
+            if (!target.nodeId || !target.anchorId || !source.anchorId) return;
             try {
-              store.connect(selected.id, sourceSelect.value, { nodeId, anchorId }, {
+              store.connect(selected.id, source.anchorId, target, {
                 constraint: joint.value as 'fixed' | 'revolute' | 'prismatic',
                 axis: [0, 1, 0],
               });
               // The new child sits under a parent that may have been folded;
               // unfold it so the connection is visible where it happened.
-              folded.delete(nodeId);
-              app.toast(`Connected ${selected.id} under ${nodeId}`);
+              folded.delete(target.nodeId);
+              app.toast(`Connected ${selected.id} under ${target.nodeId}`);
             } catch (error) {
               app.toast((error as Error).message, 'error');
             }
@@ -1990,10 +2015,11 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         button(
           'Align only',
           () => {
-            const [nodeId, anchorId] = targetSelect.value.split('|');
-            if (!nodeId || !anchorId) return;
+            const target = resolveTarget(targetSelect.value);
+            const source = resolveSource(sourceSelect.value);
+            if (!target.nodeId || !target.anchorId || !source.anchorId) return;
             try {
-              const result = store.snap(selected.id, sourceSelect.value, { nodeId, anchorId });
+              const result = store.snap(selected.id, source.anchorId, target);
               app.toast(result.rotation
                 ? `Mated ${result.nodeId} to ${result.target.nodeId} (no connection)`
                 : `Moved ${result.nodeId} onto ${result.target.nodeId} (no connection)`);
