@@ -110,7 +110,7 @@ Verified in headless Chromium against the production build: a real WebSocket fee
 | `@twinkit/runtime` | Definition + asset loading, data binding, GIS/micro camera handoff | Validated loading, asset resolution, `poseNode`, `TelemetryLink` over WebSocket and a guarded control transport available; GIS pending |
 | `@twinkit/registry` | Published versions, one active per assembly | Memory and PostgreSQL stores, HTTP API, rollback as a pointer move |
 | `@twinkit/authoring` | Design-time draft model: catalog, world-preserving reparenting, publish preflight | Draft, catalog, history, documents, preflight and versioning available |
-| `@twinkit/mcp` | Model Context Protocol server: workspace inspection, validation, joint and telemetry simulation | 11 tools, 6 resources, 2 prompts over stdio or Streamable HTTP |
+| `@twinkit/mcp` | Model Context Protocol server: workspace inspection, validation, joint and telemetry simulation | 12 tools, 6 resources, 2 prompts over stdio or Streamable HTTP |
 | `apps/studio` | Asset library, 3D assembly viewport, constraint and binding inspector, publish | Working: pick, snap, undo, multi-document, validate, export, publish |
 | `apps/registry` | The registry process: store selection, schema migration, token, CORS | Working: `--store memory\|postgres`, `--migrate`, `--seed` |
 | `apps/twin` | Twin service: serve one version, ingest telemetry, expose state | Working: `/definition`, `/catalog.json`, `/telemetry`, `/state`, `/events`, atomic reload |
@@ -177,12 +177,15 @@ older one. The rules that make that safe are small:
 - **Rollback is a pointer.** `assemblies.active_version` moves; nothing is rebuilt.
 
 The twin loads the live version, applies telemetry frames (`POST /telemetry`), answers derived poses
-(`GET /state`) and pushes them over SSE (`GET /events`). Both Twin POST routes are disabled by default
-and require separate credentials when enabled. `POST /reload` follows a new activation atomically —
-a document that fails validation leaves the running twin untouched. Twin renders nothing and cannot
-send commands to equipment: telemetry in, pose out. It also serves the manifests and GLBs (`--library`), so
-`pnpm viewer` can open it as one origin and show what the plant is running. See the
-[deployment guide](./docs/guide/deployment.md).
+(`GET /state`) and pushes them over SSE (`GET /events`). Every writing route is off or credentialed by
+default: `/telemetry`, `/reload` and `/present` require their own distinct bearer token to exist at all,
+and `/motion` — which only moves this twin's own playhead, so the read-only viewer can drive it — takes
+an optional `TWIN_MOTION_TOKEN` for deployments that do not want anonymous seeks. `POST /reload` follows
+a new activation atomically — a document that fails validation leaves the running twin untouched. Twin
+renders nothing and cannot send commands to equipment: telemetry in, pose out. It also serves the
+manifests and GLBs (`--library`), so `pnpm viewer` can open it as one origin and show what the plant is
+running. `GET /health` and `GET /metrics` are deliberately unauthenticated so a stock probe and a stock
+Prometheus scrape work. See the [deployment guide](./docs/guide/deployment.md).
 
 ## Agent access (MCP)
 
