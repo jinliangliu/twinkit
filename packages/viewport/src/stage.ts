@@ -17,7 +17,7 @@
  * here and never leaves: it changes what an operator sees, never what the
  * document says.
  */
-import type { Device, RenderPass } from '@luma.gl/core';
+import type { Device, Framebuffer, RenderPass } from '@luma.gl/core';
 import {
   AnimationLoop,
   GroupNode,
@@ -43,25 +43,39 @@ import {
 } from '@twinkit/core';
 import type { AssetManifestNode, Quat, Vec3 } from '@twinkit/protocol';
 
-import { loadViewportAsset, type LoadedAsset, type ViewportAsset } from './assets.js';
+import { loadViewportAsset, type AssetInstance, type LoadedAsset, type ViewportAsset } from './assets.js';
 import {
   FOV,
   FIT_MARGIN,
+  eyeFromOrbit,
   fitDistance,
+  orthographicHalfHeight,
   orbitFromPose,
   OrbitCamera,
   poseFromOrbit,
   type CameraPose,
   type OrbitState,
   type StandardView,
+  VIEW_ANGLES,
 } from './camera.js';
 import { createRenderDevice, type Backend } from './device.js';
 import { partColor, partIndex, pixelScale, STAGE_CLEAR_COLOR, STAGE_LIGHTING } from './look.js';
-import { SelectionOutline } from './outline.js';
+import { HighlightSet, SelectionOutline } from './outline.js';
 import { SectionPlane } from './section-plane.js';
 import { projectOnScreen, rayBox, subtreeBounds, viewRay, type WorldBox } from './picking.js';
 import { PoseCache, type PoseSource } from './pose-cache.js';
 import { StageGround } from './stage-ground.js';
+import { SubViewBackdrop } from './subview-backdrop.js';
+import { subViewOrbit, subtreeIds } from './subview.js';
+import {
+  collapsedRect,
+  rectContains,
+  splitLayout,
+  SUB_VIEW_LIMITS,
+  type Rect,
+  type SubViewSide,
+} from './viewport-split.js';
+import { cardToDevice, toBackendRect, yOriginFor, type YOrigin } from './view-rect.js';
 
 /**
  * One thing to draw: a node of the document, with the local matrix the app
@@ -109,15 +123,163 @@ export interface StageOptions {
   label?: string;
 }
 
+/** The sub view window: off by default, and it never changes the main camera. */
+export interface SubViewState {
+  enabled: boolean;
+  /** Which corner the window sits in. */
+  side: SubViewSide;
+  /** Preferred width in CSS pixels; clamped by `SUB_VIEW_LIMITS`. */
+  widthPx: number;
+}
+
+/** What the sub view is currently showing, for the DOM frame and the HUD. */
+export interface SubViewStatus extends SubViewState {
+  targetId: string | undefined;
+  /** Mounted nodes in the target's subtree, including the target. */
+  partCount: number;
+  /** Why the window has nothing to draw, when it does not. */
+  reason: 'disabled' | 'too-small' | 'no-selection' | 'no-geometry' | undefined;
+}
+
+/**
+ * A fixed-view card: one frozen camera, one subtree, one rectangle.
+ *
+ * Cards are pure view state. They never enter the definition, and the twin
+ * never hears about them.
+ */
+export interface CardViewSpec {
+  /** Stable id; the shell uses it to remember which cards an operator opened. */
+  id: string;
+  /** Node id whose subtree the card shows. */
+  target: string | undefined;
+  /** Canvas-local CSS rectangle. Omit only for the auto-laid-out legacy window. */
+  rect?: Rect;
+  /** True for the legacy single window, whose rectangle the stage lays out. */
+  auto?: boolean;
+  /** Fixed orientation in degrees. Defaults to the standard isometric angle. */
+  yaw?: number;
+  pitch?: number;
+  /** Breathing room as a multiplier on the target box; 1.16 is the default. */
+  framing?: number;
+  projection?: 'perspective' | 'orthographic';
+  /** Repeat the selection silhouette. On unless explicitly off. */
+  outline?: boolean;
+}
+
+/** What a card is showing, for its DOM frame. */
+export interface CardStatus {
+  id: string;
+  targetId: string | undefined;
+  /** Mounted nodes in the target's subtree, including the target. */
+  partCount: number;
+  /** Canvas-local CSS rectangle, or `undefined` when nothing can be shown. */
+  rect: Rect | undefined;
+  reason: 'no-target' | 'no-geometry' | 'too-small' | undefined;
+}
+
+interface CardState {
+  spec: CardViewSpec;
+  targetId: string | undefined;
+  orbit: OrbitState;
+  halfHeight?: number;
+  ids: ReadonlySet<string>;
+  path: ReadonlySet<string>;
+  /** Draw order; a node drawn by this card has bit `index + 1` set. */
+  index: number;
+}
+
+/** One traversed model, with everything a pass needs except the projection. */
+interface DrawEntry {
+  node: ModelNode;
+  worldMatrix: Matrix4;
+  normalMatrix: number[];
+  /** Bit 0 = main view; bit `i + 1` = card `i`. */
+  mask: number;
+}
+
+/** What a projection needs from a camera: an eye and an orbit state. */
+interface CameraLike {
+  eye(): { eye: Vec3; target: Vec3 };
+  current: OrbitState;
+  halfHeight?: number;
+}
+
+/** One bit per card: a 32-bit mask leaves room for the main view and 30 cards. */
+export const CARD_LIMITS = { maxCards: 8 } as const;
+
+/** The legacy single window's card id, so the shell can find it after a rewrite. */
+export const LEGACY_SUB_ID = 'sub';
+
+/** Breathing room around a card's target box. */
+const CARD_FRAMING = 1.16;
+
+function specAngles(spec: CardViewSpec): { yaw: number; pitch: number } {
+  return {
+    yaw: Number.isFinite(spec.yaw) ? (spec.yaw as number) : VIEW_ANGLES.iso.yaw,
+    pitch: Number.isFinite(spec.pitch) ? (spec.pitch as number) : VIEW_ANGLES.iso.pitch,
+  };
+}
+
+function sameRect(a: Rect | undefined, b: Rect | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+/** A frozen camera: an orbit state and the eye it implies, nothing else. */
+function frozenCamera(orbit: OrbitState, halfHeight?: number): CameraLike {
+  return { current: orbit, halfHeight, eye: () => eyeFromOrbit(orbit) };
+}
+
+/** One camera, one rectangle, one set of nodes: a single pass of the frame. */
+interface ViewPass {
+  /** Top-left rectangle in device pixels, for the projection's aspect. */
+  rect: Rect;
+  /** The same rectangle in the backend's own origin, for viewport and scissor. */
+  gl: Rect;
+  camera: CameraLike;
+  /** Bit in a node's mask that selects this pass. 0 is the main view. */
+  bit: number;
+  /** The floor belongs to the main view; the sub view frames parts only. */
+  ground: boolean;
+  /** Selection silhouette: main view only. */
+  outline: boolean;
+  /** Section clip: main view only (a cut inside a 320 px window reads as a bug). */
+  section: boolean;
+  /** Opaque backdrop first: only the sub view needs it. */
+  backdrop: boolean;
+}
+
+/**
+ * What an instance is made of, excluding anything a pose edit can change.
+ * `source` and `cut` hold template nodes, which are stable for a loaded asset;
+ * instances are per-node even when their identity is identical.
+ */
+interface InstanceIdentity {
+  asset: LoadedAsset;
+  source: ScenegraphNode;
+  cut: ReadonlySet<ScenegraphNode>;
+}
+
+function sameIdentity(a: InstanceIdentity, b: InstanceIdentity): boolean {
+  return a.asset === b.asset && a.source === b.source &&
+    a.cut.size === b.cut.size && [...a.cut].every((node) => b.cut.has(node));
+}
+
+interface InstancePlan {
+  instance: AssetInstance;
+  identity: InstanceIdentity;
+}
+
 interface Mounted {
   group: GroupNode;
   source: ScenegraphNode;
   asset: LoadedAsset;
-  sourceMatrix: Matrix4;
+  instance: AssetInstance;
   /** The part's bounds in its own space; its geometry does not change. */
   localBounds: WorldBox | undefined;
   /** The palette colour, when the asset is offered one. */
   tint: readonly [number, number, number] | undefined;
+  identity: InstanceIdentity;
 }
 
 /** A click is a press that moved less than this many CSS pixels. */
@@ -127,15 +289,40 @@ export class Stage {
   readonly element: HTMLDivElement;
   /** Which backend the device actually got, not which one was requested. */
   readonly backend: Backend;
+  /**
+   * Where this backend measures `viewport` / `scissorRect` from. A single value
+   * per stage: the backend never changes after the device is up.
+   */
+  private readonly yOrigin: YOrigin;
 
   protected readonly device: Device;
   protected readonly root = new GroupNode({ id: 'stage-root' });
 
   private readonly loop: AnimationLoop;
   private readonly outline: SelectionOutline;
+  private readonly highlights: HighlightSet;
+  private readonly highlightIds = new Set<string>();
   private readonly sectionPlane: SectionPlane;
   private readonly ground: StageGround;
   private readonly camera = new OrbitCamera();
+  private readonly backdrop: SubViewBackdrop;
+  /**
+   * Fixed-view cards, by id, in draw order.
+   *
+   * A card holds an `OrbitState`, not an `OrbitCamera`: there is no step, no
+   * transition and no gesture path, which is what "static display" means here.
+   */
+  private readonly cardStates = new Map<string, CardState>();
+  private cardMaskKey = '';
+  private visibilityRevision = 0;
+  private drawEntryCache?: { pose: number; structure: number; visibility: number; masks: string; entries: DrawEntry[] };
+  private readonly cardMasks = new Map<string, number>();
+  private readonly cardProjectionCache = new WeakMap<OrbitState, Map<string, { eye: Vec3; viewProjection: Matrix4 }>>();
+  private subViewState: SubViewState = { enabled: false, side: 'bottom-right', widthPx: 320 };
+  /** The legacy window's target, mirrored into its card. */
+  private subTarget: string | undefined;
+  /** Which surface the gesture in flight started on. */
+  private gestureSurface: 'main' | 'sub' = 'main';
   private assets = new Map<string, LoadedAsset>();
   private assetKeys = new Map<string, string>();
   private readonly groups = new Map<string, GroupNode>();
@@ -188,6 +375,7 @@ export class Stage {
   private pivotGuideWorld?: { axis: Vec3; from: Vec3; to: Vec3; degrees: number };
   private hoverId: string | undefined;
   private reportedView: StandardView | undefined;
+  private reportedSubCamera: { yaw: number; pitch: number } | undefined;
   private section: SectionState = { enabled: false, axis: 'y', offset: 0 };
   /** 0 = assembled, 1 = fully separated. */
   private explodeAmount = 0;
@@ -195,7 +383,7 @@ export class Stage {
   private usePartColors = true;
   private dragging = false;
   /** What the current drag is doing. A gesture picks its mode on pointerdown. */
-  private dragMode: 'orbit' | 'pan' | 'place' | undefined;
+  private dragMode: 'orbit' | 'pan' | 'place' | 'none' | undefined;
   private lastPointer = { x: 0, y: 0 };
   /** Explicit move mode: a left-drag on the selected part translates it. */
   private nodePlacementArmed = false;
@@ -209,6 +397,7 @@ export class Stage {
   private pivotDragStart: { x: number; y: number; point: Vec3 } | undefined;
   private pivotPreview: Vec3 | undefined;
   private disposed = false;
+  private structureVersion = 0;
   /**
    * World matrices and boxes, cached until a pose moves.
    *
@@ -260,11 +449,18 @@ export class Stage {
   onExplodeModeChange: ((mode: ExplodeMode) => void) | undefined;
   /** Called every frame with the orbit angles, for an orientation gizmo. */
   onCameraChange: ((camera: { yaw: number; pitch: number }) => void) | undefined;
+  /** Called when the sub view is enabled, retargeted or resized. */
+  onSubViewChange: ((status: SubViewStatus) => void) | undefined;
+  /** Called when the card set, a target or a rectangle changes. */
+  onCardsChange: ((cards: readonly CardStatus[]) => void) | undefined;
+  /** Called every frame the sub view's orbit changes, for an axis triad. */
+  onSubCameraChange: ((camera: { yaw: number; pitch: number }) => void) | undefined;
 
   protected constructor(host: HTMLDivElement, device: Device, backend: Backend, options: StageOptions) {
     this.element = host;
     this.device = device;
     this.backend = backend;
+    this.yOrigin = yOriginFor(backend);
     this.element.dataset.backend = backend;
 
     const canvas = device.canvasContext?.canvas;
@@ -273,8 +469,10 @@ export class Stage {
     }
 
     this.outline = new SelectionOutline(device);
+    this.highlights = new HighlightSet(device);
     this.sectionPlane = new SectionPlane(device);
     this.ground = new StageGround(device);
+    this.backdrop = new SubViewBackdrop(device);
 
     // Screen-space, deliberately depth-independent: an occluded small part
     // must still be identifiable. This is a locator, not a geometry outline.
@@ -409,7 +607,10 @@ export class Stage {
       assets.map(async (asset) => {
         if (this.assets.has(asset.assetId)) return;
         try {
-          this.assets.set(asset.assetId, await loadViewportAsset(this.device, asset, options));
+          const loaded = await loadViewportAsset(this.device, asset, options);
+          if (this.disposed) { loaded.destroy(); return; }
+          this.assets.set(asset.assetId, loaded);
+          this.assetKeys.set(asset.assetId, JSON.stringify([asset.glbUrl, asset.manifest]));
         } catch (error) {
           failures.push(`${asset.assetId}: ${(error as Error).message}`);
         }
@@ -423,10 +624,18 @@ export class Stage {
   protected async prepareReplacement(
     nodes: readonly StageNode[], assets: readonly ViewportAsset[], dracoBase: string,
   ): Promise<{ commit(): void; discard(): void }> {
+    const version = this.structureVersion;
     const next = new Map<string, LoadedAsset>();
     const keys = new Map<string, string>();
     const owned = new Set<LoadedAsset>();
+    let prepared: Map<string, InstancePlan> | undefined;
+    let state: 'pending' | 'committed' | 'discarded' = 'pending';
     const discard = (): void => {
+      if (state !== 'pending') return;
+      state = 'discarded';
+      // A replacement never reuses instances: its assets may be different.
+      // Every prepared instance therefore belongs to the candidate.
+      for (const plan of prepared?.values() ?? []) plan.instance.destroy();
       for (const asset of owned) asset.destroy();
       owned.clear();
     };
@@ -443,28 +652,47 @@ export class Stage {
         next.set(id, asset);
         keys.set(id, key);
       }
-      const claimed = new Set<ScenegraphNode>();
       for (const node of nodes) {
-        const resolved = this.sourceFor(node, next);
-        if (!resolved || claimed.has(resolved.source)) {
-          throw new Error(`Cannot mount part ${node.id} (${node.assetId}).`);
-        }
-        claimed.add(resolved.source);
+        if (!this.sourceFor(node, next)) throw new Error(`Cannot mount part ${node.id} (${node.assetId}).`);
       }
+      prepared = this.instantiateNodes(nodes, next);
+      const attach = this.build(nodes, prepared, next);
+      // A replacement clears selection, so its outline is always empty. Build
+      // that state off-stage for symmetry with setNodes; no shell can throw.
+      const commitOutline = this.outline.prepare(undefined, undefined);
       return {
         discard,
         commit: () => {
+          if (state === 'committed') return;
+          if (state === 'discarded' || this.disposed || version !== this.structureVersion) {
+            discard(); throw new Error('Replacement is discarded or stale.');
+          }
           const old = this.assets;
           this.release();
+          state = 'committed';
+          this.structureVersion += 1;
+          this.nodes = nodes;
           this.assets = next;
           this.assetKeys = keys;
           this.suppressed.clear();
           this.selection = undefined;
           this.hoverId = undefined;
+          // The window pointed at a node of the previous document; that node
+          // is gone, so the window empties rather than framing a stale id.
+          this.subTarget = undefined;
+          for (const card of this.cardStates.values()) {
+            card.targetId = undefined;
+            card.ids = new Set<string>();
+            card.path = new Set<string>();
+          }
           this.explodeAmount = 0;
           this.explodeModeValue = 'parts';
           this.section = { enabled: false, axis: 'y', offset: 0 };
-          this.setNodes(nodes);
+          attach();
+          commitOutline();
+          this.refreshPresentation();
+          this.placeAll();
+          prepared = undefined;
           owned.clear();
           for (const [id, asset] of old) if (next.get(id) !== asset) asset.destroy();
         },
@@ -503,14 +731,55 @@ export class Stage {
     return [...this.groups.keys()];
   }
 
-  /** Replace the scene. Cheap enough to run per edit. */
+  /**
+   * Replace the scene. Instances whose identity is unchanged are reused, so a
+   * pose edit does not rebuild every Model and pipeline in the assembly.
+   */
   setNodes(nodes: readonly StageNode[]): void {
+    this.replaceNodes(nodes, this.instantiateNodes(nodes, this.assets, this.mounted));
+  }
+
+  private replaceNodes(
+    nodes: readonly StageNode[],
+    plans: Map<string, InstancePlan>,
+    assets = this.assets,
+  ): void {
+    let attach: () => void;
+    let commitOutline: () => void;
+    try {
+      attach = this.build(nodes, plans, assets);
+      // Build the new selection shell off-stage too. A pipeline failure here
+      // must not destroy a visible scene that was working a moment ago.
+      const selected = this.selection ? plans.get(this.selection)?.instance : undefined;
+      commitOutline = this.outline.prepare(this.selection, selected?.source);
+    } catch (error) {
+      // release() has not run: the visible scene is still intact. Only the
+      // candidates prepared by instantiateNodes/build need releasing.
+      for (const plan of plans.values()) {
+        if (![...this.mounted.values()].some((mounted) => mounted.instance === plan.instance)) {
+          plan.instance.destroy();
+        }
+      }
+      throw error;
+    }
+    // Instances carried from the old scene survive release and are reattached.
+    const keep = new Set<AssetInstance>();
+    for (const plan of plans.values()) {
+      if ([...this.mounted.values()].some((mounted) => mounted.instance === plan.instance)) {
+        keep.add(plan.instance);
+      }
+    }
+    this.release(keep);
+    this.structureVersion += 1;
     this.nodes = nodes;
-    this.release();
-    this.build();
+    this.assets = assets;
+    attach();
+    commitOutline();
     this.refreshPresentation();
     this.placeAll();
-    this.rebuildOutline();
+    // The hierarchy may have changed under the window (a reparent, a deleted
+    // part): re-derive its subtree, and empty it if the target is gone.
+    this.syncSubView();
   }
 
   /**
@@ -806,7 +1075,7 @@ export class Stage {
     return (
       this.outline.count > 0 &&
       !this.pivotOffscreen &&
-      !(this.selection && this.suppressed.has(this.selection))
+      !(this.selection && this.suppressedTree.has(this.selection))
     );
   }
 
@@ -845,6 +1114,7 @@ export class Stage {
     if (this.suppressed.size === 0) return;
     this.suppressed.clear();
     this.suppressedTree.clear();
+    this.visibilityRevision += 1;
   }
 
   /** Explicit suppressions, expanded down the parent chain. */
@@ -852,6 +1122,7 @@ export class Stage {
     const next = withDescendants(this.suppressed, this.parentIdOf);
     this.suppressedTree.clear();
     for (const id of next) this.suppressedTree.add(id);
+    this.visibilityRevision += 1;
   }
 
   /** True when no corner of `box` survives the section plane. */
@@ -884,14 +1155,14 @@ export class Stage {
    * the last render, so a pick right after a rebuild is still correct.
    */
   pick(clientX: number, clientY: number): string | undefined {
-    const rect = this.canvasRect();
-    if (!rect) return undefined;
+    const frame = this.frameAt(clientX, clientY);
+    if (!frame) return undefined;
 
-    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
-    const ndcY = 1 - ((clientY - rect.top) / rect.height) * 2;
+    const ndcX = ((clientX - frame.left) / Math.max(1, frame.width)) * 2 - 1;
+    const ndcY = 1 - ((clientY - frame.top) / Math.max(1, frame.height)) * 2;
     // Near plane is z = 0 in WebGPU clip space and z = -1 in OpenGL's.
     const ray = viewRay(
-      this.cameraMatrices(rect.width, rect.height).viewProjection,
+      this.cameraMatrices(frame.width, frame.height, frame.camera).viewProjection,
       ndcX,
       ndcY,
       this.backend === 'webgpu' ? 0 : -1,
@@ -901,6 +1172,9 @@ export class Stage {
     let best: { id: string; distance: number } | undefined;
     let tested = 0;
     const consider = (nodeId: string): void => {
+      // A part the sub view does not draw must not win its pick: the ray would
+      // select something the operator cannot see.
+      if (frame.filter && !frame.filter.has(nodeId)) return;
       const box = this.worldBox(nodeId);
       if (!box) return;
       tested += 1;
@@ -916,6 +1190,9 @@ export class Stage {
       // The expanded set, not the explicit one: a part hidden with its module
       // must not be framed, and "Fit" would otherwise include thin air.
       if (this.suppressedTree.has(nodeId)) return;
+      // Inside the window, only the target's subtree and its ancestor chain
+      // can hold a hit; everything else is not drawn there.
+      if (frame.filter && !frame.filter.has(nodeId) && !frame.path.has(nodeId)) return;
       const union = this.poses.hierarchyBox(nodeId, this.poseSource);
       if (!union) return;
       if (rayBox(ray.origin, ray.direction, union.min, union.max) === undefined) return;
@@ -1087,9 +1364,430 @@ export class Stage {
 
   setPartColors(enabled: boolean): void {
     this.usePartColors = enabled;
-    for (const { source, asset, tint } of this.mounted.values()) {
-      if (tint) asset.tint(source, enabled ? tint : undefined);
+    for (const { instance, tint } of this.mounted.values()) {
+      if (tint) instance.tint(enabled ? tint : undefined);
     }
+  }
+
+  // -------------------------------------------------------------- card views
+
+  /**
+   * Replace the card set. Declarative on purpose: the shell owns the list, and
+   * a diff by id is easier to reason about than a stream of add/remove calls
+   * that can disagree with what is on screen.
+   */
+  setCards(specs: readonly CardViewSpec[]): void {
+    const next: CardViewSpec[] = [];
+    const seen = new Set<string>();
+    for (const spec of specs) {
+      if (!spec || !spec.id || seen.has(spec.id)) continue;
+      if (next.length >= CARD_LIMITS.maxCards) break;
+      seen.add(spec.id);
+      next.push({ ...spec });
+    }
+
+    const keep = new Set(next.map((spec) => spec.id));
+    for (const id of [...this.cardStates.keys()]) if (!keep.has(id)) this.cardStates.delete(id);
+
+    let reframe = false;
+    next.forEach((spec, index) => {
+      const state = this.cardStates.get(spec.id);
+      if (!state) {
+        this.cardStates.set(spec.id, this.createCard(spec, index));
+        reframe = true;
+        return;
+      }
+      state.index = index;
+      if (this.applyCardSpec(state, spec)) reframe = true;
+    });
+    if (reframe) this.frameCards();
+    this.onCardsChange?.(this.cardsStatus());
+  }
+
+  /** What each card is showing, in draw order. */
+  get cards(): readonly CardStatus[] {
+    return this.cardsStatus();
+  }
+
+  /** Point one card at a node, or empty it with `undefined`. */
+  setCardTarget(id: string, nodeId: string | undefined): void {
+    const state = this.cardStates.get(id);
+    if (!state) return;
+    const next = nodeId && this.mounted.has(nodeId) ? nodeId : undefined;
+    if (next === state.targetId) return;
+    state.targetId = next;
+    this.rebuildCard(state);
+    this.frameCard(state);
+    this.onCardsChange?.(this.cardsStatus());
+  }
+
+  /**
+   * Move or resize one card from the DOM.
+   *
+   * The card layer owns its layout; this records the rectangle the browser
+   * already gave it. Re-framing keeps the angles and re-solves the distance, so
+   * a wider card shows the part bigger instead of showing more empty space.
+   */
+  setCardRect(id: string, rect: Rect | undefined): void {
+    const state = this.cardStates.get(id);
+    if (!state) return;
+    if (!state.spec.auto && sameRect(state.spec.rect, rect)) return;
+    state.spec = { ...state.spec, rect, auto: false };
+    this.frameCard(state);
+    this.onCardsChange?.(this.cardsStatus());
+  }
+
+  /** A card's rectangle, canvas-local CSS pixels. */
+  cardRect(id: string): Rect | undefined {
+    const state = this.cardStates.get(id);
+    return state ? this.rectOfCard(state) : undefined;
+  }
+
+  // legacy ---------------------------------------------------------------
+  // P0 shipped one window with a corner layout. The members below are a thin
+  // spelling of "one card, id `sub`", kept so the shell and the tests that
+  // predate cards keep working while the card layer is adopted.
+
+  /** The window settings, as they are. A copy: callers cannot mutate them. */
+  get subView(): SubViewState {
+    return { ...this.subViewState };
+  }
+
+  /** Everything a DOM frame needs to show the right thing. */
+  get subViewStatus(): SubViewStatus {
+    const state = this.subViewState;
+    const card = this.cardStates.get(LEGACY_SUB_ID);
+    const status = {
+      ...state,
+      targetId: card?.targetId,
+      partCount: card?.ids.size ?? 0,
+    };
+    if (!state.enabled) return { ...status, reason: 'disabled' };
+    if (!card || card.targetId === undefined) return { ...status, reason: 'no-selection' };
+    if (card.ids.size === 0) return { ...status, reason: 'no-geometry' };
+    if (!this.subViewRect()) return { ...status, reason: 'too-small' };
+    return { ...status, reason: undefined };
+  }
+
+  /**
+   * Enable, move or resize the legacy window.
+   *
+   * Resizing does not re-frame by itself: the operator picked a width, not a
+   * new camera. The shell asks for a re-frame when the drag ends.
+   */
+  setSubView(patch: Partial<SubViewState>): void {
+    const next: SubViewState = {
+      enabled: patch.enabled ?? this.subViewState.enabled,
+      side: patch.side ?? this.subViewState.side,
+      widthPx: patch.widthPx ?? this.subViewState.widthPx,
+    };
+    const changed = next.enabled !== this.subViewState.enabled
+      || next.side !== this.subViewState.side
+      || next.widthPx !== this.subViewState.widthPx;
+    this.subViewState = next;
+    if (!changed) return;
+    if (next.enabled) this.upsertCard(this.legacySpec());
+    else this.dropCard(LEGACY_SUB_ID);
+    this.onSubViewChange?.(this.subViewStatus);
+  }
+
+  /**
+   * Point the window at one node's subtree, or empty it with `undefined`.
+   *
+   * The target is view state, not document state: it never touches the
+   * definition, and the twin does not know it exists.
+   */
+  setSubViewTarget(nodeId: string | undefined, _animate = true): void {
+    const next = nodeId && this.mounted.has(nodeId) ? nodeId : undefined;
+    if (next === this.subTarget) return;
+    this.subTarget = next;
+    if (this.subViewState.enabled) this.upsertCard(this.legacySpec());
+    this.onSubViewChange?.(this.subViewStatus);
+  }
+
+  get subViewTarget(): string | undefined {
+    return this.cardStates.get(LEGACY_SUB_ID)?.targetId;
+  }
+
+  /** The window's orbit, for tests and a HUD. A copy. */
+  get subCameraState(): OrbitState {
+    const orbit = this.cardStates.get(LEGACY_SUB_ID)?.orbit;
+    return orbit
+      ? { ...orbit, target: [...orbit.target] as Vec3 }
+      : { target: [0, 0, 0], yaw: VIEW_ANGLES.iso.yaw, pitch: VIEW_ANGLES.iso.pitch, distance: 1 };
+  }
+
+  /**
+   * The legacy window's rectangle in CSS pixels, or `undefined` when the canvas
+   * is too small to hold it. The DOM frame and the render pass both read this,
+   * so the border cannot drift from the pixels behind it.
+   */
+  subViewRect(): Rect | undefined {
+    return this.cardRect(LEGACY_SUB_ID);
+  }
+
+  /** The corner strip shown instead of a window when the canvas is too small. */
+  subViewStripRect(): Rect | undefined {
+    const rect = this.canvasRect();
+    if (!rect) return undefined;
+    const dpr = Math.max(0.1, window.devicePixelRatio || 1);
+    const strip = collapsedRect({
+      width: Math.round(rect.width * dpr),
+      height: Math.round(rect.height * dpr),
+      dpr,
+      side: this.subViewState.side,
+    });
+    // `collapsedRect` works in device pixels like the render path; the frame is
+    // DOM and must be placed in CSS pixels.
+    return {
+      x: Math.round(strip.x / dpr),
+      y: Math.round(strip.y / dpr),
+      width: Math.max(1, Math.round(strip.width / dpr)),
+      height: Math.max(1, Math.round(strip.height / dpr)),
+    };
+  }
+
+  /** Re-frame the legacy window, for a resize that changed its shape. */
+  refitSubView(_animate = true): void {
+    const state = this.cardStates.get(LEGACY_SUB_ID);
+    if (state) this.frameCard(state);
+    this.onSubViewChange?.(this.subViewStatus);
+  }
+
+  /** Revalidate cards after the scene changed under them. */
+  private syncSubView(): void {
+    let changed = false;
+    for (const state of this.orderCards()) {
+      state.targetId = state.spec.target && this.mounted.has(state.spec.target) ? state.spec.target : undefined;
+      if (state.targetId === undefined) { state.ids = new Set(); state.path = new Set(); continue; }
+      if (!this.mounted.has(state.targetId)) {
+        state.targetId = undefined;
+        state.ids = new Set<string>();
+        state.path = new Set<string>();
+      } else {
+        this.rebuildCard(state);
+        this.frameCard(state);
+      }
+      changed = true;
+    }
+    if (this.subTarget !== undefined && !this.mounted.has(this.subTarget)) this.subTarget = undefined;
+    if (changed) this.onCardsChange?.(this.cardsStatus());
+  }
+
+  private legacySpec(): CardViewSpec {
+    return { id: LEGACY_SUB_ID, target: this.subTarget, auto: true };
+  }
+
+  private upsertCard(spec: CardViewSpec): CardState {
+    const existing = this.cardStates.get(spec.id);
+    if (!existing) {
+      const state = this.createCard(spec, this.nextCardIndex());
+      this.cardStates.set(spec.id, state);
+      this.frameCard(state);
+      this.onCardsChange?.(this.cardsStatus());
+      return state;
+    }
+    if (this.applyCardSpec(existing, spec)) this.frameCard(existing);
+    this.onCardsChange?.(this.cardsStatus());
+    return existing;
+  }
+
+  private dropCard(id: string): void {
+    if (this.cardStates.delete(id)) this.onCardsChange?.(this.cardsStatus());
+  }
+
+  private nextCardIndex(): number {
+    let next = 0;
+    for (const state of this.cardStates.values()) next = Math.max(next, state.index + 1);
+    return next;
+  }
+
+  private orderCards(): CardState[] {
+    return [...this.cardStates.values()].sort((a, b) => a.index - b.index);
+  }
+
+  private createCard(spec: CardViewSpec, index: number): CardState {
+    const targetId = spec.target && this.mounted.has(spec.target) ? spec.target : undefined;
+    const angles = specAngles(spec);
+    const state: CardState = {
+      spec,
+      targetId,
+      orbit: { target: [0, 0, 0], yaw: angles.yaw, pitch: angles.pitch, distance: 1 },
+      ids: new Set<string>(),
+      path: new Set<string>(),
+      index,
+    };
+    this.rebuildCard(state);
+    this.frameCard(state);
+    return state;
+  }
+
+  /** Apply a new spec. Returns true when the camera has to be re-solved. */
+  private applyCardSpec(state: CardState, spec: CardViewSpec): boolean {
+    const before = state.spec;
+    const targetChanged = before.target !== spec.target;
+    const sizeChanged = before.rect?.width !== spec.rect?.width || before.rect?.height !== spec.rect?.height;
+    const angles = specAngles(spec);
+    const cameraChanged = before.projection !== spec.projection || angles.yaw !== state.orbit.yaw
+      || angles.pitch !== state.orbit.pitch
+      || (spec.framing ?? CARD_FRAMING) !== (before.framing ?? CARD_FRAMING);
+    state.spec = spec;
+    if (targetChanged) {
+      state.targetId = spec.target && this.mounted.has(spec.target) ? spec.target : undefined;
+      this.rebuildCard(state);
+    }
+    if (targetChanged || cameraChanged || sizeChanged) {
+      state.orbit = { ...state.orbit, ...angles };
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Recompute what a card may draw.
+   *
+   * `ids` is the set its pass may draw; `path` is the target plus its
+   * ancestors, which lets a pick skip the rest of the assembly instead of
+   * walking every subtree to find the one it wants.
+   */
+  private rebuildCard(state: CardState): void {
+    const target = state.targetId;
+    if (!target) {
+      state.ids = new Set<string>();
+      state.path = new Set<string>();
+      return;
+    }
+    state.ids = subtreeIds(target, (id) => this.poses.children(id));
+    const path = new Set<string>();
+    const guard = new Set<string>();
+    let current: string | undefined = target;
+    while (current && !guard.has(current)) {
+      guard.add(current);
+      if (!this.mounted.has(current)) break;
+      path.add(current);
+      current = this.parentIdOf.get(current);
+    }
+    state.path = path;
+  }
+
+  /** Solve one card's distance on its target box, keeping its angles. */
+  private frameCard(state: CardState): void {
+    const target = state.targetId;
+    if (!target) return;
+    const rect = this.rectOfCard(state);
+    const aspect = rect && rect.height > 0 ? rect.width / rect.height : SUB_VIEW_LIMITS.defaultAspect;
+    const box = this.poses.hierarchyBox(target, this.poseSource);
+    state.halfHeight = box && state.spec.projection === 'orthographic'
+      ? orthographicHalfHeight(box, aspect, state.orbit.yaw, state.orbit.pitch, state.spec.framing ?? CARD_FRAMING) : undefined;
+    const orbit = subViewOrbit(
+      box,
+      aspect,
+      state.orbit.yaw,
+      state.orbit.pitch,
+      state.spec.framing ?? CARD_FRAMING,
+    );
+    if (orbit) {
+      state.orbit = {
+        ...state.orbit,
+        target: orbit.target,
+        distance: orbit.distance ?? state.orbit.distance,
+      };
+    }
+  }
+
+  private frameCards(): void {
+    for (const state of this.cardStates.values()) this.frameCard(state);
+  }
+
+  private rectOfCard(state: CardState): Rect | undefined {
+    if (state.spec.auto) return this.autoRect();
+    const rect = state.spec.rect;
+    if (!rect || rect.width < 2 || rect.height < 2) return undefined;
+    return {
+      x: Math.round(rect.x),
+      y: Math.round(rect.y),
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+    };
+  }
+
+  /** The corner layout the legacy window uses when it has no rectangle of its own. */
+  private autoRect(): Rect | undefined {
+    const rect = this.canvasRect();
+    if (!rect) return undefined;
+    // Device pixels per CSS pixel is a property of the display, not of the
+    // drawing buffer: the buffer lags a resize by a frame, and measuring the
+    // DOM frame against it puts the border in the wrong place for that frame.
+    const dpr = Math.max(0.1, window.devicePixelRatio || 1);
+    const layout = splitLayout({
+      width: Math.round(rect.width * dpr),
+      height: Math.round(rect.height * dpr),
+      dpr,
+      widthPx: this.subViewState.widthPx,
+      side: this.subViewState.side,
+    });
+    return layout.fits ? layout.subCss : undefined;
+  }
+
+  private cardsStatus(): CardStatus[] {
+    return this.orderCards().map((state) => {
+      const rect = this.rectOfCard(state);
+      let reason: CardStatus['reason'];
+      if (state.targetId === undefined) reason = 'no-target';
+      else if (state.ids.size === 0) reason = 'no-geometry';
+      else if (!rect) reason = 'too-small';
+      return {
+        id: state.spec.id,
+        targetId: state.targetId,
+        partCount: state.ids.size,
+        rect,
+        reason,
+      };
+    });
+  }
+
+  /**
+   * The surface under a pointer, in canvas-local CSS pixels.
+   *
+   * A pointer inside a card belongs to that card: its ray and its node filter.
+   * Without this, clicking a part in a card would test the main camera's ray
+   * and select whatever sat behind it.
+   */
+  private frameAt(
+    clientX: number,
+    clientY: number,
+  ):
+    | { camera: CameraLike; left: number; top: number; width: number; height: number;
+        sub: boolean; filter: ReadonlySet<string> | undefined; path: ReadonlySet<string> }
+    | undefined {
+    const rect = this.canvasRect();
+    if (!rect) return undefined;
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    for (const state of this.orderCards()) {
+      const port = this.rectOfCard(state);
+      if (!port || !rectContains(port, x, y)) continue;
+      return {
+        camera: frozenCamera(state.orbit, state.halfHeight),
+        left: rect.left + port.x,
+        top: rect.top + port.y,
+        width: port.width,
+        height: port.height,
+        sub: true,
+        filter: state.ids,
+        path: state.path,
+      };
+    }
+    return {
+      camera: this.camera,
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+      sub: false,
+      filter: undefined,
+      path: new Set<string>(),
+    };
   }
 
   // ----------------------------------------------------------------- overlay
@@ -1127,6 +1825,7 @@ export class Stage {
     this.release();
     this.ground.destroy();
     this.sectionPlane.destroy();
+    this.backdrop.destroy();
     this.selectionLayer.remove();
     this.selectionLabel.remove();
     this.pivotMarker.remove();
@@ -1165,85 +1864,167 @@ export class Stage {
     return source ? { asset, source, part } : undefined;
   }
 
-  private build(): void {
-    const claimed = new Set<ScenegraphNode>();
+  /**
+   * Prepare instances off-stage. `reuse` maps a node id to a mounted instance
+   * from the previous scene: when its identity is unchanged the whole Model
+   * (pipeline, buffers, material) is carried over, so a pose edit costs only
+   * the wrapper transforms, not a rebuild of every part.
+   */
+  private instantiateNodes(
+    nodes: readonly StageNode[],
+    assets = this.assets,
+    reuse: ReadonlyMap<string, Mounted> = new Map(),
+  ): Map<string, InstancePlan> {
+    const resolvedNodes = new Map(nodes.map((node) => [node.id, this.sourceFor(node, assets)]));
+    const parents = new Map(nodes.map((node) => [node.id, node.parentId]));
+    if (parents.size !== nodes.length) throw new Error('Duplicate node id.');
+    for (const node of nodes) {
+      const seen = new Set<string>([node.id]);
+      let parent = node.parentId;
+      while (parent !== undefined && parents.has(parent)) {
+        if (seen.has(parent)) throw new Error(`Cyclic node hierarchy: ${node.id}`);
+        seen.add(parent);
+        parent = parents.get(parent);
+      }
+      if (node.localMatrix.length !== 16 || !node.localMatrix.every(Number.isFinite)) {
+        throw new Error(`Invalid local matrix: ${node.id}`);
+      }
+    }
 
-    // Pass 1: one wrapper group per resolvable node.
-    for (const node of this.nodes) {
-      const resolved = this.sourceFor(node);
-      if (!resolved || claimed.has(resolved.source)) {
-        this.skipped.add(node.id);
+    // 先按装配祖先关系计算裁剪，不依赖文档节点的排列顺序。
+    const exclusions = new Map<string, Set<ScenegraphNode>>();
+    for (const node of nodes) {
+      const resolved = resolvedNodes.get(node.id);
+      if (!resolved) continue;
+      const seen = new Set<string>([node.id]);
+      let parent = node.parentId;
+      while (parent && !seen.has(parent)) {
+        seen.add(parent);
+        const ancestor = resolvedNodes.get(parent);
+        if (ancestor?.asset === resolved.asset && ancestor.source !== resolved.source) {
+          const cut = exclusions.get(parent) ?? new Set<ScenegraphNode>();
+          cut.add(resolved.source);
+          exclusions.set(parent, cut);
+        }
+        parent = parents.get(parent);
+      }
+    }
+
+    const plans = new Map<string, InstancePlan>();
+    const created: AssetInstance[] = [];
+    try {
+      for (const node of nodes) {
+        if (plans.has(node.id)) throw new Error(`Duplicate node: ${node.id}`);
+        const resolved = resolvedNodes.get(node.id);
+        if (!resolved) continue;
+        const cut = exclusions.get(node.id) ?? new Set<ScenegraphNode>();
+        const identity: InstanceIdentity = { asset: resolved.asset, source: resolved.source, cut };
+        const previous = reuse.get(node.id);
+        let instance: AssetInstance;
+        if (previous && sameIdentity(previous.identity, identity)) {
+          instance = previous.instance;
+        } else {
+          instance = resolved.asset.instantiate(resolved.source, cut);
+          created.push(instance);
+        }
+        plans.set(node.id, { instance, identity });
+      }
+      return plans;
+    } catch (error) {
+      // Only instances created in this pass are ours to release. A reused one
+      // still belongs to the visible scene and stays alive on failure.
+      for (const instance of created) instance.destroy();
+      throw error;
+    }
+  }
+
+  private build(nodes: readonly StageNode[], plans: ReadonlyMap<string, InstancePlan>, assets: Map<string, LoadedAsset>): () => void {
+    const groups = new Map<string, GroupNode>();
+    const mounted = new Map<string, Mounted>();
+    const ownerOf = new Map<ScenegraphNode, string>();
+    const parentIdOf = new Map<string, string | undefined>();
+    const baseLocal = new Map<string, Matrix4>();
+    const skipped = new Set<string>();
+    const roots: GroupNode[] = [];
+    // 在离屏图上完成可失败的分配、着色和包围盒计算。
+    for (const node of nodes) {
+      const resolved = this.sourceFor(node, assets);
+      const plan = plans.get(node.id);
+      if (!resolved || !plan) {
+        skipped.add(node.id);
         continue;
       }
-      claimed.add(resolved.source);
+      const instance = plan.instance;
+      const source = instance.source;
 
       const group = new GroupNode({ id: `node:${node.id}` });
-      this.groups.set(node.id, group);
+      groups.set(node.id, group);
       const base = new Matrix4(node.localMatrix);
-      this.baseLocal.set(node.id, base);
+      baseLocal.set(node.id, base);
       group.setMatrix(base);
-
-      // Detach from the asset's own tree first: the document owns placement now.
-      const sourceMatrix = new Matrix4(resolved.source.matrix);
-      resolved.asset.parentOf.get(resolved.source)?.remove(resolved.source);
-      resolved.source.setMatrix(new Matrix4());
 
       const tint =
         resolved.asset.tintable && this.usePartColors
           ? partColor(partIndex(resolved.asset.manifest, resolved.part?.id ?? resolved.source.id ?? node.id))
           : undefined;
-      if (tint) resolved.asset.tint(resolved.source, tint);
+      if (tint) instance.tint(tint);
 
-      this.mounted.set(node.id, {
+      mounted.set(node.id, {
         group,
-        source: resolved.source,
+        source,
         asset: resolved.asset,
-        sourceMatrix,
-        localBounds: subtreeBounds(resolved.source),
+        instance,
+        localBounds: subtreeBounds(source),
         tint,
+        identity: plan.identity,
       });
 
       // Every scenegraph node under the part belongs to it, for visibility.
       const claim = (current: ScenegraphNode): void => {
-        this.ownerOf.set(current, node.id);
+        ownerOf.set(current, node.id);
         if (current instanceof GroupNode) for (const child of current.children) claim(child);
       };
-      claim(resolved.source);
+      claim(source);
     }
 
-    // Every independently mounted descendant is now detached. Measure only
-    // the geometry that remains owned by each source, not its former subtree.
-    for (const entry of this.mounted.values()) entry.localBounds = subtreeBounds(entry.source);
-
-    // Pass 2: graft the wrappers onto each other, exactly like the document.
-    for (const node of this.nodes) {
-      const group = this.groups.get(node.id);
+    for (const node of nodes) {
+      const group = groups.get(node.id);
       if (!group) continue;
-      this.parentIdOf.set(node.id, node.parentId);
-      const entry = this.mounted.get(node.id);
+      parentIdOf.set(node.id, node.parentId);
+      const entry = mounted.get(node.id);
       if (entry) group.add(entry.source);
-
-      const parent = node.parentId ? this.groups.get(node.parentId) : undefined;
-      (parent ?? this.root).add(group);
+      const parent = node.parentId ? groups.get(node.parentId) : undefined;
+      if (parent) parent.add(group);
+      else roots.push(group);
     }
 
-    // A new node list is a new hierarchy: a hidden module's subtree is whatever
-    // hangs under it now, not what hung there when the eye was clicked.
-    this.resolveSuppressed();
-
-    // The hierarchy and every group matrix were just replaced.
-    this.poses.reset(this.poseSource, this.groups.keys());
-    this.normalMatrices.clear();
+    return () => {
+      for (const [id, group] of groups) this.groups.set(id, group);
+      for (const [id, entry] of mounted) this.mounted.set(id, entry);
+      for (const [source, id] of ownerOf) this.ownerOf.set(source, id);
+      for (const [id, parent] of parentIdOf) this.parentIdOf.set(id, parent);
+      for (const [id, base] of baseLocal) this.baseLocal.set(id, base);
+      for (const id of skipped) this.skipped.add(id);
+      this.root.add(roots);
+      this.resolveSuppressed();
+      this.poses.reset(this.poseSource, this.groups.keys());
+      this.normalMatrices.clear();
+    };
   }
 
-  /** Put every moved source node back where the file put it, and its colour back. */
-  private release(): void {
+  /**
+   * Detach the displayed scene. Instances in `keep` are carried into the next
+   * scene and must stay alive; everything else is released. An outline created
+   * off-stage during a replacement is submitted by the caller after this.
+   */
+  private release(keep: ReadonlySet<AssetInstance> = new Set()): void {
+    this.drawEntryCache = undefined;
     this.outline.clear();
-    for (const { group, source, asset, tint, sourceMatrix } of this.mounted.values()) {
+    this.highlights?.clear();
+    this.highlightIds?.clear();
+    for (const { group, source, instance } of this.mounted.values()) {
       group.remove(source);
-      if (tint) asset.tint(source, undefined);
-      source.setMatrix(sourceMatrix);
-      asset.parentOf.get(source)?.add(source);
+      if (!keep.has(instance)) instance.destroy();
     }
     this.mounted.clear();
     this.ownerOf.clear();
@@ -1254,10 +2035,28 @@ export class Stage {
     this.baseLocal.clear();
     this.explodeOffset.clear();
     this.modelBounds = undefined;
+    // What the cards showed belonged to the scene being detached.
+    for (const card of this.cardStates.values()) {
+      card.targetId = undefined;
+      card.ids = new Set<string>();
+      card.path = new Set<string>();
+    }
     // Nothing is mounted any more; a cached box would be a box of the last
     // assembly, waiting to be returned for an id the new one happens to reuse.
     this.poses.reset(this.poseSource, []);
     this.normalMatrices.clear();
+  }
+
+  /** Replace the inspection group atomically, without changing active selection. */
+  setHighlights(ids: readonly string[]): void {
+    const sources = new Map<string, ScenegraphNode>();
+    for (const id of new Set(ids)) {
+      const source = this.mounted.get(id)?.source;
+      if (source) sources.set(id, source);
+    }
+    this.highlights.set(sources);
+    this.highlightIds.clear();
+    for (const id of sources.keys()) this.highlightIds.add(id);
   }
 
   private rebuildOutline(): void {
@@ -1400,11 +2199,21 @@ export class Stage {
    * plane without a shader edit. Picking and overlays call this *without* the
    * clip so their projection still matches the x/y the user sees.
    */
-  private cameraMatrices(width: number, height: number, section = false): { eye: Vec3; viewProjection: Matrix4 } {
-    const { eye, target } = this.camera.eye();
+  private cameraMatrices(
+    width: number,
+    height: number,
+    orbit: CameraLike = this.camera,
+    section = false,
+  ): { eye: Vec3; viewProjection: Matrix4 } {
+    const { eye, target } = orbit.eye();
     const view = new Matrix4().lookAt({ eye, center: target, up: [0, 1, 0] });
-    const distance = this.camera.current.distance;
-    const projection = new Matrix4().perspective({
+    const distance = orbit.current.distance;
+    const halfHeight = orbit.halfHeight;
+    const projection = halfHeight !== undefined ? new Matrix4().ortho({
+      left: -halfHeight * width / Math.max(1, height), right: halfHeight * width / Math.max(1, height),
+      bottom: -halfHeight, top: halfHeight,
+      near: Math.max(0.01, distance / 500), far: distance * 200 + 100,
+    }) : new Matrix4().perspective({
       fovy: FOV,
       aspect: width / Math.max(1, height),
       near: Math.max(0.01, distance / 500),
@@ -1474,9 +2283,22 @@ export class Stage {
     canvas.addEventListener('contextmenu', (event) => event.preventDefault());
 
     canvas.addEventListener('pointerdown', (event) => {
+      // A gesture belongs to the surface it started on. A card is a fixed
+      // display: a drag that begins inside one moves nothing (no camera, no
+      // part). A click still selects, because "which part is this" is a
+      // question the card exists to answer.
+      const frame = this.frameAt(event.clientX, event.clientY);
+      this.gestureSurface = frame?.sub ? 'sub' : 'main';
+      if (frame?.sub) {
+        this.dragMode = 'none';
+        this.dragging = false;
+        this.pressAt = { x: event.clientX, y: event.clientY };
+        return;
+      }
+
       // Move mode is explicit: only a primary drag that starts on the selected
       // part translates it. Every other gesture keeps the camera contract.
-      if (this.nodePlacementArmed && event.button === 0 && !event.shiftKey && this.selection) {
+      if (!frame?.sub && this.nodePlacementArmed && event.button === 0 && !event.shiftKey && this.selection) {
         const hit = this.pick(event.clientX, event.clientY);
         const box = hit && hit === this.selection ? this.worldBox(hit) : undefined;
         if (hit && box) {
@@ -1510,13 +2332,13 @@ export class Stage {
       // Middle-drag would otherwise start the browser's autoscroll and swallow
       // every pointermove after the first.
       if (event.button === 1) event.preventDefault();
-      this.camera.interrupt();
-      this.reportView();
+      this.gestureCamera.interrupt();
+      if (!frame?.sub) this.reportView();
     });
 
     canvas.addEventListener('pointermove', (event) => {
       if (!this.dragging) {
-        // Hover feedback: a part under the pointer is clickable.
+        // Hover feedback: a part under the pointer is clickable, in either view.
         this.setHover(this.pick(event.clientX, event.clientY));
         return;
       }
@@ -1578,10 +2400,13 @@ export class Stage {
       // Only a primary click selects. A right press is a pan that happened to
       // stay put; turning that into "select whatever is under the cursor" makes
       // the pan gesture unpredictable at its cheapest moment.
-      if (mode === 'pan' || (event.button !== 0 && event.button !== -1)) return;
+      if (this.gestureSurface === 'sub' || mode === 'pan' || (event.button !== 0 && event.button !== -1)) return;
       if (!press || Math.hypot(event.clientX - press.x, event.clientY - press.y) > CLICK_TOLERANCE) return;
 
-      if (this.pivotPickArmed && this.pivotPoint && this.onPivotPick) {
+      // Pivot placement is an edit, so it only makes sense from the main view:
+      // the window has its own camera and cannot map a click onto the pivot
+      // plane the operator is looking at.
+      if (this.gestureSurface === 'main' && this.pivotPickArmed && this.pivotPoint && this.onPivotPick) {
         const rect = canvas.getBoundingClientRect();
         const { viewProjection } = this.cameraMatrices(rect.width, rect.height);
         const ray = viewRay(
@@ -1727,27 +2552,37 @@ export class Stage {
     canvas.addEventListener(
       'wheel',
       (event) => {
+        const frame = this.frameAt(event.clientX, event.clientY);
+        // A card is a static display; scrolling over it must not zoom it (and
+        // must not be swallowed either, so a page can still scroll).
+        if (frame?.sub) return;
         event.preventDefault();
+        const camera = this.camera;
+        const surfaceHeight = canvas.getBoundingClientRect().height;
         // A trackpad swipes sideways far more than it does vertically, and on
         // one there is no middle button to pan with. Treating that gesture as a
         // pan is what the surface implies; everything else stays a zoom, which
         // is what a wheel is for.
         if (Math.abs(event.deltaX) > Math.abs(event.deltaY) * 1.5) {
-          const rect = canvas.getBoundingClientRect();
           // Same sense as a pointer drag: the content follows the gesture.
-          this.camera.panBy(
+          camera.panBy(
             event.deltaX,
             event.deltaY,
-            this.camera.current.distance * pixelScale(FOV, rect.height),
+            camera.current.distance * pixelScale(FOV, surfaceHeight),
           );
-          this.clampPan();
+          if (!frame?.sub) this.clampPan();
         } else {
-          this.camera.zoomBy(event.deltaY);
+          camera.zoomBy(event.deltaY);
         }
-        this.reportView();
+        if (!frame?.sub) this.reportView();
       },
       { passive: false },
     );
+  }
+
+  /** The camera the gesture in flight is driving. Cards never move, so it is the main one. */
+  private get gestureCamera(): OrbitCamera {
+    return this.camera;
   }
 
   private render({ device, canvasContext, width, height }: AnimationProps): void {
@@ -1755,17 +2590,116 @@ export class Stage {
 
     this.camera.step(performance.now());
     this.onCameraChange?.({ yaw: this.camera.current.yaw, pitch: this.camera.current.pitch });
+    this.reportCardCamera();
 
-    const { eye, viewProjection } = this.cameraMatrices(width, height, true);
-    this.updateOutline(viewProjection, width, height);
+    // One traversal for the whole frame. The entries carry what a pass needs
+    // besides the projection, and a bitmask of the views that may draw them, so
+    // N cards cost N bit tests rather than N tree walks.
+    const entries = this.collectEntries();
 
-    // glTF materials read `pbrProjection`, not a generic projection uniform.
+    const mainRect: Rect = { x: 0, y: 0, width, height };
+    const views: ViewPass[] = [{
+      rect: mainRect,
+      gl: toBackendRect(mainRect, height, this.yOrigin),
+      camera: this.camera,
+      bit: 0,
+      ground: true,
+      outline: true,
+      section: true,
+      backdrop: false,
+    }];
+
+    const dpr = Math.max(0.1, window.devicePixelRatio || 1);
+    for (const state of this.orderCards()) {
+      if (state.targetId === undefined || state.ids.size === 0) continue;
+      const css = this.rectOfCard(state);
+      if (!css) continue;
+      // The card layer owns the layout; the renderer maps what the DOM already
+      // decided. This is the only place CSS pixels become device pixels.
+      const rect = cardToDevice(
+        { left: css.x, top: css.y, width: css.width, height: css.height },
+        { left: 0, top: 0, width: 0, height: 0 },
+        dpr,
+        { width, height },
+      );
+      // A zero-area scissor is a validation error in WebGPU, not an empty
+      // draw: a card that cannot be shown is skipped, not submitted.
+      if (rect.width < 2 || rect.height < 2) continue;
+      views.push({
+        rect,
+        gl: toBackendRect(rect, height, this.yOrigin),
+        camera: frozenCamera(state.orbit, state.halfHeight),
+        bit: 1 << (state.index + 1),
+        // The floor belongs to the assembly view; a card frames one subtree.
+        ground: false,
+        // The silhouette answers "which part am I looking at" without a legend.
+        outline: state.spec.outline !== false,
+        // A cut inside a 320 px card reads as a rendering fault.
+        section: false,
+        backdrop: true,
+      });
+    }
+
+    if (views[0]?.bit !== 0) throw new Error('The main pass must run first.');
+    const framebuffer = canvasContext.getCurrentFramebuffer({ depthStencilFormat: 'depth24plus' });
+    for (const [index, view] of views.entries()) {
+      this.drawView(device, framebuffer, view, entries, index === 0, height, canvasContext.canvas);
+      // A submission boundary between passes, WebGPU only.
+      //
+      // Uniform writes are immediate (`queue.writeBuffer`) but draws are
+      // deferred into the frame's single command encoder. The same model drawn
+      // by two passes therefore reads, when the queue finally runs, the *last*
+      // pass's camera for both draws: the main view renders the card's zoomed
+      // subassembly inside its own frame. One submit per pass orders the writes
+      // the way the passes are ordered. WebGL applies uniforms per draw call and
+      // needs nothing here.
+      if (this.backend === 'webgpu' && index < views.length - 1) device.submit();
+    }
+
+    this.updatePivotMarker();
+    this.updateSelectionLocator();
+    this.afterRender({ width, height });
+  }
+
+  /**
+   * One traversal, every drawable model, with the views that may draw it.
+   *
+   * The normal matrix is the inverse transpose of the model matrix, which only
+   * changes when the node moves; inverting a 4×4 per model per pass was the
+   * single most expensive thing in the loop, so it is computed once here and
+   * shared by every pass.
+   */
+  private updateCardMasks(): string {
+    const cards = this.orderCards().filter((state) => state.ids.size > 0);
+    const maskKey = JSON.stringify([this.structureVersion, cards.map((card) => [card.index, card.targetId])]);
+    if (maskKey !== this.cardMaskKey) {
+      this.cardMasks.clear();
+      for (const card of cards) for (const id of card.ids) {
+        this.cardMasks.set(id, (this.cardMasks.get(id) ?? 0) | (1 << (card.index + 1)));
+      }
+      this.cardMaskKey = maskKey;
+    }
+    return maskKey;
+  }
+
+  private collectEntries(): DrawEntry[] {
+    const entries: DrawEntry[] = [];
     const poseEpoch = this.poses.changes;
+    const maskKey = this.updateCardMasks();
+    const cachedEntries = this.drawEntryCache;
+    if (cachedEntries && cachedEntries.pose === poseEpoch && cachedEntries.structure === this.structureVersion
+      && cachedEntries.visibility === this.visibilityRevision && cachedEntries.masks === maskKey) {
+      return cachedEntries.entries;
+    }
+
     this.root.traverse((node, { worldMatrix }) => {
       if (!(node instanceof ModelNode) || this.isHidden(node)) return;
-      // The normal matrix is the inverse transpose of the model matrix, which
-      // only changes when the node moves. Inverting a 4×4 per model per frame
-      // was the single most expensive thing in this loop.
+      const owner = this.ownerOf.get(node);
+      // Bit 0 is the main view: every visible model is in it. A card only adds
+      // its own bit, which is why closing one never changes any node's state.
+      let mask = 1;
+      if (owner !== undefined) mask |= this.cardMasks.get(owner) ?? 0;
+
       const cached = this.normalMatrices.get(node);
       let normalMatrix: number[];
       if (cached && cached.epoch === poseEpoch) {
@@ -1778,38 +2712,123 @@ export class Stage {
         this.normalMatrices.set(node, { epoch: poseEpoch, value: computed });
         normalMatrix = computed;
       }
-      node.model.shaderInputs.setProps({
+      entries.push({ node, worldMatrix, normalMatrix, mask });
+    });
+
+    this.drawEntryCache = { pose: poseEpoch, structure: this.structureVersion,
+      visibility: this.visibilityRevision, masks: maskKey, entries };
+    return entries;
+  }
+
+  /** Tell a HUD when the legacy card's fixed angle changed (retarget, refit). */
+  private reportCardCamera(): void {
+    const orbit = this.cardStates.get(LEGACY_SUB_ID)?.orbit;
+    if (!orbit) return;
+    if (orbit.yaw === this.reportedSubCamera?.yaw && orbit.pitch === this.reportedSubCamera?.pitch) return;
+    this.reportedSubCamera = { yaw: orbit.yaw, pitch: orbit.pitch };
+    this.onSubCameraChange?.({ yaw: orbit.yaw, pitch: orbit.pitch });
+  }
+
+  /**
+   * One pass: set the viewport and scissor, feed this camera to the scene, draw.
+   *
+   * Order matters and is fixed at "main, then sub". The sub pass clears the
+   * depth attachment for its own camera; on WebGPU that clear is
+   * whole-attachment, so anything drawn into the main view *after* it would
+   * lose its depth test. Nothing does today, and nothing may start.
+   */
+  private drawView(
+    device: Device,
+    framebuffer: Framebuffer,
+    view: ViewPass,
+    entries: readonly DrawEntry[],
+    first: boolean,
+    height: number,
+    canvas: unknown,
+  ): void {
+    const projectionKey = `${view.rect.width}:${view.rect.height}:${view.camera.halfHeight ?? 'perspective'}`;
+    let cache = view.bit === 0 ? undefined : this.cardProjectionCache.get(view.camera.current);
+    if (view.bit !== 0 && !cache) {
+      cache = new Map();
+      this.cardProjectionCache.set(view.camera.current, cache);
+    }
+    let projection = cache?.get(projectionKey);
+    if (!projection) {
+      projection = this.cameraMatrices(view.rect.width, view.rect.height, view.camera, view.section);
+      cache?.set(projectionKey, projection);
+    }
+    const { eye, viewProjection } = projection;
+
+    if (view.outline) this.updateOutline(viewProjection, view.rect.width, view.rect.height);
+    if (view.ground) {
+      // One CSS pixel, in world units at unit distance: what keeps the grid a
+      // pixel wide. Cards never draw the floor, so this stays keyed to the
+      // canvas height.
+      const cssHeight = canvas instanceof HTMLCanvasElement ? canvas.clientHeight : height;
+      this.ground.update(viewProjection, eye, pixelScale(FOV, cssHeight));
+    }
+    if (view.section) this.sectionPlane.update(viewProjection, this.modelBounds, this.section);
+
+    const pass = device.beginRenderPass({
+      framebuffer,
+      // The first pass owns the colour clear. A second one would erase the main
+      // view on WebGPU, where a clear cannot be scissored.
+      clearColor: first ? [...STAGE_CLEAR_COLOR] : false,
+      // Depth is cleared for every pass. That is an attachment-wide clear on
+      // WebGPU, which is only harmless because the main pass runs first and
+      // nothing reads depth after the cards. The order is an invariant, not a
+      // preference: see the check in `render`.
+      clearDepth: 1,
+    });
+
+    // Applied imperatively, not through `parameters` in the descriptor: the
+    // WebGL backend applies `props.parameters` while opening the pass, but the
+    // WebGPU backend never does (`setParameters()` only runs when called). A
+    // pass that relied on the descriptor therefore got a full-canvas viewport
+    // and no scissor on WebGPU, and the card's geometry escaped its rectangle
+    // across the whole frame. One explicit call is correct on both backends.
+    pass.setParameters({
+      // Both are always given: luma enables SCISSOR_TEST only when a rect is
+      // supplied on WebGL, and has no path to disable it again. A pass that
+      // omitted the rect would inherit the previous pass's rectangle.
+      viewport: [view.gl.x, view.gl.y, view.gl.width, view.gl.height],
+      scissorRect: [view.gl.x, view.gl.y, view.gl.width, view.gl.height],
+    });
+
+    // Cad's own floor: an opaque plate under the grid, so a card's backdrop and
+    // the main view's colour never disagree in the middle of the floor.
+    if (view.backdrop) this.backdrop.draw(pass);
+    if (view.ground) this.ground.draw(pass);
+
+    // glTF materials read `pbrProjection`, not a generic projection uniform.
+    const bit = view.bit === 0 ? 1 : view.bit;
+    for (const entry of entries) {
+      if ((entry.mask & bit) === 0) continue;
+      entry.node.model.shaderInputs.setProps({
         pbrProjection: {
-          modelViewProjectionMatrix: viewProjection.clone().multiplyRight(worldMatrix),
-          modelMatrix: worldMatrix,
-          normalMatrix,
+          modelViewProjectionMatrix: viewProjection.clone().multiplyRight(entry.worldMatrix),
+          modelMatrix: entry.worldMatrix,
+          normalMatrix: entry.normalMatrix,
           camera: eye,
         },
         lighting: STAGE_LIGHTING,
       });
-    });
+      entry.node.draw(pass);
+    }
 
-    // One CSS pixel, in world units at unit distance: what keeps the grid a pixel wide.
-    const canvas = canvasContext.canvas;
-    const cssHeight = canvas instanceof HTMLCanvasElement ? canvas.clientHeight : height;
-    this.ground.update(viewProjection, eye, pixelScale(FOV, cssHeight));
-    this.sectionPlane.update(viewProjection, this.modelBounds, this.section);
-
-    const framebuffer = canvasContext.getCurrentFramebuffer({ depthStencilFormat: 'depth24plus' });
-    const renderPass = device.beginRenderPass({ framebuffer, clearColor: [...STAGE_CLEAR_COLOR] });
-    this.ground.draw(renderPass);
-    this.root.traverse((node) => {
-      if (node instanceof ModelNode && !this.isHidden(node)) node.draw(renderPass);
-    });
     // After the scene: the shell reads the depth the models just wrote.
-    if (this.hasOutline) this.outline.draw(renderPass);
-    this.sectionPlane.draw(renderPass);
-    renderPass.end();
-
-    this.updatePivotMarker();
-    this.updateSelectionLocator();
-    this.afterRender({ width, height });
+    if (view.bit === 0) this.highlights.draw(pass, (id, outline) => {
+      if (id === this.selection || this.suppressedTree.has(id)) return false;
+      const box = this.worldBox(id);
+      if (!box) return false;
+      outline.update(viewProjection, this.worldMatrixOf(id), boundsCenter(box), view.rect.width, view.rect.height, window.devicePixelRatio || 1);
+      return true;
+    });
+    if (view.outline && this.hasOutline) this.outline.draw(pass);
+    if (view.section) this.sectionPlane.draw(pass);
+    pass.end();
   }
+
 
   /** Project the twelve world-AABB edges using the same camera as the canvas. */
   private updateSelectionLocator(): void {
@@ -1822,7 +2841,7 @@ export class Stage {
       return;
     }
     const id = this.selection;
-    const box = id && !this.suppressed.has(id) ? this.worldBox(id) : undefined;
+    const box = id && !this.suppressedTree.has(id) ? this.worldBox(id) : undefined;
     const view = box ? this.overlayView() : undefined;
     const hide = (): void => {
       this.selectionLayer.style.display = 'none';

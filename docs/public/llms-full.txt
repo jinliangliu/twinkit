@@ -1369,7 +1369,7 @@ This is the tool surface an agent sees: names, titles, descriptions, parameters 
 annotations, taken from the same registration call the server uses. A tool disabled with
 `--no-convert` is listed here too, marked in its description.
 
-**11 tools.** Read [Agent access (MCP)](/guide/mcp) for the workflow.
+**12 tools.** Read [Agent access (MCP)](/guide/mcp) for the workflow.
 
 ## `twinkit_workspace_summary`
 
@@ -1469,6 +1469,18 @@ Apply a fabricated telemetry value to every node bound to a signal (for example 
 | `value` | number | yes | Simulated engineering value in the joint unit: degrees for revolute, metres for prismatic. |
 | `ts` | number | no | Epoch milliseconds; defaults to now. |
 | `assemblyId` | string | no | Defaults to the active assembly. |
+
+---
+
+## `twinkit_draft_view_intent`
+
+**Draft a view intent** · read-only
+
+Draft an offline presentation-only focus intent. Nothing is transmitted. A human or authorized backend may POST the intent to Twin /present within 60 seconds; this never operates equipment.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `componentId` | string | yes | Existing assembly node id to inspect. |
 
 ---
 
@@ -2132,6 +2144,22 @@ matching `sceneId`. When the scene changes, Viewer loads changed GLBs before swi
 tree, version and pose together. It reuses unchanged assets and keeps the previous scene visible
 while loading. If a candidate fails, the tree panel offers **Retry** without reloading the page.
 
+## Fixed inspection cards
+
+**Views** opens up to eight fixed-angle cards over the full-size main canvas. Add view
+returns to the non-overlapping grid; Move (drag or arrow keys) switches to free layout
+without moving the other cards. Dock is the single-click alternative to dragging.
+Cards never orbit or zoom, and their geometry does not change the main camera's aspect.
+Close a card to reclaim space; Reset layout returns the remaining cards to the grid.
+
+Optional `AssemblyDefinition.views` supplies stable ids, target subtree ids and recommended
+`camera.view`, `yaw`, `pitch`, and `framing` (1–4). Missing targets do not invalidate an
+assembly: the card offers a replacement target. Layout is stored locally per assembly
+under `twinkit.viewer.cards.v1:<assemblyId>`, never published into the definition.
+
+The legacy **Sub view** / `V` follows selection; its camera is now fixed too. Views and
+Sub view are alternative displays, not simultaneous sources of card geometry.
+
 ## Looking at it
 
 The header carries a `No editing` badge: the viewer cannot change the *document* — that would make it
@@ -2169,6 +2197,7 @@ viewer also owns presentation state:
 | Fit | `Home` | frames every visible part |
 | Section | `S`, or the bar top-right | cuts the near half away with a plane on X, Y or Z |
 | Explode | `E`, or the bar top-right | separates the parts along their assembly axes |
+| Sub view | `V`, or the `Sub view` switch in the status cluster | opens a second camera on the selected part's subtree, in the same canvas |
 
 **Section** is a near-plane replacement, not a shader: there is no portable clip plane across WebGPU
 and WebGL2, so the projection matrix is rewritten (Lengyel's oblique frustum) to clip at the plane.
@@ -2217,6 +2246,7 @@ and otherwise leaves the matrix at zero, which draws nothing and reports no erro
 | `src/tree.ts` | the assembly tree: hierarchy from `parentId`, badges, row state |
 | `src/main.ts` | fetch, HUD, keyboard, `EventSource` subscription |
 | `src/controls.ts` | local joint sliders, action preview, live/local handoff |
+| `src/subview-shell.ts` | the sub view's frame: title, part name, count, close, width handle, empty and collapsed states, axis triad |
 
 Like Studio it builds the scene from the document rather than the GLB hierarchy, so parts that the
 definition places appear where the document says. Unlike Studio it has no editing, no preflight and no

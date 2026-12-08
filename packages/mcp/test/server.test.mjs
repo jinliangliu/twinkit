@@ -29,6 +29,22 @@ async function call(client, name, args) {
   return { isError: result.isError === true, value: JSON.parse(first.text) };
 }
 
+test('drafts presentation intent offline and rejects absent targets', async (t) => {
+  const { client, server, workspace } = await connect();
+  t.after(async () => { await client.close(); await server.close(); });
+  await call(client, 'twinkit_open_assembly', { assemblyId: 'tyz_station_001' });
+  const before = workspace.requireSession().runtime.jointStates();
+  const result = await call(client, 'twinkit_draft_view_intent', { componentId: 'valve_body_01' });
+  assert.equal(result.isError, false);
+  assert.equal(result.value.transmitted, false);
+  assert.equal(result.value.intent.kind, 'view.focus');
+  assert.equal(result.value.intent.nodeId, 'valve_body_01');
+  assert.ok(Number.isFinite(Date.parse(result.value.intent.issuedAt)));
+  assert.doesNotMatch(JSON.stringify(result.value), /control.request/);
+  assert.deepEqual(workspace.requireSession().runtime.jointStates(), before);
+  assert.equal((await call(client, 'twinkit_draft_view_intent', { componentId: 'absent' })).isError, true);
+});
+
 test('exposes the documented tool surface', async (t) => {
   const { client, server } = await connect();
   t.after(async () => {

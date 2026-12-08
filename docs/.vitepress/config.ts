@@ -18,6 +18,10 @@ export default defineConfig({
         items: [
           { text: 'Getting started', link: '/guide/getting-started' },
           { text: 'Studio', link: '/guide/studio' },
+          { text: 'Parts / Assembly roadmap (中文)', link: '/guide/parts-assembly-plan' },
+          { text: 'Viewer dual viewport plan (中文)', link: '/guide/viewer-plan' },
+          { text: 'Local fault explosion plan (中文)', link: '/guide/local-fault-explosion-view' },
+          { text: 'Robot sim sandbox plan (中文)', link: '/guide/robot-sim-sandbox' },
           { text: 'Motion & control (中文)', link: '/guide/studio-twin-motion' },
           { text: 'Asset pipeline', link: '/guide/asset-pipeline' },
           { text: 'Live telemetry', link: '/guide/telemetry' },

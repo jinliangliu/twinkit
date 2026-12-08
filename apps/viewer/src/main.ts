@@ -18,13 +18,16 @@
  *   http://127.0.0.1:5182/?twin=http://127.0.0.1:8791
  */
 import { boundsRadius, classifyView } from '@twinkit/runtime';
-import { ToolRail, ViewCube, type CameraPose, type StandardView } from '@twinkit/viewport';
+import { isViewIntent } from '@twinkit/protocol';
+import { axisTriad, ToolRail, ViewCube, type CameraPose, type StandardView } from '@twinkit/viewport';
 import { fetchViewerGeo, type ViewerGeo } from './site';
 import { createMacroLayer, type MacroLayer } from './macro';
 import { parseSceneSnapshot, parseTwinState, SceneSync, type TwinState } from './scene-sync';
 
 import { TwinControls } from './controls';
 import { ViewerScene } from './scene';
+import { SubViewShell } from './subview-shell';
+import { CardLayer } from './card-layer';
 import { ViewerTree } from './tree';
 
 import './styles.css';
@@ -166,6 +169,50 @@ async function main(): Promise<void> {
     onFit: () => scene.fit(),
   });
   stage.append(rail.element, cube.element);
+
+  // A second camera on the selected part, in the same canvas. Off by default:
+  // the window costs a second scene traversal, and a first-time operator has
+  // more to read than a diagram of what they just clicked.
+  const subToggle = el('button', 'hud-switch subview-toggle');
+  subToggle.append(el('span', 'hud-switch-label', 'Sub view'));
+  subToggle.setAttribute('aria-label', 'Sub view');
+  subToggle.type = 'button';
+  subToggle.title = 'Show a second camera on the selected part (V)';
+  subToggle.setAttribute('aria-pressed', 'false');
+  // In the status cluster, not the ASSEMBLY/GLOBE breadcrumb: a control that
+  // sits in a trail of tabs reads as a location.
+  meta.prepend(subToggle);
+  const cards = new CardLayer(stage, scene);
+  const cardsToggle = el('button', 'hud-switch', 'Views');
+  cardsToggle.type = 'button';
+  cardsToggle.addEventListener('click', () => {
+    setSubEnabled(false);
+    cards.toggle();
+    cardsToggle.setAttribute('aria-expanded', String(!cards.element.hidden));
+  });
+  cardsToggle.setAttribute('aria-expanded', 'false');
+  meta.prepend(cardsToggle);
+  cards.onVisibilityChange = (visible) => cardsToggle.setAttribute('aria-expanded', String(visible));
+
+  const subShell = new SubViewShell(stage, {
+    onClose: () => setSubEnabled(false),
+    onResize: (widthPx) => {
+      scene.setSubView({ widthPx });
+      placeSubShell();
+    },
+    onResizeEnd: () => {
+      // A wider window should show the part bigger, not leave it the same size
+      // with more empty space around it.
+      scene.refitSubView(true);
+      placeSubShell();
+    },
+  });
+  scene.onSubViewChange = () => placeSubShell();
+  scene.onSubCameraChange = (camera) => subShell.setAxes(axisTriad(camera.yaw, camera.pitch));
+  // The canvas resizes with its host; the frame has to follow without waiting
+  // for the next selection.
+  const stageObserver = new ResizeObserver(() => placeSubShell());
+  stageObserver.observe(stage);
 
   const tree = new ViewerTree({
     onSelect: (nodeId) => select(nodeId),
@@ -396,8 +443,51 @@ async function main(): Promise<void> {
   function select(nodeId: string | undefined): void {
     selectedId = nodeId;
     scene.select(nodeId);
+    // The window follows the selection: that is what "click a core component"
+    // means once there is no separate notion of one.
+    if (scene.subView.enabled) scene.setSubViewTarget(nodeId);
+    placeSubShell();
     refresh();
   }
+
+  /** Open or close the window. Enabling with a selection already shows it. */
+  function setSubEnabled(enabled: boolean): void {
+    if (enabled && !cards.element.hidden) cards.toggle();
+    scene.setSubView({ enabled });
+    subToggle.setAttribute('aria-pressed', String(enabled));
+    subToggle.classList.toggle('is-active', enabled);
+    if (enabled) scene.setSubViewTarget(selectedId);
+    placeSubShell();
+  }
+
+  /** Put the DOM frame exactly over the pixels the stage draws into. */
+  function placeSubShell(): void {
+    const status = scene.subViewStatus;
+    // Too small for a window: keep a strip so "on" does not look like "broken".
+    const collapsed = status.reason === 'too-small';
+    const rect = status.reason === 'disabled'
+      ? undefined
+      : collapsed ? scene.subViewStripRect() : scene.subViewRect();
+    subShell.setCollapsed(collapsed);
+    subShell.place(rect);
+    subShell.update(status);
+    // The orientation cube keeps its corner by moving aside, not by being
+    // covered: it is the only view switcher and neither the window nor the
+    // collapsed strip may hide it.
+    stage.classList.toggle('has-subview', Boolean(rect) && !collapsed);
+    stage.classList.toggle('has-subview-strip', Boolean(rect) && collapsed);
+    subToggle.classList.toggle('is-blocked', collapsed);
+    subToggle.title = collapsed
+      ? 'Sub view is on, but the viewport is too narrow for a second camera'
+      : 'Show a second camera on the selected part (V)';
+    subToggle.classList.toggle('is-blocked', collapsed);
+    subToggle.title = collapsed
+      ? 'Sub view is on, but the viewport is too narrow for a second camera'
+      : 'Show a second camera on the selected part (V)';
+    if (rect && !collapsed) stage.style.setProperty('--subview-w', `${rect.width}px`);
+  }
+
+  subToggle.addEventListener('click', () => setSubEnabled(!scene.subView.enabled));
 
   scene.onSelect = (nodeId) => {
     selectedId = nodeId;
@@ -441,6 +531,9 @@ async function main(): Promise<void> {
       event.preventDefault();
     } else if (event.key === 's' || event.key === 'S') {
       rail.toggleSection();
+      event.preventDefault();
+    } else if (event.key === 'v' || event.key === 'V') {
+      setSubEnabled(!scene.subView.enabled);
       event.preventDefault();
     } else if (event.key === 'Home' || event.key === '0') {
       scene.fit();
@@ -520,10 +613,14 @@ async function main(): Promise<void> {
         selectedId = undefined;
         controls.setDefinition(candidate.definition, pose.control);
         tree.render(candidate.definition);
+        cards.load(candidate.definition);
       label.textContent = `${pose.assemblyId} v${pose.version}`;
       label.title = label.textContent;
       apply(pose);
       refresh();
+      // The commit emptied the window: the target belonged to the previous
+      // document. Show that state rather than a frame around stale pixels.
+      placeSubShell();
       const empty = candidate.definition.nodes.length === 0;
       hint.hidden = rail.element.hidden = cube.element.hidden = empty;
       rail.render();
@@ -563,6 +660,18 @@ async function main(): Promise<void> {
   refresh();
 
   const source = new EventSource(`${twinUrl}/events`);
+  source.addEventListener('view', (event: MessageEvent<string>) => {
+    try {
+      const payload = JSON.parse(event.data);
+      if (!payload || payload.sceneId !== displayed?.sceneId || phase !== 'current') return;
+      const { sceneId: _sceneId, ...intent } = payload;
+      if (!isViewIntent(intent) || intent.assemblyId !== displayed?.assemblyId || intent.version !== displayed?.version) return;
+      const age = Date.now() - Date.parse(intent.issuedAt);
+      if (age > 60_000 || age < -5_000 || !scene.nodeIds.includes(intent.nodeId)) return;
+      select(intent.nodeId);
+      setSubEnabled(true);
+    } catch { /* Invalid presentation must not interrupt pose streaming. */ }
+  });
   const receive = (event: MessageEvent<string>): void => {
     try {
       const pose = parseTwinState(JSON.parse(event.data));
@@ -589,6 +698,13 @@ async function main(): Promise<void> {
     isolated: () => scene.isolated,
     section: () => scene.sectionState,
     explode: () => scene.explode,
+    subView: () => scene.subViewStatus,
+    setSubView: (patch: { enabled?: boolean; widthPx?: number; side?: 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left' }) => {
+      scene.setSubView(patch);
+      placeSubShell();
+    },
+    subViewRect: () => scene.subViewRect(),
+    subCamera: () => scene.subCameraState,
     controls: () => controls.snapshot(),
     geo: () => geo,
     viewMode: () => viewMode,
@@ -600,6 +716,7 @@ async function main(): Promise<void> {
     exitMacro,
   };
   await sync.retry();
+  if (params.get('sub') === '1') setSubEnabled(true);
 }
 
 void main();

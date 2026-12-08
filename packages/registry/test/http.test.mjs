@@ -87,6 +87,16 @@ test('publish, list, activate over HTTP', async (t) => {
   assert.equal((await call('/assemblies/tyz_station_001')).body.assembly.version, '1.0.0');
 });
 
+test('recommended views survive registry publish, including a future target', async (t) => {
+  const { call } = await start(t);
+  const candidate = definition('2.0.0');
+  candidate.views = [{ id: 'future-camera', target: 'future-node', camera: { view: 'front', framing: 1.2 } }];
+  const published = await call('/assemblies', post(candidate));
+  assert.equal(published.status, 201);
+  const loaded = await call('/assemblies/tyz_station_001');
+  assert.deepEqual(loaded.body.assembly.definition.views, candidate.views);
+});
+
 test('republishing a version is a conflict, not an overwrite', async (t) => {
   const { call } = await start(t);
   await call('/assemblies', post(definition('1.0.0')));

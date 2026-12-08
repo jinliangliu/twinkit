@@ -423,6 +423,25 @@ export function registerTools(server: McpServer, workspace: TwinWorkspace, optio
   );
 
   server.registerTool(
+    'twinkit_draft_view_intent',
+    {
+      title: 'Draft a view intent',
+      description: 'Draft an offline presentation-only focus intent. Nothing is transmitted. A human or authorized backend may POST the intent to Twin /present within 60 seconds; this never operates equipment.',
+      inputSchema: { componentId: z.string().min(1).max(256).describe('Existing assembly node id to inspect.') },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ componentId }) => guard(() => {
+      const session = workspace.requireSession();
+      if (!session.runtime.scene.some((node) => node.id === componentId)) throw new Error(`Unknown node "${componentId}".`);
+      return { transmitted: false, note: 'Presentation intent. Not a control command.', intent: {
+        kind: 'view.focus', assemblyId: session.runtime.definition.assemblyId,
+        version: session.runtime.definition.version, nodeId: componentId,
+        issuedAt: new Date().toISOString(), nonce: randomUUID(),
+      } };
+    }),
+  );
+
+  server.registerTool(
     'twinkit_draft_control_request',
     {
       title: 'Draft a control request',

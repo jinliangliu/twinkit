@@ -116,6 +116,11 @@ export class FrameFanout<T extends FrameSink = FrameSink> {
     }
   }
 
+  /** A non-state write filled the same transport buffer. Resume with the newest state. */
+  markCongested(sink: T): void {
+    if (this.sinks.has(sink)) this.congested.add(sink);
+  }
+
   /** True when a sink is backed up, so callers can skip keep-alive writes. */
   isCongested(sink: T): boolean {
     return this.congested.has(sink);

@@ -7,7 +7,9 @@
  */
 import {
   anchorsOf,
+  bindingOf,
   authoredAxisAngle,
+  buildCatalog,
   countLabel,
   formatCount,
   bumpVersion,
@@ -18,11 +20,13 @@ import {
   motionOf,
   nodeIdFromName,
   occurrenceCode,
+  overrideSlots,
+  previewRebind,
   serializeDefinition,
   trackOf,
   worldPose,
 } from '@twinkit/authoring';
-import type { ConstraintKind, DraftNode } from '@twinkit/authoring';
+import type { AssemblyDraft, ConstraintKind, DraftNode } from '@twinkit/authoring';
 import {
   axisAngleToQuaternion,
   composeLocalMatrix,
@@ -167,6 +171,13 @@ function writeRegistryConfig(config: RegistryConfig): void {
   }
 }
 
+/** A published id has to survive being typed and read, so the node id is cleaned. */
+function moduleIdOf(nodeId: string): string {
+  const clean = nodeId.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+  if (!clean) return 'module';
+  return /^[a-z]/.test(clean) ? clean : `m_${clean}`;
+}
+
 export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () => void {
   const { store } = app;
   /** Design-time joint angles. Deliberately not part of the draft: they must
@@ -229,6 +240,15 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
   /** Anchor pair chosen in the inspector, as `nodeId|anchorId`. Not saved. */
   const measureChoice = { a: '', b: '', visible: false };
+  /**
+   * Module id/version per node, kept across inspector re-renders. Publishing a
+   * module only writes the library, but the re-render that follows must not
+   * throw away what the operator typed.
+   */
+  const moduleDrafts = new Map<string, { partId: string; version: string }>();
+  /** Last successful publish per node, so the form is not the only record of it. */
+  const moduleStatus = new Map<string, string>();
+  let moduleError: { nodeId: string; message: string } | undefined;
   let measureReadout: HTMLElement | undefined;
   /** The document the presentation state belongs to; switching resets it. */
   let lastActiveId = store.state.activeId;
@@ -1929,26 +1949,60 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       }),
       field('This anchor', sourceSelect),
       field('To', targetSelect),
+      // Aligning and connecting are different decisions. Snap only moves the
+      // part; Connect snaps, makes it a child and sets its joint. Connect comes
+      // first because it is the action an assembly task is actually for.
+      el('div', { class: 'snap-connect' },
+        el('p', {
+          class: 'muted note',
+          text: 'Connect snaps, then parents this part under the target and sets its mounting joint.',
+        }),
+        (() => {
+          const joint = selectInput<'fixed' | 'revolute' | 'prismatic'>([
+            { value: 'fixed', label: 'Fixed mount' },
+            { value: 'revolute', label: 'Rotation' },
+            { value: 'prismatic', label: 'Slide' },
+          ], 'fixed', () => {});
+          const connect = button('Connect', () => {
+            const [nodeId, anchorId] = targetSelect.value.split('|');
+            if (!nodeId || !anchorId) return;
+            try {
+              store.connect(selected.id, sourceSelect.value, { nodeId, anchorId }, {
+                constraint: joint.value as 'fixed' | 'revolute' | 'prismatic',
+                axis: [0, 1, 0],
+              });
+              // The new child sits under a parent that may have been folded;
+              // unfold it so the connection is visible where it happened.
+              folded.delete(nodeId);
+              app.toast(`Connected ${selected.id} under ${nodeId}`);
+            } catch (error) {
+              app.toast((error as Error).message, 'error');
+            }
+          }, 'primary', 'Snap, parent under the target, and set the joint');
+          return el('div', { class: 'button-row' }, joint, connect);
+        })(),
+      ),
+      // Placement without a structural change: same motion, no parent, no
+      // joint. It stays available for a trial fit that is not a decision yet.
       el(
         'div',
-        { class: 'button-row' },
+        { class: 'button-row snap-align' },
         button(
-          'Snap',
+          'Align only',
           () => {
             const [nodeId, anchorId] = targetSelect.value.split('|');
             if (!nodeId || !anchorId) return;
             try {
               const result = store.snap(selected.id, sourceSelect.value, { nodeId, anchorId });
-              // A socket mate both moves and turns the part; saying "moved" alone
-              // hides the fact that its orientation changed too.
               app.toast(result.rotation
-                ? `Mated ${result.nodeId} to ${result.target.nodeId}`
-                : `Moved ${result.nodeId} onto ${result.target.nodeId}`);
+                ? `Mated ${result.nodeId} to ${result.target.nodeId} (no connection)`
+                : `Moved ${result.nodeId} onto ${result.target.nodeId} (no connection)`);
             } catch (error) {
               app.toast((error as Error).message, 'error');
             }
           },
-          'primary',
+          'ghost',
+          'Move this part onto the anchor without parenting or a joint',
         ),
       ),
       el('p', {
@@ -2588,6 +2642,268 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     return section('Action sequence', ...rows);
   }
 
+  /**
+   * Template upgrades are explicit: a dialog shows what would be replaced and
+   * the safe action keeps focus by default. The native modal makes the rest of
+   * the page inert without a hand-written focus trap.
+   */
+  function partSection(node: DraftNode): HTMLElement | undefined {
+    const { draft } = store.state;
+    const binding = draft.partBindings?.find((item) => item.nodeIds.includes(node.id));
+    if (!binding) return undefined;
+    const latest = store.parts.latest(binding.template.partId);
+    const canUpgrade = latest !== undefined && latest.version !== binding.template.version;
+    // A composite pins its children; showing the lock is what makes an upgrade
+    // reviewable — otherwise "same parent version" hides a child moving.
+    let includes: { partId: string; version: string }[] = [];
+    try {
+      includes = store.parts.dependencyLock(binding.template.partId, binding.template.version);
+    } catch { includes = []; }
+    const upgrade = button('Review upgrade', () => {
+      if (!latest) return;
+      const catalog = buildCatalog(store.state.catalog.map((entry) => entry.manifest));
+      let preview;
+      try {
+        preview = previewRebind(draft, bindingOf(draft, binding.instanceId) ?? binding, store.parts, catalog, latest.version);
+      } catch (error) {
+        app.toast((error as Error).message, 'error');
+        return;
+      }
+      showUpgradeDialog(preview, () => {
+        store.upgradePart(binding.instanceId, latest.version);
+        app.toast(`Upgraded ${binding.instanceId}: ${binding.template.partId} ${binding.template.version} → ${latest.version} (${preview.nodeCountAfter} nodes)`);
+      });
+    }, 'ghost', canUpgrade
+      ? `模板 ${binding.template.partId}@${binding.template.version}，可升级到 ${latest?.version}`
+      : `模板 ${binding.template.partId}@${binding.template.version} 已是最新版本`);
+    upgrade.disabled = !canUpgrade;
+    return section(
+      'Part template',
+      el('p', { class: 'part-version-readout' },
+        el('span', { text: binding.template.partId }),
+        el('code', { text: `@${binding.template.version}` }),
+      ),
+      el('p', { class: 'muted note', text: latest ? `Latest: ${latest.version}` : 'No newer version published.' }),
+      ...(includes.length > 0
+        ? [el('p', { class: 'part-deps', text: `Includes ${includes.map((item) => `${item.partId}@${item.version}`).join(', ')}` })]
+        : []),
+      ...(canUpgrade
+        ? [el('div', { class: 'button-row' }, upgrade)]
+        : [el('p', { class: 'part-up-to-date', text: '✓ Up to date — no newer version' })]),
+      ...overrideRow(binding),
+    );
+  }
+
+  /**
+   * Inherited parameters an instance may override. Each row states where the
+   * value comes from, because "the joint limit is 90" is ambiguous until you
+   * know whether that came from the template or from this instance.
+   */
+  function overrideRow(binding: NonNullable<AssemblyDraft['partBindings']>[number]): HTMLElement[] {
+    let slots;
+    try {
+      slots = overrideSlots(store.state.draft, binding.instanceId, store.parts);
+    } catch {
+      return [];
+    }
+    if (slots.length === 0) return [];
+    const rows = slots.map((slot) => {
+      const controls: HTMLElement[] = [];
+      const bound = store.state.draft.nodes.find((node) => node.id === slot.draftNodeId);
+      // A fixed joint has no travel; offering limits on it invites an edit that
+      // cannot mean anything.
+      if (slot.fields.includes('limits') && bound?.constraint !== 'fixed') {
+        const inherited = slot.inherited.limits ?? [0, 0];
+        const current = slot.overriding.limits ?? inherited;
+        const overridden = slot.overriding.limits !== undefined;
+        const low = numberInput(current[0], (next) => {
+          try {
+            store.overridePart(binding.instanceId, slot.templateNodeId, { limits: [next, current[1]] });
+          } catch (error) { app.toast((error as Error).message, 'error'); }
+        });
+        const high = numberInput(current[1], (next) => {
+          try {
+            store.overridePart(binding.instanceId, slot.templateNodeId, { limits: [current[0], next] });
+          } catch (error) { app.toast((error as Error).message, 'error'); }
+        });
+        controls.push(field('Limits', el('div', { class: 'override-limits' }, low, el('span', { class: 'muted', text: 'to' }), high)));
+        controls.push(el('div', { class: 'override-state' },
+          badge(overridden ? 'overridden' : 'inherited', overridden ? 'warn' : 'neutral'),
+          overridden
+            ? button('Restore', () => {
+                store.clearPartOverride(binding.instanceId, slot.templateNodeId, 'limits');
+              }, 'ghost', 'Return to the template limit')
+            : null,
+        ));
+      }
+      if (slot.fields.includes('dataBinding')) {
+        const inherited = slot.inherited.dataBinding ?? '';
+        const current = slot.overriding.dataBinding ?? inherited;
+        const overridden = slot.overriding.dataBinding !== undefined;
+        const input = el('input', { class: 'input', type: 'text', value: current, autocomplete: 'off' });
+        input.addEventListener('change', () => {
+          try {
+            store.overridePart(binding.instanceId, slot.templateNodeId, { dataBinding: input.value.trim() });
+          } catch (error) { app.toast((error as Error).message, 'error'); }
+        });
+        controls.push(field('Signal', input));
+        controls.push(el('div', { class: 'override-state' },
+          badge(overridden ? 'overridden' : 'inherited', overridden ? 'warn' : 'neutral'),
+          overridden
+            ? button('Restore', () => {
+                store.clearPartOverride(binding.instanceId, slot.templateNodeId, 'dataBinding');
+              }, 'ghost', 'Return to the template binding')
+            : null,
+        ));
+      }
+      return el('div', { class: 'override-row' }, ...controls);
+    });
+    return [section('Instance parameters', ...rows)];
+  }
+
+  /**
+   * Publishing a module: the selected subtree becomes a reusable part. Its own
+   * geometry stays in the template; part instances inside it become pinned
+   * child templates, so their internal motion and versions stay addressable
+   * instead of being baked into the parent.
+   */
+  function moduleSection(node: DraftNode): HTMLElement | undefined {
+    // A part instance cannot be a module root (its nodes belong to a template),
+    // so the action is not offered at all rather than offered and refused.
+    if (store.state.draft.partBindings?.some((binding) => binding.nodeIds.includes(node.id))) return undefined;
+    const stored = moduleDrafts.get(node.id);
+    const partId = stored?.partId ?? moduleIdOf(node.id);
+    const latest = store.parts.latest(partId);
+    const version = stored?.version ?? (latest ? bumpVersion(latest.version, 'patch') : '1.0.0');
+
+    const versionInput = el('input', { class: 'input', type: 'text', autocomplete: 'off', value: version });
+    const idInput = el('input', { class: 'input', type: 'text', autocomplete: 'off', value: partId });
+    const failed = (): boolean => moduleError?.nodeId === node.id;
+    // The button names the version it will create, so "the form says 1.0.1 but
+    // the last publish was 1.0.0" cannot be read as "already published".
+    let publishButton: HTMLButtonElement;
+    const syncLabel = (): void => {
+      if (!publishButton) return;
+      publishButton.textContent = `Publish module ${versionInput.value.trim() || '…'}`;
+    };
+    const remember = (): void => {
+      moduleDrafts.set(node.id, { partId: idInput.value.trim(), version: versionInput.value.trim() });
+      syncLabel();
+      // Editing the fields is the only way out of a rejection, so clear it and
+      // give the button back instead of leaving a dead control on screen.
+      if (failed()) {
+        moduleError = undefined;
+        renderInspector();
+      }
+    };
+    idInput.addEventListener('change', remember);
+    versionInput.addEventListener('change', remember);
+
+    const publish = button(`Publish module ${versionInput.value}`, () => {
+      try {
+        const template = store.publishComponent({
+          partId: idInput.value.trim(),
+          version: versionInput.value.trim(),
+          rootNodeId: node.id,
+        });
+        const pinned = template.components?.length ?? 0;
+        moduleError = undefined;
+        moduleStatus.set(node.id, `Published ${template.partId}@${template.version}${pinned > 0 ? ` · ${pinned} pinned part${pinned > 1 ? 's' : ''}` : ''}`);
+        // Point the form at the next publish, like the Parts editor does; the
+        // status line and the button label keep the fact of this one.
+        moduleDrafts.set(node.id, { partId: template.partId, version: bumpVersion(template.version, 'patch') });
+        app.toast(`Published ${template.partId}@${template.version}${pinned > 0 ? ` · ${pinned} pinned part${pinned > 1 ? 's' : ''}` : ''}`);
+        renderInspector();
+      } catch (cause) {
+        moduleError = { nodeId: node.id, message: cause instanceof Error ? cause.message : String(cause) };
+        moduleStatus.delete(node.id);
+        // A green "Published" left over from the last attempt would sit right
+        // next to this rejection and read as "it published anyway".
+        for (const stale of document.querySelectorAll('.toasts .toast-info')) stale.remove();
+        renderInspector();
+      }
+    }, 'primary');
+    publishButton = publish;
+    publish.disabled = failed();
+
+    const status = moduleStatus.get(node.id);
+    // A version clash is the one rejection with an obvious next step; offering
+    // it beats telling the operator to "publish a new version instead".
+    const suggestion = latest ? bumpVersion(latest.version, 'patch') : undefined;
+    const useSuggestion = failed() && suggestion && suggestion !== versionInput.value.trim()
+      // "Set version to" reads as an edit of the field, not as a publish: the
+      // filled button next to a disabled publish used to look like the action.
+      ? button(`Set version to ${suggestion}`, () => {
+          versionInput.value = suggestion;
+          versionInput.dispatchEvent(new Event('change'));
+        }, 'primary', `Fills in the next free version, ${suggestion}`)
+      : undefined;
+
+    return section(
+      'Module',
+      el('p', { class: 'muted note', text: 'Publish this subtree as a reusable part. Part instances inside it are recorded as pinned child templates.' }),
+      field('Part id', idInput),
+      // After a successful publish the box points at the next version, so it
+      // must not be labelled as the version that was just written.
+      field(latest ? 'Next version' : 'Version', versionInput),
+      ...(status ? [el('p', { class: 'module-status', text: `✓ ${status}${suggestion ? ` · next ${suggestion}` : ''}` })] : []),
+      ...(failed()
+        ? [el('p', { class: 'module-error', role: 'alert', text: moduleError!.message })]
+        : []),
+      el('div', { class: 'button-row' }, ...(useSuggestion ? [useSuggestion] : []), publish),
+    );
+  }
+
+  function showUpgradeDialog(preview: ReturnType<typeof previewRebind>, onConfirm: () => void): void {
+    // A "Published v2" toast left over from the Parts view contradicts the
+    // dialog's statement that the published definition is untouched.
+    for (const stale of document.querySelectorAll('.toasts .toast-info')) stale.remove();
+    const id = `part-upgrade-${Math.random().toString(36).slice(2, 9)}`;
+    const cancel = el('button', {
+      class: 'btn btn-ghost btn-compact', type: 'submit', value: 'cancel', text: 'Keep current', autofocus: '',
+    });
+    const confirm = el('button', {
+      class: 'btn btn-danger btn-compact', type: 'submit', value: 'confirm', text: 'Upgrade',
+    });
+    const dialog = el('dialog', {
+      class: 'confirm-popover', 'aria-labelledby': `${id}-title`, 'aria-describedby': `${id}-detail`,
+    },
+      el('h1', { id: `${id}-title`, class: 'confirm-title', text: 'Upgrade part template' }),
+      el('div', { class: 'upgrade-version-row' },
+        el('code', { class: 'upgrade-version-from', text: `${preview.instanceId}@${preview.from.version}` }),
+        el('span', { class: 'upgrade-arrow', 'aria-hidden': 'true', text: '→' }),
+        el('code', { class: 'upgrade-version-to', text: preview.to.version }),
+      ),
+      el('dl', { id: `${id}-detail`, class: 'upgrade-detail' },
+        el('dt', { text: 'Replaced nodes' }),
+        el('dd', { text: `${preview.nodeCountBefore} before, ${preview.nodeCountAfter} after. Replaced: ${preview.removedNodeIds.join(', ')}` }),
+        el('dt', { text: 'Motion tracks' }),
+        el('dd', { text: preview.replacedTrackIds.length ? preview.replacedTrackIds.join(', ') : 'None' }),
+        el('dt', { text: 'Dropped overrides' }),
+        el('dd', { text: preview.droppedOverrides.join(', ') || 'None' }),
+        ...(preview.dependencyChanges.length === 0 ? [] : [
+          el('dt', { text: 'Pinned sub-assemblies' }),
+          el('dd', {
+            class: 'upgrade-dependency-change',
+            text: preview.dependencyChanges
+              .map((item) => `${item.partId}: ${item.from || 'new'} → ${item.to || 'removed'}`)
+              .join(', '),
+          }),
+        ]),
+      ),
+      el('p', { class: 'upgrade-risk', text: 'Undo returns to the previous version. The published definition is not touched until you export.' }),
+      el('form', { method: 'dialog', class: 'confirm-actions' }, cancel, confirm),
+    );
+    dialog.addEventListener('close', () => {
+      const accepted = dialog.returnValue === 'confirm';
+      dialog.returnValue = '';
+      dialog.remove();
+      if (accepted) onConfirm();
+    }, { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
   function nodeSection(): HTMLElement {
     const node = store.selected;
     if (!node) {
@@ -2604,7 +2920,13 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
 
     const parentSelect = selectInput(parentOptions, node.parentId ?? '', (next) => {
       try {
+        // The node disappears under a folded parent, so the change looks like
+        // a deletion until the new branch is opened.
+        if (next) folded.delete(next);
         store.move(node.id, next || undefined);
+        // A stale "Connected …" line would contradict the new parent shown in
+        // this very panel; an info toast replaces the previous result.
+        app.toast(next ? `Moved ${node.id} under ${next}` : `Moved ${node.id} to the root`);
       } catch (error) {
         app.toast((error as Error).message, 'error');
       }
@@ -2686,6 +3008,21 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         // turning into "Exit isolation (I)" pushed the delete onto a second row
         // and moved every section below it down 26 px — under the pointer that
         // had just clicked it.
+        // A wrong connection must be undoable without deleting the part:
+        // detaching keeps the nodes and the world pose, and only clears the
+        // parent that Connect created.
+        ...(node.parentId
+          ? [el('div', { class: 'button-row' },
+            button('Detach from parent', () => {
+              try {
+                store.move(node.id, undefined);
+                app.toast(`Detached ${node.id} — keeps its world position`);
+              } catch (error) {
+                app.toast((error as Error).message, 'error');
+              }
+            }, 'ghost', 'Clear the parent while keeping this part where it is'),
+          )]
+          : []),
         el(
           'div',
           { class: 'button-row is-destructive' },
@@ -2695,6 +3032,15 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       constraintEditor(node),
     ];
 
+    const part = partSection(node);
+    if (part) sections.push(part);
+    // Publishing a module is a structural action on the selected node, like
+    // Detach and Remove, so it belongs next to Node rather than under a long
+    // scroll: a rejected publish has to be visible where it was attempted.
+    // Part instances do not offer it at all, so the common instance-editing
+    // flow keeps Joint/Preview where they were.
+    const module = moduleSection(node);
+    if (module) sections.splice(1, 0, module);
     sections.push(motionSection(node));
     return el('div', {}, ...sections);
   }
@@ -3458,8 +3804,16 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     return section('Selection', ...lines);
   }
 
+  /** Which node the inspector last rendered; a change resets the scroll. */
+  let inspectorSelection: string | undefined;
+
   function renderInspector(): void {
-    const scroll = inspector.scrollTop;
+    // Keeping the scroll is right for an edit to the same part, but wrong when
+    // the operator selects a different one: they land mid-panel with Parent and
+    // the joint above the fold. A new selection starts at the identity bar.
+    const selectionChanged = inspectorSelection !== store.state.selectedId;
+    inspectorSelection = store.state.selectedId;
+    const scroll = selectionChanged ? 0 : inspector.scrollTop;
     // The old nodes are about to be discarded; a stale handle would write the
     // playhead's value into a detached input.
     previewSlider = undefined;
@@ -3467,6 +3821,11 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     jointReadout = undefined;
     pivotLive = undefined;
     pivotStray = false;
+    // A field may be focused while its own change handler asks for a redraw.
+    // Blur it first, while it is still attached, so its blur handlers run
+    // against a live DOM instead of a subtree that is being detached.
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && inspector.contains(focused)) focused.blur();
     clear(inspector);
     clear(previewDock);
     const picked = selectedIds();

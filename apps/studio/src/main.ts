@@ -17,12 +17,14 @@ import { el, button } from './ui/dom';
 import { documentMinusIcon } from './ui/icons';
 import { mountAssetLibrary } from './views/asset-library';
 import { mountCadImport } from './views/cad-import';
+import { mountPartsLibrary } from './views/parts-library';
 import { mountAssemblyWorkspace } from './views/assembly-workspace';
 
 import './styles.css';
 
 const ROUTES = {
   '#/assets': 'Assets',
+  '#/parts': 'Parts',
   '#/convert': 'CAD Import',
   '#/assembly': 'Assembly',
 } as const;
@@ -286,6 +288,8 @@ async function main(): Promise<void> {
 
     if (route === '#/assets') {
       teardown = mountAssetLibrary(viewHost, app);
+    } else if (route === '#/parts') {
+      teardown = mountPartsLibrary(viewHost, app);
     } else if (route === '#/convert') {
       teardown = mountCadImport(viewHost, app);
     } else {

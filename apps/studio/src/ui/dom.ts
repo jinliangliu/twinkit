@@ -28,7 +28,13 @@ export function el<K extends keyof HTMLElementTagNameMap>(
 }
 
 export function clear(node: HTMLElement): void {
-  while (node.firstChild) node.removeChild(node.firstChild);
+  // `replaceChildren()` detaches the old subtree in one operation. Removing
+  // children one at a time can throw "the node to be removed is not a child"
+  // when a focused input's blur handler re-renders the same container mid-loop.
+  // The fallback keeps the DOM-free tests, whose stub only implements
+  // `firstChild`/`removeChild`, working unchanged.
+  if (typeof node.replaceChildren === 'function') node.replaceChildren();
+  else while (node.firstChild) node.removeChild(node.firstChild);
 }
 
 /** A labelled form row: label on the left, control on the right. */

@@ -57,6 +57,18 @@ export function fitDistance(radius: number, aspect: number, margin = FIT_MARGIN)
  */
 export function thumbnailOrbit(box: Box, aspect: number, view: StandardView = 'iso'): OrbitState {
   const { yaw, pitch } = VIEW_ANGLES[view];
+  return orbitForBox(box, aspect, yaw, pitch);
+}
+
+/**
+ * The orbit that frames `box` from a given direction.
+ *
+ * Same solve as `thumbnailOrbit`, exposed so a second viewport can frame a
+ * part tightly without forcing the camera back to isometric: a window is small
+ * and a sphere fit wastes a third of it, but the operator's chosen angle is
+ * still theirs.
+ */
+export function orbitForBox(box: Box, aspect: number, yaw: number, pitch: number, slack = 1.1): OrbitState {
   const centre: Vec3 = [
     (box.min[0] + box.max[0]) / 2,
     (box.min[1] + box.max[1]) / 2,
@@ -95,7 +107,6 @@ export function thumbnailOrbit(box: Box, aspect: number, view: StandardView = 'i
   const tanWidth = tanHalf * Math.max(0.05, aspect);
   // Breathing room, applied to the box: a corner exactly on the frame edge
   // reads as cropped.
-  const slack = 1.1;
   let distance = 0;
   for (const sx of [-1, 1]) {
     for (const sy of [-1, 1]) {
@@ -113,6 +124,16 @@ export function thumbnailOrbit(box: Box, aspect: number, view: StandardView = 'i
   }
 
   return { target: centre, yaw, pitch, distance: Math.max(1e-3, distance) };
+}
+
+/** Orthographic half-height fitted to all eight box corners in the frozen camera basis. */
+export function orthographicHalfHeight(box: Box, aspect: number, yaw: number, pitch: number, slack = 1.16): number {
+  const r = Math.PI / 180;
+  const cy = Math.cos(yaw * r), sy = Math.sin(yaw * r), cp = Math.cos(pitch * r), sp = Math.sin(pitch * r);
+  const half = box.max.map((value, i) => Math.abs(value - box.min[i]!) / 2);
+  const across = Math.abs(cy) * half[0]! + Math.abs(sy) * half[2]!;
+  const above = Math.abs(sy * sp) * half[0]! + Math.abs(cp) * half[1]! + Math.abs(cy * sp) * half[2]!;
+  return Math.max(0.001, across / Math.max(0.05, aspect), above) * slack;
 }
 
 export interface OrbitState {
@@ -364,17 +385,28 @@ export class OrbitCamera {
 
   /** Camera position and the point it looks at. */
   eye(): { eye: Vec3; target: Vec3 } {
-    const yaw = (this.state.yaw * Math.PI) / 180;
-    const pitch = (this.state.pitch * Math.PI) / 180;
-    const horizontal = Math.cos(pitch);
-    const target = this.state.target;
-    return {
-      target,
-      eye: [
-        target[0] + Math.sin(yaw) * horizontal * this.state.distance,
-        target[1] + Math.sin(pitch) * this.state.distance,
-        target[2] + Math.cos(yaw) * horizontal * this.state.distance,
-      ],
-    };
+    return eyeFromOrbit(this.state);
   }
+}
+
+/**
+ * The eye position an orbit implies.
+ *
+ * Pulled out of `OrbitCamera` because a fixed-view card has no camera object:
+ * it holds an `OrbitState` and needs the same eye, or the two would drift the
+ * moment one of them changes the convention.
+ */
+export function eyeFromOrbit(state: OrbitState): { eye: Vec3; target: Vec3 } {
+  const yaw = (state.yaw * Math.PI) / 180;
+  const pitch = (state.pitch * Math.PI) / 180;
+  const horizontal = Math.cos(pitch);
+  const target = state.target;
+  return {
+    target,
+    eye: [
+      target[0] + Math.sin(yaw) * horizontal * state.distance,
+      target[1] + Math.sin(pitch) * state.distance,
+      target[2] + Math.cos(yaw) * horizontal * state.distance,
+    ],
+  };
 }

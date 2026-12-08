@@ -134,6 +134,7 @@ GPU readback 能到三角形精度，但要额外 framebuffer 和一次管线停
   用 `vite`/`node` 的直连路径。
 - **`vite preview` 占着 `dist` 时 `vite build` 会失败**（清目录被占用），先停预览。
 - **VitePress 的 `.vitepress/.temp` 在 Windows 上会被 safe-delete 拦住**：构建前用 `Remove-Item` 清掉。
+- **Windows 盘符大小写影响 VitePress 页面 chunk 查找**：Git Bash 的 `process.cwd()` 可能返回 `c:\\...`，依赖解析返回 `C:\\...`，构建到 rendering pages 报 `pageChunk.imports` undefined。用规范化大写盘符的绝对 docs 根路径执行构建；本次无需删缓存即可通过。
 - **pg-mem 覆盖不到的是服务器行为**（锁、时区、`bigserial` 并发）：它跑通语法与语义，
   真库留给 `pnpm registry:smoke`，文档里要写清楚这条边界。
 - **Vite 默认 target 不支持 top-level await**：入口包进 `async function main()`。
@@ -444,6 +445,29 @@ draft 是原地修改的，对象身份也帮不上忙——`Workspace` 因此�
 `twinkit_twin_sse_frames_skipped_total` 让"这个观看者只是慢"变成可观测事实。
 
 ---
+
+## 二十三、`node script | tail` 会吞掉失败，改名后测试也未必还测着你以为的东西
+
+**症状**：`QA_ROUND=6 node scripts/test/studio-interactions.browser.mjs 2>&1 | tail -3` 之后链式命令继续执行，`results.json` 里只有 7 条，脚本却"看起来跑完了"。
+**原因**：管道的退出码是 `tail` 的，不是 `node` 的。加上脚本在 `check()` 之外还有裸的 `await locator.click()`，超时抛出后直接进 `finally`，只留下已跑完的那几条。
+**做法**：验证脚本一律 `> log 2>&1; echo exit=$?`，或 `set -o pipefail`；`results.json` 的条目数要跟 `grep -c "await check("` 对得上。
+同一轮还暴露了一个更贵的错：P2 把 `Snap` 按钮拆成 `Connect` / `Align only`，而这条老测试仍在找 `name: 'Snap'`，之后几轮都没人复跑它——**改了可见文案就要 grep 一遍测试里的字符串选择器**，否则那条"全绿"只是没跑。
+
+---
+
+## 二十四、WebGPU 的 clear 是整个附件，画不出一块视口
+
+**症状**：同一 canvas 做双视口，WebGL2 下正常；按"第二次 clear 只清子视口"写，WebGPU 会把主视口整块抹掉。
+**原因**：WebGL 的 `gl.clear` 受 scissor 限制，luma 也确实把 `parameters.scissorRect` 映射成 `gl.enable(SCISSOR_TEST)+gl.scissor`；但 WebGPU 的 `loadOp: 'clear'` 只能作用于**整个** attachment（`@luma.gl/webgpu` 的 render-pass 实现里就是无条件 `loadOp`）。两套后端的清除语义根本不同，不能靠同一行 props 兼得。
+**做法**：主 pass 清底色与深度；副 pass `clearColor: false`（WebGPU 走 load，WebGL 也保留像素），再用一个覆盖整个 clip 的三角形把子视口底色刷不透明。**并且 scissor 在 luma 里没有关闭路径**——两个 pass 都必须显式给 rect，第二个不给会继承上一个的裁剪矩形。
+**代价**：多一个 draw call、一套 12 行 shader（`packages/core/src/subview-backdrop.ts`），换来两后端同一张图。
+
+## 二十五、给 WebGL 画好的东西套 DOM 边框，别把边框涂成不透明
+
+**症状**：副视口的 DOM 外框加了 `background: #070b10`，像素测试"窗口内与关窗差异 > 400 px"通过，截图里窗口却是全黑——GL 画的零件被自己的框挡住了。
+**原因**：边框和渲染区域是同一块像素上的两层。DOM 在上，不透明就赢；而差异断言只证明"这里和没窗口时不一样"，框本身就能满足它，是个假阳性。
+**做法**：框底色透明，只在**空态**覆盖不透明底；像素断言要么先把框 `display:none`，要么比较"两个不同目标"的窗口像素——**能区分内容的差异才叫渲染证据**，否则只是证明有块地方变了。
+同样的坑还有第二个面：`getBoundingClientRect()` 与 `canvas.width` 混用。DOM 尺寸要用 `devicePixelRatio` 算 CSS→设备像素，不能用绘图缓冲反推——resize 后缓冲会晚一帧，那一帧里边框会跑到屏幕中间。
 
 ## 改完一个功能的检查单
 

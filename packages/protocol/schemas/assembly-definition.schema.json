@@ -15,6 +15,45 @@
       "type": "string",
       "pattern": "^[0-9]+[.][0-9]+[.][0-9]+$"
     },
+    "viewGroups": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "nodeIds"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "nodeIds": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+        }
+      }
+    },
+    "views": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "target"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "target": { "type": "string", "minLength": 1 },
+          "label": {
+            "type": "object", "additionalProperties": false,
+            "properties": {
+              "en": { "type": "string", "minLength": 1 },
+              "zh": { "type": "string", "minLength": 1 }
+            }
+          },
+          "camera": {
+            "type": "object", "additionalProperties": false,
+            "properties": {
+              "projection": { "enum": ["perspective", "orthographic"] },
+              "view": { "enum": ["iso", "front", "back", "left", "right", "top", "bottom"] },
+              "yaw": { "type": "number" },
+              "pitch": { "type": "number", "minimum": -89.9, "maximum": 89.9 },
+              "framing": { "type": "number", "minimum": 1, "maximum": 4 }
+            }
+          }
+        }
+      }
+    },
     "nodes": {
       "type": "array",
       "items": { "$ref": "#/$defs/node" }

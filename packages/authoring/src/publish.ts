@@ -1,9 +1,8 @@
 /**
  * Publish preflight.
  *
- * Publishing is the only moment a draft becomes something another system will
- * trust, so it runs the same checks the runtime will run, plus the ones only
- * an editor can notice (two nodes racing for one part, a joint nobody feeds).
+ * 发布时草稿成为其他系统信任的文档，因此执行运行时的同等校验，
+ * 并补充编辑器特有的检查（例如没有遥测绑定的关节）。
  * Nothing is written to disk here: the caller decides where the document goes.
  */
 import { resolveAssets, type UnresolvedBinding } from '@twinkit/core';
@@ -14,7 +13,6 @@ import { toDefinition, type AssemblyDraft } from './draft.js';
 
 export interface PreflightWarning {
   code:
-    | 'duplicate-asset-part'
     | 'ambiguous-asset'
     | 'unbound-joint'
     | 'joint-without-limits'
@@ -61,21 +59,6 @@ function warningsFor(draft: AssemblyDraft, assets: Map<string, AssetManifest>): 
   const warnings: PreflightWarning[] = [];
   if (draft.nodes.length === 0) {
     warnings.push({ code: 'empty-assembly', message: 'The assembly has no nodes yet.' });
-  }
-
-  const seenParts = new Map<string, string[]>();
-  for (const node of draft.nodes) {
-    const key = `${node.assetId}#${node.assetNodeId ?? ''}`;
-    const existing = seenParts.get(key);
-    if (existing) existing.push(node.id);
-    else seenParts.set(key, [node.id]);
-  }
-  for (const [key, nodeIds] of seenParts) {
-    if (nodeIds.length < 2) continue;
-    warnings.push({
-      code: 'duplicate-asset-part',
-      message: `${nodeIds.join(', ')} all reference ${key.replace('#', ' / ')}. One GLB node cannot be rendered twice; remove the extra references or convert a copy of the part.`,
-    });
   }
 
   for (const node of draft.nodes) {

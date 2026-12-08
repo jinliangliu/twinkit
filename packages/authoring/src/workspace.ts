@@ -18,6 +18,8 @@
  */
 import { createDraft, fromDefinition, toDefinition, type AssemblyDraft } from './draft.js';
 import { DraftHistory } from './history.js';
+import { PartLibrary, type PartLibraryJSON } from './part-library.js';
+import type { PartBinding } from './part-bindings.js';
 import { serializeDefinition } from './publish.js';
 import { parseAssemblyDefinition, type AssemblyDefinition } from '@twinkit/protocol';
 
@@ -47,12 +49,21 @@ export interface WorkspaceDocument {
 export interface WorkspaceJSON {
   schemaVersion: 1;
   activeId: string;
-  documents: { id: string; baseline: string; draft: AssemblyDefinition }[];
+  documents: {
+    id: string;
+    baseline: string;
+    draft: AssemblyDefinition;
+    /** Authoring-only template links; absent in documents that never used Parts. */
+    bindings?: PartBinding[];
+  }[];
+  /** Versioned part templates referenced by the bindings above. */
+  parts?: PartLibraryJSON;
 }
 
 export interface WorkspaceInit {
   documents: { id?: string; draft: AssemblyDraft; baseline?: string }[];
   activeId?: string;
+  library?: PartLibrary;
 }
 
 const UNTITLED = 'untitled_assembly';
@@ -81,6 +92,7 @@ function nextDocumentId(existing: readonly WorkspaceDocument[]): string {
 export class Workspace {
   private readonly items: WorkspaceDocument[];
   private currentId: string;
+  private readonly templateLibrary: PartLibrary;
   /**
    * Changes whenever anything a view could render changes: any draft, the
    * active document, the set of documents, or a baseline (dirty marker).
@@ -118,6 +130,12 @@ export class Workspace {
     const first = this.items[0];
     if (!first) throw new TypeError('A workspace needs at least one document.');
     this.currentId = init.activeId && ids.has(init.activeId) ? init.activeId : first.id;
+    this.templateLibrary = init.library ?? new PartLibrary();
+  }
+
+  /** Versioned part templates available to this workspace. */
+  get library(): PartLibrary {
+    return this.templateLibrary;
   }
 
   /** Read a persisted workspace, or `undefined` when the payload is unusable. */
@@ -130,16 +148,26 @@ export class Workspace {
       const documents = payload.documents.map((entry, index) => {
         if (typeof entry !== 'object' || entry === null) throw new TypeError('bad document');
         const definition = parseAssemblyDefinition(entry.draft);
+        const draft = fromDefinition(definition);
+        // Bindings are authoring metadata, not part of the published contract.
+        // A malformed binding must not discard the whole document.
+        if ('bindings' in entry && Array.isArray(entry.bindings)) {
+          draft.partBindings = structuredClone(entry.bindings as PartBinding[]);
+        }
         return {
           id: typeof entry.id === 'string' && entry.id.length > 0 ? entry.id : `doc_${index + 1}`,
-          draft: fromDefinition(definition),
+          draft,
           // `''` on purpose when the field is missing: a restored document with
           // no recorded export is unsaved, not miraculously clean.
           baseline: typeof entry.baseline === 'string' ? entry.baseline : '',
         };
       });
+      // A missing or damaged library is not fatal: old workspaces never had
+      // one, and a draft stays editable even if its template links are gone.
+      const library = PartLibrary.fromJSON(payload.parts) ?? new PartLibrary();
       return new Workspace({
         documents,
+        library,
         ...(typeof payload.activeId === 'string' ? { activeId: payload.activeId } : {}),
       });
     } catch {
@@ -387,10 +415,14 @@ export class Workspace {
     return {
       schemaVersion: 1,
       activeId: this.currentId,
+      ...(this.templateLibrary.size > 0 ? { parts: this.templateLibrary.toJSON() } : {}),
       documents: this.items.map((document) => ({
         id: document.id,
         baseline: document.baseline,
         draft: toDefinition(document.draft),
+        ...(document.draft.partBindings?.length
+          ? { bindings: structuredClone(document.draft.partBindings) }
+          : {}),
       })),
     };
   }

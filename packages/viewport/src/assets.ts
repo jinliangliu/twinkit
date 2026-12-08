@@ -12,10 +12,11 @@
  */
 import { load } from '@loaders.gl/core';
 import { GLTFLoader, postProcessGLTF } from '@loaders.gl/gltf';
-import type { Device } from '@luma.gl/core';
-import { GroupNode, ModelNode, type Material, type ScenegraphNode } from '@luma.gl/engine';
+import type { Buffer, Device } from '@luma.gl/core';
+import { GroupNode, Model, ModelNode, ShaderInputs, type Material, type ModelProps, type ScenegraphNode } from '@luma.gl/engine';
 import { createScenegraphsFromGLTF, type GLTFScenegraphs } from '@luma.gl/gltf';
 import type { AssetManifest } from '@twinkit/protocol';
+import { Matrix4 } from '@math.gl/core';
 
 import { configureDraco } from './draco.js';
 
@@ -30,7 +31,7 @@ export interface LoadedAsset {
   readonly manifest: AssetManifest;
   /** Scenegraph nodes by occurrence id, with glTF names as legacy aliases. */
   readonly byNodeId: ReadonlyMap<string, ScenegraphNode>;
-  /** The group each node sat in inside the file, so a part can be put back. */
+  /** 模板中的父关系；实例裁剪只读取它，不移动模板。 */
   readonly parentOf: ReadonlyMap<ScenegraphNode, GroupNode>;
   /**
    * False when the CAD file already tells its parts apart — more than one
@@ -42,7 +43,67 @@ export interface LoadedAsset {
    * `undefined`. Safe to call repeatedly: it sets, it never multiplies.
    */
   tint(source: ScenegraphNode, color: readonly number[] | undefined): void;
+  /** 从已解码数据创建独立模型；excluded 为模板节点身份。 */
+  instantiate(source: ScenegraphNode, excluded: ReadonlySet<ScenegraphNode>): AssetInstance;
   destroy(): void;
+}
+
+export interface AssetInstance {
+  readonly source: ScenegraphNode;
+  tint(color: readonly number[] | undefined): void;
+  destroy(): void;
+}
+
+// luma 9.4 没有公开原始 shader props / geometry buffers 的读取 API。
+// 兼容访问集中在这里；实例永远不把模板 GPUGeometry 交给 Model 持有。
+type TemplateModel = { props: ModelProps; _gpuGeometry?: { attributes: Record<string, Buffer> } | null };
+const borrowedAttributes = new WeakMap<Model, Record<string, Buffer>>();
+
+export function getModelAttributes(model: Model): Readonly<Record<string, Buffer>> {
+  const borrowed = borrowedAttributes.get(model);
+  if (borrowed) return borrowed;
+  const template = model as unknown as TemplateModel;
+  return { ...template._gpuGeometry?.attributes, ...template.props.attributes } as Record<string, Buffer>;
+}
+
+function cloneModel(template: Model, createModel: (device: Device, props: ModelProps) => Model): Model {
+  const props = (template as unknown as TemplateModel).props;
+  const modules = template.shaderInputs.getModules();
+  const shaderInputs = new ShaderInputs(Object.fromEntries(modules.map((module) => [module.name, module])));
+  // setProps 会再次运行模块 getUniforms；这里复制已解析值，避免 skin/pbr 转换两次。
+  Object.assign(shaderInputs.moduleUniforms, structuredClone(template.shaderInputs.getUniformValues()));
+  for (const module of modules) shaderInputs.moduleBindings[module.name] = template.shaderInputs.getModuleBindingValues(module.name);
+  shaderInputs.setProps({ bindings: { ...template.shaderInputs.directBindings } });
+  const material = template.material?.clone();
+  const attributes = { ...getModelAttributes(template) };
+  try {
+    const model = createModel(template.device, {
+      ...props,
+      geometry: null,
+      // props.vs/fs/source 是组装前源码，不能使用 template.vs/fs/source。
+      shaderInputs,
+      material,
+      attributes,
+      indexBuffer: template.indexBuffer,
+      bufferLayout: template.bufferLayout,
+      topology: template.topology,
+      vertexCount: template.vertexCount,
+      indexCount: template.indexCount,
+      firstVertex: template.firstVertex,
+      firstIndex: template.firstIndex,
+      instanceCount: template.instanceCount,
+      isInstanced: template.isInstanced,
+      constantAttributes: structuredClone(template.constantAttributes),
+      parameters: { ...template.parameters },
+      bindings: { ...props.bindings },
+      userData: { ...template.userData },
+    });
+    borrowedAttributes.set(model, attributes);
+    return model;
+  } catch (error) {
+    material?.destroy();
+    throw error;
+  }
 }
 
 /** Round a colour so that "the same grey" is recognised despite float noise. */
@@ -51,7 +112,7 @@ function colourKey(factor: readonly number[]): string {
 }
 
 function collectModels(node: ScenegraphNode, into: ModelNode[]): void {
-  if (node instanceof ModelNode) into.push(node);
+  if (node instanceof ModelNode && !into.includes(node)) into.push(node);
   if (node instanceof GroupNode) for (const child of node.children) collectModels(child, into);
 }
 
@@ -132,8 +193,17 @@ export async function loadViewportAsset(
 
   const container = await load(asset.glbUrl, GLTFLoader);
   const gltf = postProcessGLTF(container) as Parameters<typeof createScenegraphsFromGLTF>[1];
-  const scenegraphs: GLTFScenegraphs = createScenegraphsFromGLTF(device, gltf, { useByteColors: false });
+  return createViewportAsset(asset, gltf, () => createScenegraphsFromGLTF(device, gltf, { useByteColors: false }));
+}
 
+/** 工厂注入用于无 GPU 的生命周期测试；生产路径只下载和解码一次。 */
+export function createViewportAsset(
+  asset: ViewportAsset,
+  gltf: Parameters<typeof createScenegraphsFromGLTF>[1],
+  create: () => Pick<GLTFScenegraphs, 'scenes' | 'gltfNodeIndexToNodeMap' | 'destroy'>,
+  createModel: (device: Device, props: ModelProps) => Model = (device, props) => new Model(device, props),
+): LoadedAsset {
+  const scenegraphs = create();
   const byNodeId = new Map<string, ScenegraphNode>();
   const occurrences = new Map<string, ScenegraphNode>();
   const parentOf = new Map<ScenegraphNode, GroupNode>();
@@ -156,6 +226,20 @@ export async function loadViewportAsset(
   for (const [id, source] of occurrences) byNodeId.set(id, source);
 
   const prepared = prepareMaterials(scenegraphs.scenes);
+  const originals = prepared.originals;
+  const instances = new Set<AssetInstance>();
+  let destroyed = false;
+
+  const tint = (source: ScenegraphNode, color: readonly number[] | undefined): void => {
+    const models: ModelNode[] = [];
+    collectModels(source, models);
+    for (const node of models) {
+      const material = node.model.material;
+      const original = material ? originals.get(material) : undefined;
+      if (!material || !original) continue;
+      material.setProps({ pbrMaterial: { baseColorFactor: color ? [...color, original[3] ?? 1] : [...original] } });
+    }
+  };
 
   return {
     assetId: asset.assetId,
@@ -163,21 +247,67 @@ export async function loadViewportAsset(
     byNodeId,
     parentOf,
     tintable: prepared.tintable,
-    tint(source, color) {
-      const models: ModelNode[] = [];
-      collectModels(source, models);
-      for (const node of models) {
-        const material = node.model.material;
-        const original = material ? prepared.originals.get(material) : undefined;
-        if (!material || !original) continue;
-        // The alpha is the file's; only the colour is the stage's.
-        material.setProps({
-          pbrMaterial: { baseColorFactor: color ? [...color, original[3] ?? 1] : original },
-        });
+    tint,
+    instantiate(source, excluded) {
+      if (destroyed) throw new Error('Asset is destroyed.');
+      if (!parentOf.has(source)) throw new Error('Source does not belong to asset.');
+      const models: Model[] = [];
+      const releaseModels = (): void => {
+        for (const model of models) {
+          model.destroy();
+          model.vertexArray.destroy();
+          model.material?.destroy();
+          borrowedAttributes.delete(model);
+        }
+        models.length = 0;
+      };
+      const clone = (template: ScenegraphNode): ScenegraphNode => {
+        const props = { id: template.id, display: template.display, matrix: template.matrix.clone() };
+        let copy: ScenegraphNode;
+        if (template instanceof ModelNode) {
+          const model = cloneModel(template.model, createModel);
+          models.push(model);
+          const original = template.model.material ? originals.get(template.model.material) : undefined;
+          if (model.material && original) originals.set(model.material, [...original]);
+          // bounds 已包含 glTF instancing 的范围，不能再乘一次 instanceMatrices。
+          copy = new ModelNode({ ...props, model, bounds: template.bounds ? structuredClone(template.bounds) : undefined });
+        } else if (template instanceof GroupNode) {
+          copy = new GroupNode({ ...props, children: template.children.filter((child) => !excluded.has(child)).map(clone) });
+        } else {
+          throw new Error(`Unsupported scenegraph node: ${template.id}`);
+        }
+        copy.userData = { ...template.userData };
+        return copy;
+      };
+      let root: ScenegraphNode;
+      try {
+        root = clone(source);
+        root.setMatrix(new Matrix4());
+      } catch (error) {
+        releaseModels();
+        throw error;
       }
+      let released = false;
+      const instance: AssetInstance = {
+        source: root,
+        tint: (color) => { if (!released) tint(root, color); },
+        destroy() {
+          if (released) return;
+          released = true;
+          releaseModels();
+          instances.delete(instance);
+        },
+      };
+      instances.add(instance);
+      return instance;
     },
     destroy() {
-      for (const material of prepared.owned) material.destroy();
+      if (destroyed) return;
+      destroyed = true;
+      for (const instance of instances) instance.destroy();
+      const models: ModelNode[] = [];
+      for (const scene of scenegraphs.scenes) collectModels(scene, models);
+      for (const node of models) node.model.vertexArray.destroy();
       scenegraphs.destroy();
     },
   };

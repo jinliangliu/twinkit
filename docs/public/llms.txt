@@ -41,6 +41,7 @@ parameters are in [the tool reference](/guide/mcp-tools).
 - `twinkit_read_joints` — Return the current simulated joint value (degrees for revolute, metres for prismatic), local position, local rotation quaternion and local matrix for every node of the active assembly.
 - `twinkit_set_joint` — Move one joint to an absolute value, clamped to its declared limits: degrees for a revolute joint, metres for a prismatic one.
 - `twinkit_simulate_telemetry` — Apply a fabricated telemetry value to every node bound to a signal (for example "PLC.valve_01_status"), pose them and return what moved.
+- `twinkit_draft_view_intent` — Draft an offline presentation-only focus intent.
 - `twinkit_draft_control_request` — Build a protocol-shaped control request (type, nodeId, command, value, nonce) for a human or backend to approve.
 - `twinkit_compute_joint_rotation` — Pure math helper: turn an axis and an angle in degrees into a unit quaternion [x, y, z, w] and a column-major 4x4 local matrix, optionally composed onto an authored rotation.
 - `twinkit_convert_step` — Run the TwinKit asset pipeline on a STEP/STP (or glTF) file inside the workspace: emits a Draco-compressed model.glb plus a validated asset.manifest.json, then registers the asset.

@@ -1,6 +1,10 @@
 {
   "assemblyId": "tyz_station_001",
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "views": [
+    { "id": "valve", "target": "valve_body_01", "label": { "en": "Valve", "zh": "阀组" }, "camera": { "view": "iso", "framing": 1.16 } },
+    { "id": "stem", "target": "valve_stem_01", "camera": { "yaw": -30, "pitch": 20 } }
+  ],
   "nodes": [
     {
       "id": "valve_body_01",

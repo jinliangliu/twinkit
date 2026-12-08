@@ -29,6 +29,7 @@ export * from './pose.js';
 export * from './pressure-field.js';
 export * from './presentation.js';
 export * from './selection-outline.js';
+export * from './subview-backdrop.js';
 
 /** Build a runtime scene graph from a validated assembly definition. */
 export function buildSceneGraph(definition: AssemblyDefinition): SceneNode[] {

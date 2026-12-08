@@ -25,6 +25,7 @@ export {
   fitDistance,
   FOV,
   HOME_ORBIT,
+  orbitForBox,
   orbitFromPose,
   OrbitCamera,
   ORBIT_SENSITIVITY,
@@ -63,7 +64,37 @@ export type { PartPreviewOptions, PreviewResult } from './preview.js';
 export { SelectionOutline } from './outline.js';
 export { StageGround } from './stage-ground.js';
 export { Stage } from './stage.js';
-export type { OverlayView, SectionState, StageNode, StageOptions } from './stage.js';
+export { CARD_LIMITS, LEGACY_SUB_ID } from './stage.js';
+export type {
+  CardStatus,
+  CardViewSpec,
+  OverlayView,
+  SectionState,
+  StageNode,
+  StageOptions,
+  SubViewState,
+  SubViewStatus,
+} from './stage.js';
+
+export {
+  backendRectTuple,
+  cardToDevice,
+  toBackendRect,
+  yOriginFor,
+} from './view-rect.js';
+export type { Box, YOrigin } from './view-rect.js';
+export {
+  collapsedRect,
+  rectContains,
+  splitLayout,
+  toGLRect,
+  SUB_VIEW_LIMITS,
+} from './viewport-split.js';
+export type { Rect, SplitLayout, SplitOptions, SubViewSide } from './viewport-split.js';
+
+export { subViewOrbit, subtreeIds } from './subview.js';
+export { axisTriad } from './axis-triad.js';
+export type { Axis2, AxisTriad } from './axis-triad.js';
 
 export { ToolRail } from './rail.js';
 export type { PressureFieldMode, RailPressureTarget, RailTarget } from './rail.js';

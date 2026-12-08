@@ -19,6 +19,8 @@ import path from 'node:path';
 
 import {
   isControlRequestPayload,
+  isViewIntent,
+  type ViewIntent,
   isTelemetryPayload,
   type AssemblyDefinition,
   type AssetManifest,
@@ -50,6 +52,7 @@ export interface TwinInput {
 export interface TwinWriteAccess {
   readonly telemetry?: { readonly token: string; readonly signals: readonly string[] };
   readonly reloadToken?: string;
+  readonly presentToken?: string;
 }
 
 /** Answer from the business backend for one control intent. */
@@ -289,7 +292,11 @@ function compileWriteAccess(access: TwinWriteAccess = {}) {
       telemetry.signals.some((signal) => !signal || signal.trim() !== signal))) {
     throw new Error('Twin telemetry signals must be a non-empty list of distinct, non-blank point names.');
   }
-  return { reload, ingest, signals };
+  const present = access.presentToken === undefined ? undefined : configuredDigest(access.presentToken, 'Twin presentation');
+  if (present && [reload, ingest].some((digest) => digest && timingSafeEqual(present, digest))) {
+    throw new Error('Twin presentation token must be distinct from telemetry and reload tokens.');
+  }
+  return { reload, ingest, signals, present };
 }
 
 /** Reject before parsing request bodies or calling the runtime. */
@@ -309,6 +316,9 @@ function authorizeWrite(req: IncomingMessage, res: ServerResponse, expected: Buf
 
 export class TwinService {
   private frames = 0;
+  private readonly presented = new Map<string, number>();
+  private readonly pendingViews = new Map<ServerResponse, string>();
+  /** Latest presentation per slow viewer; never an unbounded event queue. */
   private lastFrameAt: string | null = null;
   // Bounded by the authorized point list, and retained across scene reloads.
   private readonly lastTsBySignal = new Map<string, number>();
@@ -547,7 +557,7 @@ export class TwinService {
           assemblyId: this.definition.assemblyId,
           version: this.definition.version,
           health: '/health',
-          routes: ['/scene', '/definition', '/catalog.json', '/state', '/geo', '/health', '/metrics', '/events', '/telemetry', '/reload', '/control'],
+          routes: ['/scene', '/definition', '/catalog.json', '/state', '/geo', '/health', '/metrics', '/events', '/telemetry', '/reload', '/present', '/control'],
         });
         return;
       }
@@ -673,6 +683,31 @@ export class TwinService {
         return;
       }
 
+      if (method === 'POST' && url.pathname === '/present') {
+        if (!authorizeWrite(req, res, this.writeAccess.present)) return;
+        const intent = await readJson(req);
+        if (!isViewIntent(intent)) {
+          sendJson(res, 400, { error: { code: 'invalid_view', message: 'Expected a presentation-only view.focus intent.' } }); return;
+        }
+        const age = Date.now() - Date.parse(intent.issuedAt);
+        if (age > 60_000 || age < -5_000 || intent.assemblyId !== this.definition.assemblyId || intent.version !== this.definition.version) {
+          sendJson(res, 409, { error: { code: 'stale_view', message: 'Intent expired or assembly version differs.' } }); return;
+        }
+        if (!this.definition.nodes.some((node) => node.id === intent.nodeId)) {
+          sendJson(res, 404, { error: { code: 'unknown_node', message: 'View target is not in this assembly.' } }); return;
+        }
+        for (const [nonce, expires] of this.presented) if (expires < Date.now()) this.presented.delete(nonce);
+        if (this.presented.has(intent.nonce)) {
+          sendJson(res, 409, { error: { code: 'replayed_view', message: 'Intent already presented.' } }); return;
+        }
+        if (this.presented.size >= 1024) {
+          sendJson(res, 429, { error: { code: 'view_limit', message: 'Presentation rate limit reached.' } }); return;
+        }
+        this.presented.set(intent.nonce, Date.now() + 65_000);
+        this.presentView(intent);
+        sendJson(res, 202, { accepted: true, nonce: intent.nonce, sceneId: this.snapshot.id }); return;
+      }
+
       if (method === 'POST' && url.pathname === '/reload') {
         if (!authorizeWrite(req, res, this.writeAccess.reload)) return;
         await this.reload(res);
@@ -699,6 +734,8 @@ export class TwinService {
     clearTimeout(this.expiryTimer);
     for (const stream of this.streams) stream.end();
     this.streams.clear();
+    this.pendingViews.clear();
+    this.presented.clear();
   }
 
   /** The published clip, or undefined when there is nothing to animate. */
@@ -939,6 +976,7 @@ export class TwinService {
         return;
       }
       this.snapshot = next;
+      this.pendingViews.clear();
       this.stopMotionTimer();
       this.motionPlaying = false;
       this.motionElapsed = 0;
@@ -981,7 +1019,15 @@ export class TwinService {
     this.streams.add(res);
 
     // `drain` is the only moment a congested stream can take another frame.
-    res.on('drain', () => this.streams.resume(res));
+    res.on('drain', () => {
+      this.streams.resume(res);
+      const frame = this.pendingViews.get(res);
+      if (frame && !this.streams.isCongested(res)) {
+        this.pendingViews.delete(res);
+        if (!res.write(frame)) this.streams.markCongested(res);
+      }
+    });
+    res.on('close', () => { this.pendingViews.delete(res); });
 
     const drop = (): void => {
       this.streams.delete(res);
@@ -995,6 +1041,14 @@ export class TwinService {
       // A keep-alive comment behind a full socket is just more backlog; the
       // stream cannot be considered idle while it is congested.
       if (!this.streams.isCongested(stream)) stream.write(': ping\n\n');
+    }
+  }
+
+  private presentView(intent: ViewIntent): void {
+    const frame = `event: view\ndata: ${JSON.stringify({ ...intent, sceneId: this.snapshot.id })}\n\n`;
+    for (const stream of this.streams) {
+      if (this.streams.isCongested(stream)) this.pendingViews.set(stream, frame);
+      else if (!stream.write(frame)) this.streams.markCongested(stream);
     }
   }
 

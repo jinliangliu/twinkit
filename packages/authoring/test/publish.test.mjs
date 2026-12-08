@@ -68,16 +68,75 @@ test('editor-only warnings do not block publishing', () => {
   sensor.constraint = 'revolute';
   delete sensor.dataBinding;
 
-  // A second reference to the same asset node cannot be rendered by one GLB.
-  const duplicate = addAssetInstance(draft, valve, { partId: 'valve_body_01' });
-  duplicate.assetNodeId = 'valve_body_01';
-
   const result = preflight(draft, [valveManifest]);
   const codes = result.warnings.map((warning) => warning.code);
 
   assert.equal(result.ok, true);
-  assert.ok(codes.includes('duplicate-asset-part'));
   assert.ok(codes.includes('unbound-joint'));
+});
+
+test('合法同源零件重复实例不产生发布警告', () => {
+  const draft = createDraft({ assemblyId: 'repeated-parts' });
+  const first = addAssetInstance(draft, valve, { partId: 'valve_body_01' });
+  const second = addAssetInstance(draft, valve, { partId: 'valve_body_01' });
+  assert.notEqual(first.id, second.id);
+  assert.equal(first.assetNodeId, second.assetNodeId);
+
+  const result = preflight(draft, [valveManifest]);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.unresolved, []);
+  assert.deepEqual(result.warnings, []);
+});
+
+test('单节点资产省略 assetNodeId 的重复实例不产生发布警告', () => {
+  const manifest = {
+    ...valveManifest,
+    nodes: [valveManifest.nodes[0]],
+    anchors: valveManifest.anchors.filter((anchor) => anchor.nodeId === valveManifest.nodes[0].id),
+  };
+  const entry = buildCatalog([manifest]).entries[0];
+  const draft = createDraft({ assemblyId: 'repeated-assets' });
+  const first = addAssetInstance(draft, entry);
+  const second = addAssetInstance(draft, entry);
+  assert.notEqual(first.id, second.id);
+  assert.equal(first.assetNodeId, undefined);
+  assert.equal(second.assetNodeId, undefined);
+
+  const result = preflight(draft, [manifest]);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.unresolved, []);
+  assert.deepEqual(result.warnings, []);
+});
+
+test('重复实例仍报告缺失的资产节点并阻止发布', () => {
+  const draft = createDraft({ assemblyId: 'missing-parts' });
+  const nodes = [
+    addAssetInstance(draft, valve, { partId: 'valve_body_01' }),
+    addAssetInstance(draft, valve, { partId: 'valve_body_01' }),
+  ];
+  for (const node of nodes) node.assetNodeId = 'missing';
+
+  const result = preflight(draft, [valveManifest]);
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.unresolved, nodes.map((node) => ({
+    nodeId: node.id, assetId: valveManifest.assetId, assetNodeId: 'missing', reason: 'missing-asset-node',
+  })));
+});
+
+test('多节点资产省略 assetNodeId 的重复实例仍逐个报告歧义', () => {
+  const draft = createDraft({ assemblyId: 'ambiguous-assets' });
+  const nodes = [
+    addAssetInstance(draft, valve, { partId: 'valve_body_01' }),
+    addAssetInstance(draft, valve, { partId: 'valve_body_01' }),
+  ];
+  for (const node of nodes) delete node.assetNodeId;
+
+  const result = preflight(draft, [valveManifest]);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.unresolved, []);
+  assert.deepEqual(result.warnings.map(({ code, nodeId }) => ({ code, nodeId })), nodes.map((node) => ({
+    code: 'ambiguous-asset', nodeId: node.id,
+  })));
 });
 
 test('an empty assembly publishes a valid but empty document', () => {

@@ -10,6 +10,7 @@
  * the Twin process owns it, exactly as in the documented deployment.
  */
 import { spawn } from 'node:child_process';
+import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -32,6 +33,8 @@ Environment overrides:
   STUDIO_PORT, VIEWER_PORT, TWIN_PORT, BACKEND_PORT, REGISTRY_PORT
   TWIN_TELEMETRY_TOKEN, TWIN_CONTROL_TOKEN, MOCK_REJECT_NODES
   STUDIO_PUBLIC_DIR (Studio publicDir), TWIN_LIBRARY (Twin catalog)
+  TWIN_DEFINITION (definition file; relative paths resolve from the repository)
+    default: examples/valve-assembly/Assembly_Definition.json
 `);
   process.exit(0);
 }
@@ -65,7 +68,19 @@ const signal = 'PLC.valve_01_status';
 const library = process.env.TWIN_LIBRARY
   ? path.resolve(repo, process.env.TWIN_LIBRARY)
   : path.join(repo, 'apps/studio/public/library/catalog.json');
-const definition = path.join(repo, '.workbuddy/viewer-qa/twin-control/Assembly_Definition.json');
+const definition = path.resolve(repo, process.env.TWIN_DEFINITION ?? 'examples/valve-assembly/Assembly_Definition.json');
+
+// Fail before spawning any service: local development must not depend on QA output.
+if (!args.has('--no-twin')) {
+  for (const [label, file] of [['TWIN_DEFINITION', definition], ['TWIN_LIBRARY', library]]) {
+    try {
+      if (!(await stat(file)).isFile()) throw new Error('not a regular file');
+    } catch (error) {
+      process.stderr.write(`Invalid ${label}: ${file}\n${error.message}\nSet ${label} to an existing file before starting the stack.\n`);
+      process.exit(1);
+    }
+  }
+}
 
 const env = { ...process.env };
 let services = [];

@@ -172,7 +172,8 @@ try {
   await snapSection.locator('select').nth(0).selectOption({ index: 1 });
   await snapSection.locator('select').nth(1).selectOption({ index: 1 });
   const beforeSnap = (await node(snapId)).position;
-  await snapSection.getByRole('button', { name: 'Snap', exact: true }).click();
+  // Alignment was split from connection in P2: this button only moves the part.
+  await snapSection.getByRole('button', { name: 'Align only', exact: true }).click();
   await page.waitForTimeout(400);
   const afterSnap = (await node(snapId)).position;
   await check('锚点吸附改变位置', () => assert.notDeepEqual(afterSnap, beforeSnap));

@@ -45,6 +45,11 @@ function geometry(id, point) {
 function stageFixture() {
   // 跳过构造器中的 DOM、Device 和 AnimationLoop；布局方法均使用真实实现。
   const stage = Object.assign(Object.create(Stage.prototype), {
+    cardStates: new Map(),
+    cardMasks: new Map(),
+    cardMaskKey: '',
+    visibilityRevision: 0,
+    structureVersion: 0,
     root: new GroupNode({ id: 'test-root' }),
     assets: new Map(),
     groups: new Map(),
@@ -64,7 +69,10 @@ function stageFixture() {
     explodeModeValue: 'parts',
     usePartColors: false,
     ground: { setBounds(bounds) { this.bounds = structuredClone(bounds); } },
-    outline: { clear() {}, set() {} },
+    outline: {
+      clear() {}, set(id, source) { this.prepare(id, source)(); },
+      prepare(id, source) { return () => { this.id = id; this.source = source; }; },
+    },
     // 构造器里的字段初始化在 Object.create 下不会执行，缓存与它的数据源
     // 必须显式补上，否则 worldBox 读的是一个不存在的缓存。
     poses: new PoseCache(),
@@ -113,6 +121,36 @@ function mountedFixture() {
   stage.refreshPresentation();
   return stage;
 }
+
+test('draw entries reuse static traversal and invalidate pose, masks, visibility and structure', () => {
+  const stage = mountedFixture();
+  for (const [id, mounted] of stage.mounted) mounted.source.traverse((node) => stage.ownerOf.set(node, id));
+  let traversals = 0;
+  const traverse = stage.root.traverse.bind(stage.root);
+  stage.root.traverse = (...args) => { traversals++; return traverse(...args); };
+  const first = stage.collectEntries();
+  assert.equal(first.length, 4);
+  assert.equal(stage.collectEntries(), first);
+  assert.equal(traversals, 1, 'static frame must not traverse again');
+  stage.setNodeMatrix('leaf', Array.from(new Matrix4().translate([2, 0, 0])));
+  const moved = stage.collectEntries();
+  assert.notEqual(moved, first);
+  assert.equal(stage.collectEntries(), moved);
+  stage.setHidden(['leaf']);
+  assert.equal(stage.collectEntries().length, 3);
+  stage.showAllNodes();
+  assert.equal(stage.collectEntries().length, 4);
+  stage.cardStates.set('test', { index: 0, targetId: 'leaf', ids: new Set(['leaf']) });
+  const cards = stage.collectEntries();
+  assert.equal(cards.find((entry) => stage.ownerOf.get(entry.node) === 'leaf').mask, 3);
+  assert.equal(cards.find((entry) => stage.ownerOf.get(entry.node) === 'body').mask, 1);
+  assert.equal(stage.collectEntries(), cards);
+  stage.cardStates.clear();
+  assert.ok(stage.collectEntries().every((entry) => entry.mask === 1));
+  const beforeStructure = stage.collectEntries();
+  stage.structureVersion++;
+  assert.notEqual(stage.collectEntries(), beforeStructure);
+});
 
 const assembledBounds = { min: [0.5, -9.5, 1.5], max: [9.5, 1.5, 2.5] };
 const assembledCenters = {
@@ -232,23 +270,47 @@ test('build 拆出子 source 后重新测量 localBounds，不残留原子树几
         id: 'parent', children: ownGeometry ? [geometry('own', [0, 0, 0]), child] : [child],
       });
       const fileRoot = new GroupNode({ id: 'file-root', children: [parent] });
+      const template = new Map([['parent', parent], ['child', child]]);
+      // 最小实例工厂：按裁剪集过滤装配后代，返回独立子树；不触碰模板。
+      const cloneTree = (source, excluded) => {
+        if (source instanceof ModelNode) {
+          return new ModelNode({ id: source.id, matrix: source.matrix.clone(), model: {}, bounds: source.bounds });
+        }
+        const copy = new GroupNode({ id: source.id, matrix: source.matrix.clone() });
+        for (const item of source.children ?? []) {
+          if (!excluded.has(item)) copy.add(cloneTree(item, excluded));
+        }
+        return copy;
+      };
       stage.assets.set('test-asset', {
         assetId: 'test-asset', tintable: false,
         manifest: { rootId: 'parent', nodes: [{ id: 'parent' }, { id: 'child', parentId: 'parent' }] },
-        byNodeId: new Map([['parent', parent], ['child', child]]),
+        byNodeId: template,
         parentOf: new Map([[parent, fileRoot], [child, parent]]),
+        tint() {},
+        instantiate(source, excluded) {
+          const root = cloneTree(source, excluded);
+          root.setMatrix(new Matrix4());
+          return { source: root, tint() {}, destroy() {} };
+        },
       });
       const before = subtreeBounds(parent);
       assertNear(before.max, [20.25, 0.25, 0.25], '拆分前父 source 包含远端子几何');
       const nodes = [node('parent'), node('child', sourceMatrix, 'parent')];
       const ownBounds = { min: [-0.25, -0.25, -0.25], max: [0.25, 0.25, 0.25] };
+      const parentTemplateChildren = [...parent.children];
 
       // setNodes 执行真实 release/build/refreshPresentation/placeAll，连续重建验证恢复流程。
       for (let rebuild = 0; rebuild < 3; rebuild++) {
         stage.setNodes(nodes);
         stage.setExplode(0);
         assert.deepEqual(stage.skippedNodes, [], '两个 source 均挂载成功');
-        assert.equal(parent.children.includes(child), false, '子 source 已从父 source 拆出');
+        const parentSource = stage.mounted.get('parent').source;
+        const childSource = stage.mounted.get('child').source;
+        assert.notEqual(parentSource, parent, '父使用独立实例，模板不变');
+        assert.notEqual(childSource, child, '子使用独立实例，模板不变');
+        assert.deepEqual([...parent.children], parentTemplateChildren, '装配不拆改模板子树');
+        assert.equal(parentSource.children.some((item) => item.id === 'child'), false, '父实例裁掉装配子零件');
         assert.ok(stage.groups.get('parent').children.includes(stage.groups.get('child')), '文档父子 wrapper 已挂接');
         const parentBounds = stage.mounted.get('parent').localBounds;
         if (ownGeometry) {
@@ -260,7 +322,6 @@ test('build 拆出子 source 后重新测量 localBounds，不残留原子树几
         }
         assertBox(stage.mounted.get('child').localBounds, ownBounds, '子 localBounds 不包含原 source 平移');
         assertBox(stage.worldBox('child'), { min: [19.75, -0.25, -0.25], max: [20.25, 0.25, 0.25] }, '子世界边界只平移一次');
-        assertNear(Array.from(stage.mounted.get('child').sourceMatrix), Array.from(sourceMatrix), '保留原 source 矩阵供 release 恢复');
         stage.setExplode(1);
         stage.setExplodeMode('modules');
         stage.setExplodeMode('parts');

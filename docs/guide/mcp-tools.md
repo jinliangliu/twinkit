@@ -6,7 +6,7 @@ This is the tool surface an agent sees: names, titles, descriptions, parameters 
 annotations, taken from the same registration call the server uses. A tool disabled with
 `--no-convert` is listed here too, marked in its description.
 
-**11 tools.** Read [Agent access (MCP)](/guide/mcp) for the workflow.
+**12 tools.** Read [Agent access (MCP)](/guide/mcp) for the workflow.
 
 ## `twinkit_workspace_summary`
 
@@ -106,6 +106,18 @@ Apply a fabricated telemetry value to every node bound to a signal (for example 
 | `value` | number | yes | Simulated engineering value in the joint unit: degrees for revolute, metres for prismatic. |
 | `ts` | number | no | Epoch milliseconds; defaults to now. |
 | `assemblyId` | string | no | Defaults to the active assembly. |
+
+---
+
+## `twinkit_draft_view_intent`
+
+**Draft a view intent** · read-only
+
+Draft an offline presentation-only focus intent. Nothing is transmitted. A human or authorized backend may POST the intent to Twin /present within 60 seconds; this never operates equipment.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `componentId` | string | yes | Existing assembly node id to inspect. |
 
 ---
 

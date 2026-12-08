@@ -8,7 +8,7 @@
  * pipeline and uniform buffer, never the geometry.
  */
 import type { Buffer, Device, RenderPass } from '@luma.gl/core';
-import { GroupNode, Model, ModelNode, type GPUGeometry, type ScenegraphNode } from '@luma.gl/engine';
+import { GroupNode, Model, ModelNode, type ScenegraphNode } from '@luma.gl/engine';
 import { Matrix4 } from '@math.gl/core';
 import {
   SELECTION_OUTLINE_COLOR,
@@ -18,6 +18,28 @@ import {
   SELECTION_OUTLINE_WGSL,
 } from '@twinkit/core';
 import type { Vec3 } from '@twinkit/protocol';
+import { getModelAttributes } from './assets.js';
+
+/** Independent multi-part shell channel; selection keeps its own atomic lifecycle. */
+export class HighlightSet {
+  private entries = new Map<string, SelectionOutline>();
+  constructor(private readonly device: Device) {}
+  set(sources: ReadonlyMap<string, ScenegraphNode>): void {
+    const next = new Map<string, SelectionOutline>();
+    try {
+      for (const [id, source] of sources) {
+        const outline = new SelectionOutline(this.device);
+        next.set(id, outline);
+        outline.set(id, source);
+      }
+    } catch (error) { for (const outline of next.values()) outline.clear(); throw error; }
+    this.clear(); this.entries = next;
+  }
+  clear(): void { for (const outline of this.entries.values()) outline.clear(); this.entries.clear(); }
+  draw(pass: RenderPass, update: (id: string, outline: SelectionOutline) => boolean): void {
+    for (const [id, outline] of this.entries) if (update(id, outline)) outline.draw(pass);
+  }
+}
 
 export class SelectionOutline {
   private shells: { model: Model; local: Matrix4 }[] = [];
@@ -36,38 +58,63 @@ export class SelectionOutline {
   }
 
   clear(): void {
-    for (const shell of this.shells) shell.model.destroy();
+    for (const shell of this.shells) {
+      shell.model.destroy();
+      shell.model.vertexArray.destroy();
+    }
     this.shells = [];
     this.selected = undefined;
   }
 
   /**
-   * Build the shells for `source`, or clear with `undefined`.
+   * Build the shells for `source` off-stage and return a commit closure.
    *
-   * One shell per `ModelNode` under the part: a part that is a glTF group can
-   * carry several meshes, and they need the same treatment.
+   * A scene replacement must not destroy the visible outline before it knows
+   * the new one can be built: a pipeline failure would leave a scene with no
+   * selection feedback. Preparation allocates the candidate shells into a
+   * local array; the caller commits only after every fallible step succeeded.
+   * A failed preparation destroys its own candidates and leaves `this` intact.
    */
-  set(nodeId: string | undefined, source: ScenegraphNode | undefined): void {
-    this.clear();
-    if (!nodeId || !source) return;
-    this.selected = nodeId;
-
-    const visit = (current: ScenegraphNode, matrix: Matrix4): void => {
-      const local = matrix.clone().multiplyRight(current.matrix);
-      if (current instanceof ModelNode) {
-        const shell = this.createShell(current, local);
-        if (shell) this.shells.push(shell);
-      }
-      if (current instanceof GroupNode) {
-        for (const child of current.children) visit(child, local);
+  prepare(nodeId: string | undefined, source: ScenegraphNode | undefined): () => void {
+    const shells: { model: Model; local: Matrix4 }[] = [];
+    const destroyShells = (): void => {
+      for (const shell of shells) {
+        shell.model.destroy();
+        shell.model.vertexArray.destroy();
       }
     };
-    visit(source, new Matrix4());
+    try {
+      if (nodeId && source) {
+        const visit = (current: ScenegraphNode, matrix: Matrix4): void => {
+          const local = matrix.clone().multiplyRight(current.matrix);
+          if (current instanceof ModelNode) {
+            const shell = this.createShell(current, local);
+            if (shell) shells.push(shell);
+          }
+          if (current instanceof GroupNode) {
+            for (const child of current.children) visit(child, local);
+          }
+        };
+        visit(source, new Matrix4());
+      }
+    } catch (error) {
+      destroyShells();
+      throw error;
+    }
+    return () => {
+      this.clear();
+      this.shells = shells;
+      this.selected = nodeId;
+    };
+  }
+
+  /** Build the shells for `source`, or clear with `undefined`. */
+  set(nodeId: string | undefined, source: ScenegraphNode | undefined): void {
+    this.prepare(nodeId, source)();
   }
 
   private createShell(node: ModelNode, local: Matrix4): { model: Model; local: Matrix4 } | undefined {
-    const gpu = (node.model as unknown as { _gpuGeometry?: GPUGeometry })._gpuGeometry;
-    if (!gpu) return undefined;
+    const buffers = getModelAttributes(node.model);
 
     // The glTF loader interleaves position + normal in one buffer. Keep the
     // stride, drop every attribute the outline shader does not read.
@@ -81,7 +128,7 @@ export class SelectionOutline {
 
     const attributes: Record<string, Buffer> = {};
     for (const group of bufferLayout) {
-      const buffer = gpu.attributes[group.name];
+      const buffer = buffers[group.name];
       if (buffer) attributes[group.name] = buffer;
     }
     if (Object.keys(attributes).length === 0) return undefined;

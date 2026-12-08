@@ -12,15 +12,23 @@
 import {
   addAssetInstance,
   addMotionKey as addKeyToDraft,
+  bindInstance,
+  buildCatalog,
   clampKeyValue,
   createDraft,
   draftStats,
   clearNodes,
   ensureMotion,
+  connectPart,
   fromDefinition,
+  instantiatePart,
+  setOverride,
+  clearOverride,
   moveNode,
   nodeIdFromName,
   preflight,
+  rebindInstance,
+  setBindingPose,
   removeMotion,
   removeMotionKey as removeKeyFromDraft,
   removeMotionTrack as removeTrackFromDraft,
@@ -31,12 +39,16 @@ import {
   setPosition,
   setRotation,
   snapAnchor,
+  templateFromDraft,
   Workspace,
   type AssemblyDraft,
   type CatalogEntry,
   type CatalogIssue,
+  type ComponentSpec,
   type ConstraintKind,
   type DraftStats,
+  type PartBinding,
+  type PartTemplate,
   type Preflight,
   type SnapResult,
 } from '@twinkit/authoring';
@@ -230,6 +242,118 @@ export class StudioStore {
     this.workspace.edit(`Add ${partId}`, (draft) => {
       const node = addAssetInstance(draft, entry, { partId, ...(parentId ? { parentId } : {}) });
       this.workspace.select(node.id);
+    });
+    this.sync();
+  }
+
+  /** Published part templates available to this workspace. */
+  get parts() {
+    return this.workspace.library;
+  }
+
+  /** Catalog rebuilt from the loaded manifests, for resolving part templates. */
+  private partCatalog() {
+    return buildCatalog(this.state.catalog.map((entry) => entry.manifest));
+  }
+
+  /** Publish a new immutable part template version. */
+  publishPart(template: PartTemplate): void {
+    this.workspace.library.publish(template);
+    this.sync({ persist: true });
+  }
+
+  /**
+   * Publish the subtree under `spec.rootNodeId` as a reusable component.
+   *
+   * Nested part instances inside the subtree are recorded as pinned child
+   * templates rather than flattened nodes: that is what keeps their internal
+   * motion and their own future versions addressable. Only the library changes,
+   * so this is not an undoable draft edit.
+   */
+  publishComponent(spec: ComponentSpec): PartTemplate {
+    const template = templateFromDraft(this.state.draft, spec, this.partCatalog());
+    this.parts.publish(template);
+    this.sync({ persist: true });
+    return template;
+  }
+
+  /** Expand a template instance into the active draft and record its binding. */
+  addPartInstance(template: PartTemplate, instanceId: string, position: [number, number, number]): void {
+    const catalog = this.partCatalog();
+    this.workspace.edit(`Add part ${template.partId}`, (draft) => {
+      const instance = {
+        id: instanceId,
+        template: { partId: template.partId, version: template.version },
+        pose: { position, rotation: [0, 0, 0, 1] as [number, number, number, number] },
+      };
+      const resolved = instantiatePart(draft, template, instance, catalog, this.workspace.library);
+      bindInstance(draft, {
+        instanceId,
+        template: instance.template,
+        pose: instance.pose,
+        nodeIds: [...resolved.nodeIds.values()],
+        ...(resolved.motion ? { trackIds: resolved.motion.tracks.map((track) => track.nodeId) } : {}),
+      });
+      this.workspace.select(resolved.nodes[0]?.id);
+    });
+    this.sync();
+  }
+
+  /**
+   * Record an instance placement after the operator moves it. The placement
+   * itself is already in the draft's node and its undo history; only the
+   * binding metadata needs following, so this does not open a second edit.
+   */
+  setPartPose(instanceId: string, position: [number, number, number]): void {
+    const binding = this.state.draft.partBindings?.find((item) => item.instanceId === instanceId);
+    if (!binding) return;
+    setBindingPose(this.state.draft, instanceId, { position, rotation: binding.pose.rotation });
+    this.sync();
+  }
+
+  /**
+   * Snap the child to the target anchor, reparent it under the target and set
+   * its mounting joint — one explicit action, one undo entry.
+   */
+  connect(
+    childId: string,
+    childAnchorId: string,
+    target: { nodeId: string; anchorId: string },
+    joint: { constraint: 'fixed' | 'revolute' | 'prismatic'; axis: [number, number, number]; limits?: [number, number] },
+  ): void {
+    const manifests = this.state.catalog.map((entry) => entry.manifest);
+    this.workspace.edit(`Connect ${childId}`, (draft) => {
+      connectPart(draft, manifests, {
+        childId, childAnchorId, target,
+        constraint: joint.constraint,
+        axis: joint.axis,
+        ...(joint.limits ? { limits: joint.limits } : {}),
+      });
+    });
+    this.sync();
+  }
+
+  /** Override one instance parameter, keeping placement and node identity. */
+  overridePart(instanceId: string, templateNodeId: string, patch: { limits?: [number, number]; dataBinding?: string }): void {
+    this.workspace.edit(`Override ${instanceId}`, (draft) => {
+      setOverride(draft, instanceId, templateNodeId, patch, this.workspace.library);
+    });
+    this.sync();
+  }
+
+  /** Restore one overridden field to the template value. */
+  clearPartOverride(instanceId: string, templateNodeId: string, field: 'limits' | 'dataBinding'): void {
+    this.workspace.edit(`Restore ${instanceId}`, (draft) => {
+      clearOverride(draft, instanceId, templateNodeId, field, this.workspace.library);
+    });
+    this.sync();
+  }
+
+  /** Explicitly re-resolve one bound instance to a pinned template version. */
+  upgradePart(instanceId: string, version: string): void {
+    const catalog = this.partCatalog();
+    this.workspace.edit(`Upgrade ${instanceId} to ${version}`, (draft) => {
+      rebindInstance(draft, instanceId, this.workspace.library, catalog, version);
     });
     this.sync();
   }

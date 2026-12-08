@@ -19,7 +19,7 @@ export function launchBrowser(options = {}) {
     '--enable-unsafe-webgpu',
     '--enable-unsafe-swiftshader',
     '--use-gl=angle',
-    '--use-angle=swiftshader',
+    process.env.QA_NATIVE_GPU === '1' ? '--use-angle=default' : '--use-angle=swiftshader',
     ...(options.args ?? []),
   ];
   return chromium.launch({

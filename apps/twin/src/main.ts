@@ -19,6 +19,7 @@
  *   TWIN_TELEMETRY_SIGNALS  comma-separated exact signal names (required with the token)
  *   TWIN_TELEMETRY_STALE_AFTER_MS  age limit for applied telemetry (default 5000)
  *   TWIN_RELOAD_TOKEN       separate bearer token for POST /reload (disabled when unset)
+ *   TWIN_PRESENT_TOKEN      independent token for POST /present (disabled when unset)
  *   TWIN_CONTROL_BACKEND_URL  business backend /control endpoint (enables POST /control)
  *   TWIN_CONTROL_TOKEN      server-side bearer token for that backend
  *   TWIN_CONTROL_NODES      optional comma-separated allow-list of node ids
@@ -75,6 +76,10 @@ function readWriteAccess(env: NodeJS.ProcessEnv, registryToken: string | undefin
   const token = env.TWIN_TELEMETRY_TOKEN;
   const signals = env.TWIN_TELEMETRY_SIGNALS;
   const reloadToken = env.TWIN_RELOAD_TOKEN;
+  const presentToken = env.TWIN_PRESENT_TOKEN;
+  if (presentToken && [registryToken, token, reloadToken, env.TWIN_CONTROL_TOKEN].includes(presentToken)) {
+    throw new Error('Twin presentation token must be distinct from every other credential.');
+  }
   if ((token === undefined) !== (signals === undefined)) {
     throw new Error('Set TWIN_TELEMETRY_TOKEN and TWIN_TELEMETRY_SIGNALS together, or unset both.');
   }
@@ -86,6 +91,7 @@ function readWriteAccess(env: NodeJS.ProcessEnv, registryToken: string | undefin
       ? { telemetry: { token, signals: signals.split(',').map((signal) => signal.trim()) } }
       : {}),
     ...(reloadToken !== undefined ? { reloadToken } : {}),
+    ...(presentToken !== undefined ? { presentToken } : {}),
   };
 }
 

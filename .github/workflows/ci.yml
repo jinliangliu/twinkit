@@ -102,6 +102,17 @@ jobs:
         run: node scripts/test/studio-interactions.browser.mjs
       - name: Renderer and asset-failure matrix
         run: node scripts/test/renderer-matrix.browser.mjs
+      - name: Shared-geometry part instances
+        run: node scripts/test/part-instances.browser.mjs
+      - name: Parts library and template upgrade
+        run: node scripts/test/parts-ui.browser.mjs
+      # The dual-viewport stage test imports the viewport source directly; the
+      # app test drives the built viewer, so both need the viewer build here.
+      - run: pnpm --filter @twinkit/viewer build
+      - name: Sub view: two cameras, two passes
+        run: node scripts/test/viewer-subview.browser.mjs
+      - name: Sub view in the viewer shell
+        run: node scripts/test/viewer-app-subview.browser.mjs
 
   # The Windows runner carries Edge; this exercises the branded channel without
   # downloading a second browser. It is deliberately separate from the Linux
@@ -135,6 +146,10 @@ jobs:
         run: node scripts/test/studio-interactions.browser.mjs
       - name: Renderer matrix in Edge
         run: node scripts/test/renderer-matrix.browser.mjs
+      - name: Shared-geometry part instances in Edge
+        run: node scripts/test/part-instances.browser.mjs
+      - name: Parts library in Edge
+        run: node scripts/test/parts-ui.browser.mjs
 
   # The authoring workstation has no Docker daemon, so this job is the only
   # place deploy/docker/*.Dockerfile is actually executed. It builds both

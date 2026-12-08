@@ -25,6 +25,15 @@ function sink({ accepts = Infinity } = {}) {
   };
 }
 
+test('non-state backpressure also prevents unbounded state writes', () => {
+  const fanout = new FrameFanout(); const stream = sink();
+  fanout.add(stream); fanout.markCongested(stream);
+  fanout.broadcast('current');
+  assert.deepEqual(stream.written, []);
+  fanout.resume(stream);
+  assert.deepEqual(stream.written, ['current']);
+});
+
 test('一帧只序列化一次，所有流拿到同一份字节', () => {
   const fanout = new FrameFanout();
   const a = sink();

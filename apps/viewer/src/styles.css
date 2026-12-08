@@ -1037,3 +1037,439 @@ body {
   font-size: 11.5px;
   line-height: 1.8;
 }
+
+/* DOM-measured fixed camera cards never participate in canvas sizing. */
+.stage:has(.card-layer:not([hidden])) :is(.selection-locator, .selection-locator-label) { visibility: hidden; }
+.card-layer { position: absolute; inset: 0; z-index: 5; pointer-events: none; overflow: hidden; }
+.card-layer[hidden] { display: none; }
+.card-tools { position: absolute; top: 10px; right: 12px; display: flex; gap: 6px; pointer-events: auto; }
+.card-layer button, .card-layer select { border: 1px solid var(--line); border-radius: 4px; background: #141c25; color: var(--text); font: 11px/1.5 var(--mono); padding: 4px 7px; }
+.card-layer button { cursor: pointer; }
+.card-layer button:disabled { opacity: .45; cursor: not-allowed; }
+.card-layer button:disabled:hover { background: #141c25; }
+.card-layer button:hover { background: #263547; }
+.card-layer button:focus-visible, .card-layer select:focus-visible { outline: 2px solid #5eead4; outline-offset: 1px; }
+.card-list { position: absolute; inset: 0; pointer-events: none; }
+.card-list.is-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 300px)); grid-auto-rows: minmax(140px, min(232px, calc((100% - 288px) / var(--card-rows, 4)))); gap: 12px; align-content: start; justify-content: end; padding: 52px 12px 160px; overflow: auto; }
+.fixed-card { position: absolute; display: flex; flex-direction: column; border: 1px solid #53677d; border-radius: 5px; background: transparent; overflow: hidden; pointer-events: auto; box-shadow: 0 8px 20px #0006; resize: both; min-width: 200px; min-height: 140px; max-width: 100%; }
+.card-list.is-grid .fixed-card { position: relative; left: auto !important; top: auto !important; width: auto !important; height: auto !important; resize: none; }
+.card-list[hidden] { display: none; }
+.card-identity { flex: none; padding: 6px 9px; background: #0e1620; color: var(--text); font: 600 12px/1.4 var(--mono); overflow-wrap: anywhere; max-height: 46px; overflow: auto; }
+.fixed-card header { display: flex; gap: 4px; flex: none; padding: 4px; background: #0e1620; }
+.fixed-card header button { min-width: 32px; min-height: 32px; }
+.fixed-card header :is(button, select) { font-size: 12px; }
+.card-layer > .card-tools { z-index: 2; }
+.card-layer > .card-message { z-index: 2; font-size: 12px; }
+.fixed-card:has(.card-empty:not([hidden])) { border-color: var(--warn); }
+.card-message { max-width: calc(100% - 100px); }
+.fixed-card select { min-width: 0; flex: 1; text-overflow: ellipsis; }
+.card-grip { cursor: grab !important; touch-action: none; -webkit-user-select: none; user-select: none; }
+.card-grip:active { cursor: grabbing !important; }
+.card-surface { position: relative; flex: 1; min-height: 0; background: transparent; }
+.card-caption { position: absolute; bottom: 5px; left: 7px; font: 10px/1.4 var(--mono); color: #a7bacd; background: #070b10cc; padding: 2px 4px; pointer-events: none; }
+.card-empty { position: absolute; inset: 0; margin: 0; display: grid; place-content: center; padding: 18px; text-align: center; background: #070b10; color: var(--text); font: 12px/1.6 var(--mono); }
+.card-empty[hidden] { display: none; }
+.card-surface:has(.card-empty:not([hidden])) .card-caption { display: none; }
+.card-message { position: absolute; top: 40px; right: 14px; color: var(--warn); background: #070b10; font: 11px/1.4 var(--mono); }
+.card-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.stage.is-macro .card-layer { display: none; }
+@media (max-width: 900px) { .card-list.is-grid { grid-template-columns: minmax(0, 240px); } }
+
+/* ------------------------------------------------------------- sub view */
+/* A second camera in the same canvas. The border is DOM, the pixels are a
+   second render pass; both are placed from the same rectangle, so the frame
+   cannot drift from what it frames. */
+.subview {
+  position: absolute;
+  z-index: 4;
+  overflow: hidden;
+  border: 1px solid #3a4b5c;
+  border-radius: 5px;
+  /* Transparent: the pixels behind the frame are the second render pass, and an
+     opaque frame would hide exactly the thing it is a frame for. Only the empty
+     state fills in its own background. */
+  background: transparent;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.62);
+  /* The frame itself is not a hit target; only its controls are. */
+  pointer-events: none;
+}
+
+.subview[hidden] {
+  display: none;
+}
+
+.subview-header {
+  position: absolute;
+  z-index: 2;
+  inset: 0 0 auto 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 10px 10px;
+  background: linear-gradient(to bottom, rgba(7, 11, 16, 0.94) 0%, rgba(7, 11, 16, 0.72) 62%, transparent 100%);
+}
+
+.subview-title {
+  flex: none;
+  color: var(--dim);
+  font: 600 10px/1.35 var(--mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.subview-subject {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: #cdd9e5;
+  font: 600 11px/1.35 var(--mono);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.subview-subject[hidden] {
+  display: none;
+}
+
+.subview-meta {
+  flex: none;
+  min-width: 0;
+  margin-left: auto;
+  margin-right: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--dim);
+  font: 10px/1.35 var(--mono);
+  white-space: nowrap;
+}
+
+.subview-close {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dim);
+  font: 16px/1 system-ui, sans-serif;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.subview-close:hover {
+  border-color: #2b3a48;
+  background: #141c25;
+  color: var(--text);
+}
+
+.subview-close:focus-visible {
+  outline: 2px solid #5eead4;
+  outline-offset: 1px;
+}
+
+/* The left edge is the resize handle: dragging it left widens the window. */
+.subview-handle {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 6px;
+  cursor: ew-resize;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.subview-handle:hover,
+.subview.is-resizing .subview-handle {
+  /* Neutral: teal means "selected" in this app, and a panel is never selected. */
+  background: rgba(230, 237, 243, 0.1);
+}
+
+/* Visible affordance: without it the only way to learn the edge resizes the
+   window is to try dragging a border. */
+.subview-handle::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 3px;
+  width: 3px;
+  height: 40px;
+  margin-top: -20px;
+  border-radius: 1px;
+  background: rgba(230, 237, 243, 0.6);
+}
+
+.subview-handle:hover::after,
+.subview.is-resizing .subview-handle::after {
+  /* Neutral on purpose: teal means "selected" everywhere else in this app. */
+  background: rgba(230, 237, 243, 0.9);
+}
+
+.subview-handle:focus-visible {
+  outline: 2px solid #5eead4;
+  outline-offset: -2px;
+}
+
+/* Opaque on purpose: the main pass has already painted these pixels, and an
+   empty window that shows the assembly through it reads as a rendering bug. */
+.subview-empty {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 16px;
+  background: #070b10;
+  text-align: center;
+  pointer-events: auto;
+}
+
+.subview-empty[hidden] {
+  display: none;
+}
+
+.subview-empty-title {
+  margin: 0;
+  color: #cdd9e5;
+  font: 600 12px/1.4 system-ui, sans-serif;
+}
+
+.subview-empty-hint {
+  margin: 0;
+  max-width: 24ch;
+  color: var(--dim);
+  font: 11px/1.5 system-ui, sans-serif;
+}
+
+.hud-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 10px;
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #141c25;
+  color: var(--dim);
+  font: 600 10px/1.4 var(--mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.hud-switch:hover {
+  border-color: #2b3a48;
+  color: var(--text);
+}
+
+.hud-switch:focus-visible {
+  outline: 2px solid #5eead4;
+  outline-offset: 1px;
+}
+
+/* A dot, not just a tint: "on" has to be legible at a glance, because this is
+   the only way back into a window the operator closed. */
+.subview-toggle::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.35;
+}
+
+.hud-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 10px;
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #141c25;
+  color: var(--dim);
+  font: 600 10px/1.4 var(--mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.hud-switch:hover {
+  border-color: #2b3a48;
+  color: var(--text);
+}
+
+.hud-switch:focus-visible {
+  outline: 2px solid #5eead4;
+  outline-offset: 1px;
+}
+
+/* A dot, not just a tint: "on" has to be legible at a glance, because this is
+   the only way back into a window the operator closed. */
+.subview-toggle::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.35;
+}
+
+.hud-switch.is-active {
+  background: #17303a;
+  border-color: #2b3a48;
+  color: #5eead4;
+}
+
+.subview-toggle.is-active::before {
+  opacity: 1;
+  background: #5eead4;
+}
+
+/* On, but the viewport cannot hold it: the state is "waiting", not "off". */
+.hud-switch.is-blocked {
+  background: #241c12;
+  border-color: #4a3b23;
+  color: var(--warn);
+}
+
+.subview-toggle.is-blocked::before {
+  opacity: 1;
+  background: var(--warn);
+}
+
+/* On, but the viewport cannot hold it: the state is "waiting", not "off". */
+.hud-switch.is-blocked {
+  background: #241c12;
+  border-color: #4a3b23;
+  color: var(--warn);
+}
+
+.subview-toggle.is-blocked::before {
+  opacity: 1;
+  background: var(--warn);
+}
+
+/* Orientation triad: no floor, no cube — three axes and three letters. */
+.subview-axes {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  width: 44px;
+  height: 44px;
+  opacity: 0.92;
+  pointer-events: none;
+}
+
+.subview-toggle.is-active::before {
+  opacity: 1;
+  background: #5eead4;
+}
+
+/* On, but the viewport cannot hold it: the state is "waiting", not "off". */
+.hud-switch.is-blocked {
+  background: #241c12;
+  border-color: #4a3b23;
+  color: var(--warn);
+}
+
+.subview-toggle.is-blocked::before {
+  opacity: 1;
+  background: var(--warn);
+}
+
+/* On, but the viewport cannot hold it: the state is "waiting", not "off". */
+.hud-switch.is-blocked {
+  background: #241c12;
+  border-color: #4a3b23;
+  color: var(--warn);
+}
+
+.subview-toggle.is-blocked::before {
+  opacity: 1;
+  background: var(--warn);
+}
+
+/* Orientation triad: no floor, no cube — three axes and three letters. */
+.subview-axes {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  width: 44px;
+  height: 44px;
+  opacity: 0.92;
+  pointer-events: none;
+}
+
+/* Collapsed: a strip that still says what it is and can be closed. No pixels
+   are drawn behind it, so it carries its own background. */
+.subview.is-collapsed {
+  background: #0a1017;
+}
+
+.subview.is-collapsed .subview-header {
+  position: static;
+  height: 100%;
+  padding: 0 4px 0 10px;
+  background: transparent;
+}
+
+.subview.is-collapsed .subview-empty,
+.subview.is-collapsed .subview-handle,
+.subview.is-collapsed .subview-axes {
+  display: none;
+}
+
+.subview.is-collapsed .subview-title {
+  font-size: 10.5px;
+  color: var(--text);
+}
+
+.subview.is-collapsed .subview-meta {
+  font-size: 10px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+/* A strip narrower than its own label must drop the label, not truncate it
+   into "too nar". */
+.subview.is-collapsed.is-tiny .subview-meta {
+  display: none;
+}
+
+/* A strip narrower than its own label must drop the label, not truncate it
+   into "too nar". */
+.subview.is-collapsed.is-tiny .subview-meta {
+  display: none;
+}
+
+/* The cube keeps its corner; the window opens beside it rather than on it. */
+.stage.has-subview .view-cube {
+  right: calc(var(--subview-w, 320px) + 44px);
+  transition: right 160ms ease;
+}
+
+/* Collapsed: the strip is wide, so the cube moves up rather than aside. */
+.stage.has-subview-strip .view-cube {
+  bottom: 56px;
+  transition: bottom 160ms ease;
+}
+
+/* In globe mode the assembly canvas is replaced, and a second camera of a
+   hidden scene has nothing to say. */
+.stage.is-macro .subview {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stage.has-subview .view-cube,
+  .stage.has-subview-strip .view-cube {
+    transition: none;
+  }
+}

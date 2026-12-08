@@ -27,6 +27,8 @@ import {
 } from '@twinkit/core';
 import type { AssemblyDefinition, Constraint, ConstraintType, MotionClip, Quat, Vec3 } from '@twinkit/protocol';
 
+import type { PartBinding } from './part-bindings.js';
+
 import type { CatalogEntry, CatalogPart } from './catalog.js';
 
 export type ConstraintKind = ConstraintType;
@@ -61,6 +63,11 @@ export interface AssemblyDraft {
    * on the first keyframe so an empty document never claims to be animated.
    */
   motion?: MotionClip;
+  /**
+   * Authoring-only links to reusable part templates. Never published: the
+   * definition is fully expanded and carries no template references.
+   */
+  partBindings?: PartBinding[];
 }
 
 export interface Pose {

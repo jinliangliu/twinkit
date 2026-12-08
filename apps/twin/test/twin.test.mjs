@@ -45,6 +45,56 @@ async function startTwin(t, load, options = {}) {
   return { service, base, call, post };
 }
 
+test('presentation is separately authorized, fresh, replay-safe and never controls equipment', async (t) => {
+  const presentToken = 'test-presentation-credential-32-chars';
+  const { base, call, post, service } = await startTwin(t, async () => ({ definition: definition() }), {
+    writeAccess: { ...writeAccess, presentToken },
+    control: { transport: async () => { throw new Error('presentation reached control'); } },
+  });
+  const intent = { kind: 'view.focus', assemblyId: example.assemblyId, version: '1.0.0',
+    nodeId: example.nodes[0].id, issuedAt: new Date().toISOString(), nonce: 'presentation-test-0001' };
+  assert.equal((await call('/present', post(intent))).status, 401);
+  assert.equal((await call('/present', post(intent, reloadToken))).status, 401);
+  assert.equal((await call('/present', post({ ...intent, command: 'setAngle' }, presentToken))).status, 400);
+  assert.equal((await call('/present', post({ ...intent, nodeId: 'absent' }, presentToken))).status, 404);
+  assert.equal((await call('/present', post({ ...intent, issuedAt: new Date(0).toISOString() }, presentToken))).status, 409);
+  const abort = new AbortController();
+  const response = await fetch(`${base}/events`, { signal: abort.signal });
+  const reader = response.body.getReader();
+  await reader.read();
+  const stateBefore = service.state;
+  assert.equal((await call('/present', post(intent, presentToken))).status, 202);
+  const frame = new TextDecoder().decode((await reader.read()).value);
+  assert.match(frame, /event: view/);
+  assert.match(frame, /view.focus/);
+  assert.doesNotMatch(frame, /control.request/);
+  assert.deepEqual(service.state, stateBefore);
+  assert.equal((await call('/present', post(intent, presentToken))).status, 409);
+  abort.abort();
+  await reader.cancel().catch(() => {});
+});
+
+test('slow presentation viewers retain only the latest intent and close releases pending state', async () => {
+  const service = await TwinService.create({ load: async () => ({ definition: definition() }), heartbeatMs: 60_000 });
+  const writes = [];
+  const sink = { write(frame) { writes.push(frame); return false; }, end() {} };
+  try {
+    service.streams.add(sink);
+    const intent = { kind: 'view.focus', assemblyId: example.assemblyId, version: '1.0.0',
+      nodeId: example.nodes[0].id, issuedAt: new Date().toISOString(), nonce: 'slow-first' };
+    service.presentView(intent);
+    assert.equal(writes.length, 1);
+    assert.equal(service.streams.isCongested(sink), true);
+    for (let i = 0; i < 100; i++) service.presentView({ ...intent, nonce: `slow-${i}` });
+    assert.equal(writes.length, 1, 'a congested socket must not receive more writes');
+    assert.equal(service.pendingViews.size, 1);
+    assert.match(service.pendingViews.get(sink), /slow-99/);
+    await service.close();
+    assert.equal(service.pendingViews.size, 0);
+    assert.equal(service.streams.size, 0);
+  } finally { await service.close(); }
+});
+
 const frame = (value, signal = 'PLC.valve_01_status') => ({ type: 'telemetry', signal, value, ts: Date.now() });
 
 test('health carries a trace id, asset resolution and bounded counters', async (t) => {

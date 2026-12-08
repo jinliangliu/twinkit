@@ -146,9 +146,87 @@ export function validateAssemblyDefinition(value: unknown): ValidationReport {
     }
   }
 
+  const groups = value['viewGroups'];
+  if (groups !== undefined) {
+    if (!Array.isArray(groups)) out.add('viewGroups', 'expected-array', 'Expected inspection groups.');
+    else {
+      const groupIds = new Set<string>();
+      const rootOf = (id: string): string => {
+        const seen = new Set<string>();
+        while (!seen.has(id)) {
+          seen.add(id);
+          const parent = byId.get(id)?.['parentId'];
+          if (typeof parent !== 'string' || !byId.has(parent)) break;
+          id = parent;
+        }
+        return id;
+      };
+      groups.forEach((group, i) => {
+        const path = `viewGroups[${i}]`;
+        if (!isObject(group)) { out.add(path, 'expected-object', 'Expected a group.'); return; }
+        for (const key of Object.keys(group)) if (!['id', 'nodeIds'].includes(key)) out.add(`${path}.${key}`, 'unknown-field', 'Unknown group field.');
+        if (!isNonEmptyString(group.id) || groupIds.has(String(group.id))) out.add(`${path}.id`, 'invalid-group-id', 'Expected a unique non-empty group id.');
+        groupIds.add(String(group.id));
+        const members = group.nodeIds;
+        if (!Array.isArray(members) || !members.length) { out.add(`${path}.nodeIds`, 'empty-group', 'Expected non-empty node ids.'); return; }
+        const roots = new Set<string>(); const seen = new Set<string>();
+        for (const member of members) {
+          if (typeof member !== 'string' || !ids.has(member) || seen.has(member)) out.add(`${path}.nodeIds`, 'invalid-member', 'Members must be distinct existing node ids.');
+          else { roots.add(rootOf(member)); seen.add(member); }
+        }
+        if (roots.size > 1) out.add(`${path}.nodeIds`, 'mixed-roots', 'Group members must share one assembly root.');
+      });
+    }
+  }
+  validateViews(value['views'], out);
   validateMotion(value['motion'], ids, out);
 
   return out.report();
+}
+
+function validateViews(value: unknown, out: IssueCollector): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) {
+    out.add('views', 'expected-array', 'views must be an array.');
+    return;
+  }
+  const ids = new Set<string>();
+  const directions = new Set(['iso', 'front', 'back', 'left', 'right', 'top', 'bottom']);
+  value.forEach((view, i) => {
+    const path = `views[${i}]`;
+    if (!isObject(view)) { out.add(path, 'expected-object', 'Expected a view object.'); return; }
+    for (const key of Object.keys(view)) {
+      if (!['id', 'target', 'label', 'camera'].includes(key)) out.add(`${path}.${key}`, 'unknown-field', 'Unknown view field.');
+    }
+    for (const key of ['id', 'target']) {
+      if (!isNonEmptyString(view[key])) out.add(`${path}.${key}`, 'missing-string', 'Expected a non-empty string.');
+    }
+    if (typeof view['id'] === 'string') {
+      if (ids.has(view['id'])) out.add(`${path}.id`, 'duplicate-view-id', 'View ids must be unique.');
+      ids.add(view['id']);
+    }
+    const label = view['label'];
+    if (label !== undefined) {
+      if (!isObject(label)) out.add(`${path}.label`, 'expected-object', 'Expected localized labels.');
+      else for (const [key, text] of Object.entries(label)) {
+        if (!['en', 'zh'].includes(key) || !isNonEmptyString(text)) out.add(`${path}.label.${key}`, 'invalid-label', 'Expected en/zh non-empty strings.');
+      }
+    }
+    const camera = view['camera'];
+    if (camera === undefined) return;
+    if (!isObject(camera)) { out.add(`${path}.camera`, 'expected-object', 'Expected a camera object.'); return; }
+    for (const key of Object.keys(camera)) {
+      if (!['view', 'yaw', 'pitch', 'framing', 'projection'].includes(key)) out.add(`${path}.camera.${key}`, 'unknown-field', 'Unknown camera field.');
+    }
+    if (camera.projection !== undefined && camera.projection !== 'perspective' && camera.projection !== 'orthographic') out.add(`${path}.camera.projection`, 'invalid-projection', 'Expected perspective or orthographic.');
+    if (camera['view'] !== undefined && !directions.has(String(camera['view']))) out.add(`${path}.camera.view`, 'invalid-view', 'Unknown standard view.');
+    for (const key of ['yaw', 'pitch', 'framing']) {
+      const n = camera[key];
+      if (n !== undefined && (!isNumber(n) || (key === 'pitch' && Math.abs(n) > 89.9) || (key === 'framing' && (n < 1 || n > 4)))) {
+        out.add(`${path}.camera.${key}`, 'invalid-camera', 'Expected finite yaw, pitch within +/-89.9, or framing in [1,4].');
+      }
+    }
+  });
 }
 
 const EASINGS = new Set(['linear', 'ease-in', 'ease-out', 'ease-in-out', 'step']);

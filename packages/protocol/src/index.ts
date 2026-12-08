@@ -50,6 +50,19 @@ export interface AssemblyNode {
   constraints?: Constraint[];
 }
 
+export interface AssemblyViewSpec {
+  id: string;
+  target: string;
+  label?: { en?: string; zh?: string };
+  camera?: {
+    projection?: 'perspective' | 'orthographic';
+    view?: 'iso' | 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom';
+    yaw?: number;
+    pitch?: number;
+    framing?: number;
+  };
+}
+
 export interface AssemblyDefinition {
   assemblyId: string;
   version: string;
@@ -59,6 +72,10 @@ export interface AssemblyDefinition {
    * without one is a static assembly, which is why this is optional.
    */
   motion?: MotionClip;
+  /** Recommended fixed cameras; device-specific layout remains viewer state. */
+  views?: AssemblyViewSpec[];
+  /** Semantic inspection sets, independent of selection and layout. */
+  viewGroups?: { id: string; nodeIds: string[] }[];
 }
 
 /** Interpolation from a key to the next one. */
@@ -253,6 +270,27 @@ export function isControlRequestPayload(value: unknown): value is ControlRequest
     typeof value['nonce'] === 'string' &&
     value['nonce'].length > 0
   );
+}
+
+/** Presentation only: never a socket/control payload. Bound to one published assembly version. */
+export interface ViewIntent {
+  kind: 'view.focus';
+  assemblyId: string;
+  version: string;
+  nodeId: string;
+  issuedAt: string;
+  nonce: string;
+}
+
+export function isViewIntent(value: unknown): value is ViewIntent {
+  if (!isObject(value) || value.kind !== 'view.focus') return false;
+  const keys = ['kind', 'assemblyId', 'version', 'nodeId', 'issuedAt', 'nonce'];
+  if (Object.keys(value).some((key) => !keys.includes(key))) return false;
+  return keys.slice(1).every((key) => typeof value[key] === 'string' &&
+    (value[key] as string).length > 0 && (value[key] as string).length <= 256) &&
+    /^[A-Za-z0-9_-]{8,128}$/.test(value.nonce as string) &&
+    /^\d{4}-\d{2}-\d{2}T/.test(value.issuedAt as string) &&
+    Number.isFinite(Date.parse(value.issuedAt as string));
 }
 
 export function isSocketPayload(value: unknown): value is SocketPayload {
