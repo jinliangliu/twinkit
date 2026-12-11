@@ -113,6 +113,23 @@ test('a GLB conversion runs through inspect, build and verify', async () => {
   });
 });
 
+test('a failed job does not echo server paths in its error', async () => {
+  const failing = async () => {
+    // A converter error typically quotes an absolute path on the server. Keep
+    // the file name, but never disclose where the service is installed.
+    const internal = path.join(os.tmpdir(), 'twinkit-private', 'drawing.step');
+    throw new Error(`step2glb failed while reading ${internal}`);
+  };
+  await withServer(async (base) => {
+    const created = await post(base, glb, 'valve.glb');
+    const job = await created.json();
+    const done = await waitFor(base, job.id, (item) => item.status === 'failed');
+    assert.equal(done.status, 'failed');
+    assert.doesNotMatch(done.error, /twinkit-private/, 'the absolute output path is not public');
+    assert.match(done.error, /drawing\.step/, 'the file name is kept so the error is still useful');
+  }, { convertFn: failing });
+});
+
 test('a running job can be cancelled, retried and removed', async () => {
   const slowConvert = async (options) => {
     await new Promise((resolve, reject) => {

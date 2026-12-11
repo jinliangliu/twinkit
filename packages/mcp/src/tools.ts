@@ -126,7 +126,10 @@ function assemblyReport(session: RuntimeSession): Record<string, unknown> {
     version: definition.version,
     source: session.source,
     openedAt: session.openedAt,
-    ready: resolution.unresolved.length === 0,
+    // An assembly with no nodes resolves trivially — there is nothing to
+    // resolve — but it renders an empty scene. Reporting `ready: true` for it
+    // was the exact false assurance this flag exists to prevent.
+    ready: definition.nodes.length > 0 && resolution.unresolved.length === 0,
     stats: {
       nodes: definition.nodes.length,
       roots: definition.nodes.filter((node) => node.parentId === undefined).length,

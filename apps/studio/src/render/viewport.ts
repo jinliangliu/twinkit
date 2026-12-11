@@ -349,9 +349,9 @@ export class StudioViewport extends Stage {
     this.setPressureStatus(`Computing ${samples.length} samples…`);
     this.updatePressureLayer();
     try {
-      if (!samples.length) throw new Error('至少需要一个样本');
+      if (!samples.length) throw new Error('At least one sample is required.');
       const box = this.visibleBounds();
-      if (!box) throw new Error('当前视口没有可见零件');
+      if (!box) throw new Error('There are no visible parts in this viewport.');
       const chunkOptions = { chunkSize: 128, yieldEveryMs: 8 };
       if (this.pressureMode === 'flow') {
         const points = flowGrid(box, this.pressureResolution);

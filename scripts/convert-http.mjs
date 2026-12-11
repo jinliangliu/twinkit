@@ -101,7 +101,16 @@ export function createConvertServer({
     if (/safe-delete|BULK_CONFIRM|EACCES|EPERM/i.test(message)) {
       return 'Conversion output was written, but the Studio library could not be rebuilt. Run: pnpm --filter @twinkit/studio library';
     }
-    return message.length > 240 ? `${message.slice(0, 220)}…` : message;
+    // Converter and filesystem errors embed the absolute upload/output paths.
+    // The job API is reachable from a browser, so those paths are deployment
+    // details, not diagnostics the caller needs: `assets/<folder>` names the
+    // same output without disclosing where the server lives.
+    const redacted = message
+      .split(repoRoot)
+      .join('<workspace>')
+      .replace(/[A-Za-z]:[\\/][^\s:;"']*/g, (value) => `<path>/${path.basename(value)}`)
+      .replace(/\/(?:HOME|home|Users|root)[^\s:;"']*/g, (value) => `<path>/${path.basename(value)}`);
+    return redacted.length > 240 ? `${redacted.slice(0, 220)}…` : redacted;
   }
 
   async function existingManifest(outDir) {

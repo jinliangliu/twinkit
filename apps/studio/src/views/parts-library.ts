@@ -210,7 +210,7 @@ export function mountPartsLibrary(root: HTMLElement, app: StudioApp): () => void
       versionInput.classList.remove('is-invalid');
       idInput.classList.remove('is-invalid');
       const message = errorText.textContent ?? '';
-      if (/version|版本/i.test(message)) {
+      if (/version/i.test(message)) {
         versionInput.classList.add('is-invalid');
         fixVersion.hidden = false;
         versionInput.focus();

@@ -163,7 +163,16 @@ export class TwinWorkspace {
     return workspace;
   }
 
-  /** Index (or re-index) the workspace. Existing sessions keep their snapshot. */
+  /**
+   * Re-index the workspace from disk. Existing sessions keep their snapshot.
+   *
+   * No registered tool calls this: conversion registers its output manifest
+   * directly via `registerAssetFile`, so a converted asset is available to the
+   * next `open_assembly` without a rescan. Keep this method for callers that
+   * write assembly files behind the server's back and deliberately want a
+   * fresh index; do not call it after conversion — it rebuilds the whole index
+   * and can disagree with sessions that are already open.
+   */
   async reload(): Promise<void> {
     this.assemblies.clear();
     this.assets.clear();
@@ -345,6 +354,12 @@ export class TwinWorkspace {
 
     const warnings: string[] = [];
     const resolution = runtime.assetResolution;
+    if (definition.nodes.length === 0) {
+      // The protocol permits an empty draft (Studio starts every document
+      // that way), so the validator cannot reject it. The runtime must still
+      // say the scene is empty rather than returning `ready: true`.
+      warnings.push('This assembly has no nodes; the scene is empty.');
+    }
     if (resolution.unresolved.length > 0) {
       warnings.push(
         `${resolution.unresolved.length} binding(s) could not be resolved; the scene is not renderable as authored.`,

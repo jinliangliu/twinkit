@@ -92,6 +92,69 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
   let scopeBadge: HTMLElement | undefined;
   const search = el('input', { class: 'input', type: 'search', placeholder: 'Filter assets…', 'aria-label': 'Filter assets' });
   const assetCount = badge('', 'accent');
+  /**
+   * Catalog problems have a permanent home in the panel that owns them.
+   *
+   * They used to appear only in the "No asset library" empty state, plus one
+   * startup toast quoting the first message. A library with 20 healthy assets
+   * and one broken manifest therefore looked clean: the toast was gone before
+   * anyone asked why a part was missing. A closed `<details>` keeps the row
+   * compact and readable by screen readers; expanding it lists every issue.
+   */
+  const issueCount = store.state.catalogIssues.length;
+  /**
+   * The report lives in a popover, not inline in the 300 px sidebar.
+   *
+   * Six rounds of UI review converged on one structural problem: any detail
+   * expanded inside the sidebar pushed asset cards off screen, so the panel
+   * stopped being able to show the very assets the error was about. A popover
+   * keeps the list intact and dismisses with Esc / outside click (native
+   * `popover="auto"`), while still being a permanent, visible entry point.
+   */
+  const issuesButton = button(
+    `⚠ ${issueCount} library issue${issueCount === 1 ? '' : 's'} — review`,
+    () => {}, 'ghost',
+    'Open the catalog problem report',
+  );
+  issuesButton.classList.add('asset-issues-button');
+  issuesButton.hidden = issueCount === 0;
+  const issueList = el('div', { class: 'asset-issue-list' });
+  const issuesPopover = el('div', {
+    class: 'asset-issues-popover',
+    id: 'asset-issues-report',
+    popover: 'auto',
+    'aria-label': 'Catalog problems',
+  });
+  issuesButton.setAttribute('popovertarget', issuesPopover.id);
+  const copyLibraryCommand = button('Copy rebuild command', () => {
+    void navigator.clipboard?.writeText('pnpm --filter @twinkit/studio library').catch(() => {});
+    copyLibraryCommand.textContent = 'Copied';
+    window.setTimeout(() => { copyLibraryCommand.textContent = 'Copy rebuild command'; }, 1500);
+  }, 'primary', 'Copy the command that rebuilds the asset catalog');
+  copyLibraryCommand.classList.add('btn-compact');
+  const closeIssues = button('Close', () => issuesPopover.hidePopover(), 'ghost', 'Close this report');
+  closeIssues.classList.add('btn-compact', 'asset-issues-close');
+  issuesPopover.append(
+    el('div', { class: 'asset-issues-head' },
+      el('h3', { text: `${issueCount} rejected manifest${issueCount === 1 ? '' : 's'}` }),
+      closeIssues),
+    el('p', { class: 'muted note', text: 'Rejected manifests never enter the list, so there is no card to select. Fix the source manifest and rebuild the catalog.' }),
+  );
+  for (const issue of store.state.catalogIssues) {
+    // Each problem is a disclosure: the outer line names the asset, opening it
+    // shows the full validator detail. Nothing is truncated or hidden behind
+    // an ambiguous scroll region.
+    const [heading, ...detail] = issue.message.split('\n');
+    const item = el('details', { class: 'asset-issue' });
+    item.append(el('summary', { class: 'asset-issue-head' },
+      issue.assetId ? el('code', { text: `${issue.assetId} — ` }) : null,
+      el('span', { text: heading ?? issue.code })));
+    if (detail.length > 0) {
+      item.append(el('pre', { class: 'asset-issue-detail', text: detail.join('\n').trim() }));
+    }
+    issueList.append(item);
+  }
+  issuesPopover.append(issueList, el('div', { class: 'asset-issue-actions' }, copyLibraryCommand));
   const restoreRemoved = button('Restore removed', () => restoreAll(), 'ghost');
   restoreRemoved.classList.add('asset-restore');
   search.addEventListener('input', () => {
@@ -110,7 +173,7 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
         'aside',
         { class: 'panel panel-side' },
         el('header', { class: 'panel-head' }, el('h2', { text: 'Asset library' }), assetCount),
-        el('div', { class: 'panel-body' }, search, restoreRemoved, storageError,
+        el('div', { class: 'panel-body' }, search, issuesButton, restoreRemoved, storageError,
           el('div', { class: 'asset-bulk-actions' }, selectVisible, clearSelection, selectionCount), list),
       ),
       el('section', { class: 'panel panel-main' },
@@ -119,6 +182,7 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
             el('h2', { text: app.creatingDocument ? 'New document' : 'Create from assets' }),
             el('p', { class: 'muted note', text: 'Check multiple assets to import all their parts into a new document. Existing documents stay unchanged.' })),
           el('div', { class: 'details-actions' }, createSelected, blankDocument, cancel), selectionError), details),
+      issuesPopover,
     ),
   );
 
@@ -611,7 +675,9 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
             text: 'Studio reads its catalog from public/library/. Generate it with:',
           }),
           el('pre', { text: 'pnpm --filter @twinkit/studio library' }),
-          ...store.state.catalogIssues.map((issue) => el('p', { class: 'issue', text: `${issue.code}: ${issue.message}` })),
+          ...(store.state.catalogIssues.length > 0
+            ? [el('p', { class: 'muted note', text: `The ${store.state.catalogIssues.length} catalog problem${store.state.catalogIssues.length === 1 ? '' : 's'} are listed above, next to the asset list.` })]
+            : []),
         ),
       );
       return;

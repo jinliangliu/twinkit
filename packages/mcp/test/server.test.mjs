@@ -45,6 +45,19 @@ test('drafts presentation intent offline and rejects absent targets', async (t) 
   assert.equal((await call(client, 'twinkit_draft_view_intent', { componentId: 'absent' })).isError, true);
 });
 
+test('an empty assembly opens as not ready, with a warning', async (t) => {
+  const { client, server } = await connect();
+  t.after(async () => { await client.close(); await server.close(); });
+  const opened = await call(client, 'twinkit_open_assembly', {
+    definition: { assemblyId: 'empty_draft', version: '0.1.0', nodes: [] },
+  });
+  assert.equal(opened.isError, false);
+  assert.equal(opened.value.ready, false, 'an empty scene has nothing to render');
+  assert.equal(opened.value.stats.nodes, 0);
+  assert.deepEqual(opened.value.unresolved, []);
+  assert.ok(opened.value.warnings.some((warning) => /no nodes/.test(warning)));
+});
+
 test('exposes the documented tool surface', async (t) => {
   const { client, server } = await connect();
   t.after(async () => {
