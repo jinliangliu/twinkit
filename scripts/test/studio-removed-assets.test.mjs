@@ -101,25 +101,30 @@ class TestElement extends EventTarget {
     this.dispatchEvent(new Event('close'));
   }
   getBoundingClientRect() { return { top: 0, bottom: 20, right: 300, width: 268, height: 150 }; }
+  // The collapse rail's icon is built with `createElementNS`; the double only
+  // needs to survive that, so every namespace returns the same stub element.
+  createElementNS(_namespace, tag) { return new TestElement(tag); }
 }
 class TestInput extends TestElement { constructor() { super('input'); this.value = ''; } }
 const domUrl = await moduleUrl('../../apps/studio/src/ui/dom.ts');
 const confirmUrl = await moduleUrl('../../apps/studio/src/ui/confirm.ts', { './dom': domUrl });
 const previewUrl = `data:text/javascript;base64,${Buffer.from('export class PartPreviewCard { hide() {} destroy() {} }').toString('base64')}`;
 const authoringUrl = new URL('../../packages/authoring/dist/index.js', import.meta.url).href;
+const collapseUrl = await moduleUrl('../../apps/studio/src/ui/panel-collapse.ts');
 const viewUrl = await moduleUrl('../../apps/studio/src/views/asset-library.ts', {
   '@twinkit/authoring': authoringUrl,
   '../removed-assets': storageUrl,
   '../ui/confirm': confirmUrl,
   '../ui/dom': domUrl,
   '../ui/part-preview': previewUrl,
+  '../ui/panel-collapse': collapseUrl,
 });
 const { mountAssetLibrary } = await import(viewUrl);
 
 function fixture(raw = null, ids = ['first', 'second']) {
   globalThis.Node = globalThis.Element = TestElement;
   globalThis.HTMLInputElement = TestInput;
-  globalThis.document = { body: new TestElement('body'), createElement: tag => tag === 'input' ? new TestInput() : new TestElement(tag), createTextNode: text => { const node = new TestElement(); node.text = text; return node; } };
+  globalThis.document = { body: new TestElement('body'), createElement: tag => tag === 'input' ? new TestInput() : new TestElement(tag), createElementNS: (_ns, tag) => new TestElement(tag), createTextNode: text => { const node = new TestElement(); node.text = text; return node; } };
   globalThis.window = Object.assign(new EventTarget(), { innerWidth: 1000, innerHeight: 800 });
   const storage = memoryStorage(raw);
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });

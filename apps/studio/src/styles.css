@@ -264,6 +264,66 @@ body.is-resizing {
   background: var(--line);
 }
 
+/* --------------------------------------------------- panel collapse rail */
+
+/* The collapsed left panel: a narrow column carrying the panel's name and the
+   one control that brings it back. A rail, not `display:none` — a vanished
+   panel reads as a broken layout, and nothing says how to get it back. */
+.panel-collapse-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  background: #0d1218;
+  min-height: 0;
+  /* Pinned to the first column/row: the panel it replaces is `hidden`, so
+     auto-placement would otherwise push the rail into the next column. */
+  grid-column: 1;
+  grid-row: 1;
+}
+
+/* The `hidden` attribute is a user-agent rule; any `display` on the element
+   itself overrides it. `.panel` sets `display: flex`, so the attribute alone
+   would not hide a panel. This rule wins on specificity. */
+.panel[hidden],
+.panel-collapse-rail[hidden] {
+  display: none;
+}
+
+.panel-collapse-rail-label {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  font-size: 10.5px;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  white-space: nowrap;
+  margin-top: 4px;
+  user-select: none;
+}
+
+.panel-collapse-expand {
+  margin-top: auto;
+}
+
+/* The workspace grid when the tree column is collapsed: the rail takes the
+   first column at rail width, the stage and inspector keep theirs. The
+   splitter is hidden — there is nothing to drag while the panel is gone. */
+.view-workspace.tree-collapsed {
+  grid-template-columns: 36px minmax(0, 1fr) 348px;
+}
+
+.view-workspace.tree-collapsed .panel-splitter {
+  display: none;
+}
+
+/* The library grid has no splitter; the rail simply replaces the sidebar in
+   the same column. */
+.view-library .panel-collapse-rail {
+  width: 36px;
+}
+
 .panel {
   background: var(--panel);
   min-height: 0;

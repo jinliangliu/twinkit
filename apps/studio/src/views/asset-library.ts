@@ -11,6 +11,7 @@ import type { LibraryAsset } from '../library';
 import { REMOVED_ASSETS_CHANGED, REMOVED_ASSETS_KEY, readRemovedAssets, writeRemovedAssets } from '../removed-assets';
 import { confirmPopover, dismissConfirm } from '../ui/confirm';
 import { badge, button, clear, el, formatBytes } from '../ui/dom';
+import { COLLAPSE_KEY, collapseIcon, panelCollapseRail, readCollapsed, writeCollapsed } from '../ui/panel-collapse';
 import { PartPreviewCard } from '../ui/part-preview';
 
 /** Bumped per mount; see REMOVED_ASSETS_CHANGED. */
@@ -165,26 +166,77 @@ export function mountAssetLibrary(root: HTMLElement, app: StudioApp): () => void
     renderDetails();
   });
 
-  root.append(
-    el(
-      'div',
-      { class: 'view view-library' },
-      el(
-        'aside',
-        { class: 'panel panel-side' },
-        el('header', { class: 'panel-head' }, el('h2', { text: 'Asset library' }), assetCount),
-        el('div', { class: 'panel-body' }, search, issuesButton, restoreRemoved, storageError,
-          el('div', { class: 'asset-bulk-actions' }, selectVisible, clearSelection, selectionCount), list),
-      ),
-      el('section', { class: 'panel panel-main' },
-        el('div', { class: 'asset-create-bar' },
-          el('div', { class: 'asset-create-intro' },
-            el('h2', { text: app.creatingDocument ? 'New document' : 'Create from assets' }),
-            el('p', { class: 'muted note', text: 'Check multiple assets to import all their parts into a new document. Existing documents stay unchanged.' })),
-          el('div', { class: 'details-actions' }, createSelected, blankDocument, cancel), selectionError), details),
-      issuesPopover,
-    ),
+  /**
+   * Collapse/expand for the library sidebar. Same rail as the scene tree: a
+   * 36 px column with the panel's name and one control that brings it back.
+   * Collapsing hides the panel and shows the rail in the same grid column, so
+   * the main panel keeps its width — only its left neighbour changes identity.
+   */
+  const libraryCollapsed = readCollapsed(COLLAPSE_KEY.library);
+  const libraryCollapseButton = el(
+    'button',
+    {
+      class: 'icon-btn library-collapse',
+      type: 'button',
+      title: 'Collapse the asset library',
+      'aria-label': 'Collapse the asset library',
+      'aria-expanded': 'true',
+      'aria-controls': 'asset-library-panel',
+    },
+    collapseIcon(false),
   );
+
+  const libraryPanel = el(
+    'aside',
+    { class: 'panel panel-side', id: 'asset-library-panel' },
+    el('header', { class: 'panel-head' },
+      el('h2', { text: 'Asset library' }),
+      assetCount,
+      el('div', { class: 'panel-head-actions' }, libraryCollapseButton)),
+    el('div', { class: 'panel-body' }, search, issuesButton, restoreRemoved, storageError,
+      el('div', { class: 'asset-bulk-actions' }, selectVisible, clearSelection, selectionCount), list),
+  );
+
+  const libraryRail = panelCollapseRail('Asset library', COLLAPSE_KEY.library, (collapsed) => {
+    writeCollapsed(COLLAPSE_KEY.library, collapsed);
+    applyLibraryCollapsed(collapsed);
+  });
+
+  function applyLibraryCollapsed(collapsed: boolean): void {
+    libraryPanel.hidden = collapsed;
+    libraryRail.hidden = !collapsed;
+    libraryCollapseButton.replaceChildren(collapseIcon(collapsed));
+    libraryCollapseButton.title = collapsed ? 'Expand the asset library' : 'Collapse the asset library';
+    libraryCollapseButton.setAttribute('aria-label', libraryCollapseButton.title);
+    libraryCollapseButton.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  }
+
+  libraryCollapseButton.addEventListener('click', () => {
+    const collapsed = !libraryPanel.hidden;
+    writeCollapsed(COLLAPSE_KEY.library, collapsed);
+    applyLibraryCollapsed(collapsed);
+  });
+
+  // The rail shares the sidebar's grid column: when the panel is hidden the
+  // rail takes the column, and the grid's auto-placement keeps the main panel
+  // at the same width either way.
+  const libraryView = el(
+    'div',
+    { class: 'view view-library' },
+    libraryPanel,
+    libraryRail,
+    el('section', { class: 'panel panel-main' },
+      el('div', { class: 'asset-create-bar' },
+        el('div', { class: 'asset-create-intro' },
+          el('h2', { text: app.creatingDocument ? 'New document' : 'Create from assets' }),
+          el('p', { class: 'muted note', text: 'Check multiple assets to import all their parts into a new document. Existing documents stay unchanged.' })),
+        el('div', { class: 'details-actions' }, createSelected, blankDocument, cancel), selectionError), details),
+    issuesPopover,
+  );
+  // Apply the persisted state before the first paint.
+  if (libraryCollapsed) applyLibraryCollapsed(true);
+
+  root.append(libraryView);
 
   function showStorageError(message: string): void {
     storageErrorText.textContent = message;

@@ -49,6 +49,7 @@ import { confirmPopover } from '../ui/confirm';
 import { deleteDocument } from '../ui/document-actions';
 import { badge, button, clear, el, field, numberInput, selectInput } from '../ui/dom';
 import { eyeIcon, trashIcon } from '../ui/icons';
+import { COLLAPSE_KEY, collapseIcon, panelCollapseRail, readCollapsed, writeCollapsed } from '../ui/panel-collapse';
 import { columnResizer } from '../ui/splitter';
 
 const EASE_OPTIONS: readonly { value: MotionEasing; label: string }[] = [
@@ -647,30 +648,82 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     });
   }
 
+  /**
+   * Collapse/expand for the tree column. The rail is a grid child of
+   * `.view-workspace`; the toggle lives in the panel header so the control is
+   * where the operator's eye already is. Collapsing writes a class on the
+   * workspace and hides the panel; the resizer's width is untouched, so
+   * expanding restores exactly the width the operator chose.
+   */
+  const treeCollapsed = readCollapsed(COLLAPSE_KEY.tree);
+  const treeCollapseButton = el(
+    'button',
+    {
+      class: 'icon-btn tree-collapse',
+      type: 'button',
+      title: 'Collapse the scene tree',
+      'aria-label': 'Collapse the scene tree',
+      'aria-expanded': 'true',
+      'aria-controls': 'scene-tree-panel',
+    },
+    collapseIcon(false),
+  );
+
+  const treePanel = el(
+    'aside',
+    { class: 'panel panel-tree', id: 'scene-tree-panel' },
+    el(
+      'header',
+      { class: 'panel-head' },
+      el('h2', { text: 'Scene tree' }),
+      // Destructive last: away from the title, where the eye lands first.
+      el('div', { class: 'panel-head-actions' }, foldAllButton, browseButton, clearNodesButton, treeCollapseButton),
+    ),
+    treeSearchBar,
+    upgradeBar,
+    treeBody,
+    treeLegend,
+    // A footer, not a strip stuck inside the scroller: pinned to the bottom
+    // of the panel it never covers the row it is talking about.
+    treeOutHint,
+  );
+
   const workspace = el(
     'div',
     { class: 'view view-workspace' },
-    el(
-      'aside',
-      { class: 'panel panel-tree' },
-      el(
-        'header',
-        { class: 'panel-head' },
-        el('h2', { text: 'Scene tree' }),
-        // Destructive last: away from the title, where the eye lands first.
-        el('div', { class: 'panel-head-actions' }, foldAllButton, browseButton, clearNodesButton),
-      ),
-      treeSearchBar,
-      upgradeBar,
-      treeBody,
-      treeLegend,
-      // A footer, not a strip stuck inside the scroller: pinned to the bottom
-      // of the panel it never covers the row it is talking about.
-      treeOutHint,
-    ),
+    treePanel,
     el('section', { class: 'panel panel-stage' }, stage, overlay),
     el('aside', { class: 'panel panel-inspector' }, inspector, previewDock),
   );
+
+  const treeRail = panelCollapseRail('Scene tree', COLLAPSE_KEY.tree, (collapsed) => {
+    writeCollapsed(COLLAPSE_KEY.tree, collapsed);
+    applyTreeCollapsed(collapsed);
+  });
+  // The rail takes the tree's grid column; the panel and the rail share it.
+  workspace.insertBefore(treeRail, workspace.firstChild);
+
+  function applyTreeCollapsed(collapsed: boolean): void {
+    workspace.classList.toggle('tree-collapsed', collapsed);
+    treePanel.hidden = collapsed;
+    treeRail.hidden = !collapsed;
+    treeCollapseButton.replaceChildren(collapseIcon(collapsed));
+    treeCollapseButton.title = collapsed ? 'Expand the scene tree' : 'Collapse the scene tree';
+    treeCollapseButton.setAttribute('aria-label', treeCollapseButton.title);
+    treeCollapseButton.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    // No manual redraw: luma.gl observes the canvas host and resizes the
+    // drawing buffer itself, the same path the splitter's drag uses.
+  }
+
+  treeCollapseButton.addEventListener('click', () => {
+    const collapsed = !treePanel.hidden;
+    writeCollapsed(COLLAPSE_KEY.tree, collapsed);
+    applyTreeCollapsed(collapsed);
+  });
+
+  // Apply the persisted state before the first paint: a tree the operator
+  // collapsed last session must not flash open and then shut.
+  if (treeCollapsed) applyTreeCollapsed(true);
 
   // The tree, the viewport and the inspector share one row; the first column is
   // the one with rows in it, so it is the one that has to be resizable.
