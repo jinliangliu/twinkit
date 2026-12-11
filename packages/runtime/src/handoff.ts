@@ -90,6 +90,25 @@ export function cameraDistance(
 }
 
 /**
+ * Scale shared by both thresholds.
+ *
+ * A radius that is zero or negative describes a scene with no extent, and
+ * `Math.max(radius, 1e-6)` turned that into a micron-scale handoff: a camera
+ * 30 m away classified as `micro`, which is the opposite of what a degenerate
+ * scene should do. NaN went further — every comparison against NaN is false,
+ * so `classifyView` returned `'micro'` and `handoffBlend` returned whatever
+ * the arithmetic produced. Both callers (`apps/viewer`) read the radius from
+ * `boundsRadius` over a live scene box, so refusing here surfaces a real bug
+ * instead of hiding it behind a plausible-looking number.
+ */
+function scaleOf(radius: number, fn: string): number {
+  if (!Number.isFinite(radius) || radius <= 0) {
+    throw new RangeError(`${fn}: scene radius must be a finite, positive number of metres, received ${radius}.`);
+  }
+  return radius;
+}
+
+/**
  * Which engine draws this frame.
  *
  * Pass `current` to get hysteresis: a camera that is already micro stays micro
@@ -105,7 +124,7 @@ export function classifyView(
   if (!Number.isFinite(distance) || distance < 0) {
     throw new RangeError('Camera distance must be a finite, non-negative number of metres.');
   }
-  const scale = Math.max(radius, 1e-6);
+  const scale = scaleOf(radius, 'classifyView');
   const microBelow = scale * HANDOFF.microRadiusFactor;
   const macroAbove = scale * HANDOFF.macroRadiusFactor;
 
@@ -125,7 +144,7 @@ export function handoffBlend(distance: number, radius: number): number {
   if (!Number.isFinite(distance) || distance < 0) {
     throw new RangeError('Camera distance must be a finite, non-negative number of metres.');
   }
-  const scale = Math.max(radius, 1e-6);
+  const scale = scaleOf(radius, 'handoffBlend');
   const microBelow = scale * HANDOFF.microRadiusFactor;
   const macroAbove = scale * HANDOFF.macroRadiusFactor;
   const t = Math.min(1, Math.max(0, (macroAbove - distance) / (macroAbove - microBelow)));

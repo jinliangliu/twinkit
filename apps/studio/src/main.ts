@@ -15,6 +15,7 @@ import { dismissConfirm } from './ui/confirm';
 import { deleteDocument } from './ui/document-actions';
 import { el, button } from './ui/dom';
 import { documentMinusIcon } from './ui/icons';
+import { mountMario } from './ui/mario';
 import { mountAssetLibrary } from './views/asset-library';
 import { mountCadImport } from './views/cad-import';
 import { mountPartsLibrary } from './views/parts-library';
@@ -176,6 +177,9 @@ async function main(): Promise<void> {
 
     const viewport = await viewportPromise;
     container.append(viewport.element);
+    // The stage is shared across routes and is suspended when a view leaves.
+    // Re-attach first so the first resumed frame measures the new host.
+    viewport.resume();
     return viewport;
   }
 
@@ -220,6 +224,11 @@ async function main(): Promise<void> {
   );
 
   mountRoot.append(header, viewHost, toastHost, statusBar);
+
+  // Mario lives outside the routed view host: it is an entry point to Studio's
+  // own state, not a view, so switching tabs must not tear it down. It reads the
+  // same store the status bar does and never opens a network path.
+  mountMario(mountRoot, app);
 
   const tabs = header.querySelector('nav.tabs') as HTMLElement;
 
@@ -340,8 +349,13 @@ async function main(): Promise<void> {
     },
   };
 
-  if (store.state.catalogIssues.length > 0) {
-    toast(store.state.catalogIssues[0]?.message ?? 'Library issues', 'warn');
+  if (store.state.catalogIssues.length > 0 && window.location.hash !== '#/assets') {
+    // A toast is a pointer to the panel that holds the report, not the report:
+    // quoting only the first issue made one bad manifest stand in for all of
+    // them. Skip it when Assets is already open — telling an operator to open
+    // the panel they are looking at reads as a second, unrelated warning.
+    const count = store.state.catalogIssues.length;
+    toast(`${count} library issue${count === 1 ? '' : 's'} found — open Assets to review`, 'warn');
   }
 }
 

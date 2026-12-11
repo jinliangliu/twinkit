@@ -96,8 +96,13 @@ test('the camera lands where the local frame says it should', () => {
   close(local[2], -5, 1e-6, 'z');
 });
 
-test('an unusable radius or distance is rejected or floored, never NaN', () => {
-  close(handoffBlend(0, 0), 1, 1e-12, 'zero radius floors instead of dividing by zero');
+test('an unusable radius or distance is rejected, never guessed', () => {
+  for (const fn of [classifyView, handoffBlend]) {
+    assert.throws(() => fn(10, 0), /positive number of metres/, 'zero radius describes an empty scene');
+    assert.throws(() => fn(10, -10), /positive/);
+    assert.throws(() => fn(10, Number.NaN), /positive/);
+    assert.throws(() => fn(10, Number.POSITIVE_INFINITY), /positive/);
+  }
   assert.throws(() => classifyView(-1, 10), /non-negative/);
   assert.throws(() => handoffBlend(Number.POSITIVE_INFINITY, 10), /finite/);
 });

@@ -284,6 +284,10 @@ test('backoff doubles and stops at the ceiling', () => {
   assert.equal(backoffDelay(20), 8000);
   assert.equal(backoffDelay(0, { minDelayMs: 100, maxDelayMs: 250 }), 100);
   assert.equal(backoffDelay(9, { minDelayMs: 100, maxDelayMs: 250 }), 250);
+  // The exponent is capped before exponentiation: no Infinity is ever formed,
+  // so an unbounded retry count still returns a finite, capped delay.
+  assert.equal(backoffDelay(1e6), 8000);
+  assert.equal(backoffDelay(Number.MAX_SAFE_INTEGER, { minDelayMs: 1, maxDelayMs: 60000 }), 60000);
 });
 
 test('a dropped socket is retried and the link returns to live', () => {

@@ -276,7 +276,13 @@ async function main(): Promise<void> {
 
   const sceneRadius = (): number => {
     const box = scene.bounds;
-    return box ? boundsRadius({ min: box.min, max: box.max }) : 1;
+    // `classifyView` refuses a non-positive radius instead of flooring it to a
+    // micron scale, so a scene whose box collapsed to a point (or whose nodes
+    // all resolved to nothing) falls back to a metre. A metre is the size the
+    // fallback already used for a missing box: the handoff keeps a sane scale,
+    // and the refusal in `classifyView` stays a signal rather than a crash.
+    const radius = box ? boundsRadius({ min: box.min, max: box.max }) : 1;
+    return radius > 0 ? radius : 1;
   };
 
   async function ensureMacro(): Promise<MacroLayer> {

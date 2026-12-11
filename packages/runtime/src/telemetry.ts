@@ -328,12 +328,25 @@ export interface WebSocketSourceOptions {
   onError?: (error: Error) => void;
 }
 
-/** Capped exponential backoff: 500, 1000, 2000, ... up to the ceiling. */
+/**
+ * Capped exponential backoff: 500, 1000, 2000, ... up to the ceiling.
+ *
+ * The exponent is clamped *before* exponentiation, not after. `Math.min(max,
+ * min * 2 ** index)` also returns the ceiling for an enormous index, but only
+ * because `2 ** 1000` is `Infinity` and `Math.min` happens to prefer the finite
+ * argument. That is a coincidence, not a rule: any change that moved the cap
+ * comparison earlier, or any caller that rendered the uncapped value for a
+ * log line, would read `Infinity`. Clamping the exponent makes the ceiling a
+ * property of the arithmetic instead of a property of IEEE 754.
+ */
 export function backoffDelay(attempt: number, options: { minDelayMs?: number; maxDelayMs?: number } = {}): number {
   const min = options.minDelayMs ?? 500;
   const max = options.maxDelayMs ?? 8000;
   const index = Math.max(0, Math.floor(attempt));
-  return Math.min(max, min * 2 ** index);
+  // 2**30 already exceeds every sane millisecond ceiling; the cap keeps the
+  // exponent below the range where a float loses integer precision.
+  const capped = Math.min(max, min * 2 ** Math.min(index, 30));
+  return capped;
 }
 
 /**

@@ -4487,11 +4487,14 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
   return () => {
     document.removeEventListener('keydown', onKey);
     unsubscribe();
-    // The frame loop outlives the view otherwise, writing poses into a
-    // viewport this route no longer owns.
+    // Both loops outlive the view otherwise: the motion player keeps writing
+    // poses, and the renderer keeps drawing a canvas nobody can see. The stage
+    // itself is reused — only its frame loop is stopped — so returning to this
+    // route does not rebuild the device or decode every GLB again.
     if (motionUi.frame !== 0) cancelAnimationFrame(motionUi.frame);
     motionUi.frame = 0;
     motionUi.playing = false;
+    viewport?.suspend();
     viewport?.element.remove();
   };
 }

@@ -1816,6 +1816,29 @@ export class Stage {
     // Optional hook.
   }
 
+  // ------------------------------------------------------------------ lifecycle
+
+  /**
+   * Stop drawing while no route owns this stage.
+   *
+   * The renderer is a singleton re-parented between views: rebuilding the GPU
+   * device and decoding every GLB on each tab switch is not acceptable. But a
+   * detached canvas still has a live `requestAnimationFrame` loop, which keeps
+   * walking the scene graph and submitting draws nobody can see. Suspending is
+   * deliberately not `destroy()` — the scene, assets and device all survive —
+   * and is idempotent so repeated route changes cannot start two loops.
+   */
+  suspend(): void {
+    if (this.disposed) return;
+    this.loop.stop();
+  }
+
+  /** Resume a suspended stage. Safe to call on a running stage. */
+  resume(): void {
+    if (this.disposed) return;
+    void this.loop.start();
+  }
+
   // ------------------------------------------------------------------ layout
 
   destroy(): void {
