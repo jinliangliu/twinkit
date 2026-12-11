@@ -4,8 +4,10 @@
  * TwinKit ships no runtime dependencies, and a demo gateway must not be the
  * reason to add one. This implements exactly what a sensor simulator needs:
  * the opening handshake, unmasked server-to-client text frames, and enough
- * client-frame parsing to honour close and ping. No extensions, no
- * fragmentation on the way out, no permessage-deflate.
+ * client-frame parsing to honour close and ping. Incoming continuation frames
+ * are reassembled so a control frame between fragments cannot be mistaken for
+ * a message boundary. No extensions, no fragmentation on the way out, no
+ * permessage-deflate.
  */
 import { createHash } from 'node:crypto';
 
@@ -96,6 +98,76 @@ export function decodeFrames(buffer) {
 }
 
 /**
+ * Reassemble RFC 6455 continuation frames into whole messages.
+ *
+ * `decodeFrames` reports wire frames; TCP chunks do not align with messages,
+ * and a browser sending a large payload splits it across several frames. A
+ * control frame (ping / close) may be inserted *between* fragments and must be
+ * handled immediately, without ending the message being built. Treating each
+ * wire frame as a message made a ping in the middle look like a boundary.
+ *
+ * The gateway accepts no commands, so the assembled payload is inspected only
+ * far enough to validate framing — but the framing must be right regardless.
+ */
+export class MessageAssembler {
+  constructor() {
+    /** @type {number | undefined} Opcode of the message currently being assembled. */
+    this.opcode = undefined;
+    /** @type {Buffer[]} */
+    this.parts = [];
+    this.length = 0;
+  }
+
+  get fragmenting() {
+    return this.opcode !== undefined;
+  }
+
+  /**
+   * Consume one decoded frame.
+   * @returns {{ opcode: number, payload: Buffer } | undefined} a complete message, or `undefined` while more fragments are expected.
+   */
+  push(frame) {
+    const { fin, opcode, payload } = frame;
+    const control = (opcode & 0x08) !== 0;
+
+    if (control) {
+      // RFC 6455 §5.5: control frames must not be fragmented and their payload
+      // must be at most 125 bytes; they may interrupt a fragmented message.
+      if (!fin) throw new Error('Control frames must not be fragmented (RFC 6455 §5.4).');
+      if (payload.length > 125) throw new Error('Control frame payload exceeds 125 bytes (RFC 6455 §5.5).');
+      return { opcode, payload };
+    }
+
+    if (opcode === OPCODES.continuation) {
+      if (this.opcode === undefined) {
+        throw new Error('Continuation frame without a preceding fragment (RFC 6455 §5.4).');
+      }
+      this.parts.push(payload);
+      this.length += payload.length;
+      if (!fin) return undefined;
+      const message = { opcode: this.opcode, payload: Buffer.concat(this.parts, this.length) };
+      this.opcode = undefined;
+      this.parts = [];
+      this.length = 0;
+      return message;
+    }
+
+    if (opcode !== OPCODES.text && opcode !== OPCODES.binary) {
+      throw new Error(`Reserved client opcode ${opcode} (RFC 6455 §5.4).`);
+    }
+    if (this.opcode !== undefined) {
+      throw new Error('A new data frame interrupted a fragmented message (RFC 6455 §5.4).');
+    }
+    if (fin) return { opcode, payload };
+
+    this.opcode = opcode;
+    this.parts = [payload];
+    this.length = payload.length;
+    return undefined;
+  }
+}
+
+/**
  * Attach a WebSocket endpoint to an existing HTTP server.
  *
  * @param {import('node:http').Server} httpServer
@@ -136,6 +208,7 @@ export function attachWebSocketServer(httpServer, options = {}) {
 
     let closed = false;
     let buffered = Buffer.alloc(0);
+    const assembler = new MessageAssembler();
     /** @type {Array<() => void>} */
     const closeHandlers = [];
 
@@ -192,16 +265,26 @@ export function attachWebSocketServer(httpServer, options = {}) {
       buffered = decoded.rest;
 
       for (const frame of decoded.frames) {
-        if (frame.opcode === OPCODES.close) {
+        let message;
+        try {
+          message = assembler.push(frame);
+        } catch (error) {
+          client.close(1002, error instanceof Error ? error.message : 'protocol error');
+          socket.destroy();
+          return;
+        }
+        if (!message) continue;
+
+        if (message.opcode === OPCODES.close) {
           socket.write(encodeFrame(Buffer.alloc(0), OPCODES.close), () => socket.end());
           finish();
           return;
         }
-        if (frame.opcode === OPCODES.ping) {
-          socket.write(encodeFrame(frame.payload, OPCODES.pong));
+        if (message.opcode === OPCODES.ping) {
+          socket.write(encodeFrame(message.payload, OPCODES.pong));
         }
-        // Text and binary frames from the client are ignored on purpose: this
-        // endpoint is a sensor simulator, it accepts no commands.
+        // Whole text and binary messages from the client are ignored on
+        // purpose: this endpoint is a sensor simulator, it accepts no commands.
       }
     };
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { acceptKey, decodeFrames, encodeFrame, OPCODES } from '../lib/ws-server.js';
+import { acceptKey, decodeFrames, encodeFrame, MessageAssembler, OPCODES } from '../lib/ws-server.js';
 import { sampleValue } from '../lib/mock-gateway.js';
 
 /** Build a masked client frame, the way a browser would send it. */
@@ -54,6 +54,45 @@ test('a partial frame is buffered instead of misparsed', () => {
 
   const completed = decodeFrames(Buffer.concat([rest, frame.subarray(6)]));
   assert.equal(completed.frames.length, 1);
+});
+
+test('continuation frames reassemble in order, across TCP chunks', () => {
+  const assembler = new MessageAssembler();
+  const first = assembler.push({ fin: false, opcode: OPCODES.text, payload: Buffer.from('{"type":') });
+  assert.equal(first, undefined);
+  assert.equal(assembler.fragmenting, true);
+  const second = assembler.push({ fin: false, opcode: OPCODES.continuation, payload: Buffer.from('"telemetry"') });
+  assert.equal(second, undefined);
+  const last = assembler.push({ fin: true, opcode: OPCODES.continuation, payload: Buffer.from('}') });
+  assert.equal(last.opcode, OPCODES.text);
+  assert.equal(last.payload.toString(), '{"type":"telemetry"}');
+  assert.equal(assembler.fragmenting, false);
+});
+
+test('a control frame between fragments is answered without ending the message', () => {
+  const assembler = new MessageAssembler();
+  assembler.push({ fin: false, opcode: OPCODES.text, payload: Buffer.from('a') });
+  const ping = assembler.push({ fin: true, opcode: OPCODES.ping, payload: Buffer.from('p') });
+  assert.equal(ping.opcode, OPCODES.ping);
+  assert.equal(assembler.fragmenting, true, 'the ping did not close the message');
+  const done = assembler.push({ fin: true, opcode: OPCODES.continuation, payload: Buffer.from('b') });
+  assert.equal(done.payload.toString(), 'ab');
+});
+
+test('invalid fragmentation is rejected instead of being read as data', () => {
+  for (const frames of [
+    [{ fin: true, opcode: OPCODES.continuation, payload: Buffer.alloc(0) }],
+    [
+      { fin: false, opcode: OPCODES.text, payload: Buffer.alloc(0) },
+      { fin: true, opcode: OPCODES.binary, payload: Buffer.alloc(0) },
+    ],
+    [{ fin: false, opcode: OPCODES.ping, payload: Buffer.alloc(0) }],
+    [{ fin: true, opcode: OPCODES.ping, payload: Buffer.alloc(126) }],
+    [{ fin: true, opcode: 0x3, payload: Buffer.alloc(0) }],
+  ]) {
+    const assembler = new MessageAssembler();
+    assert.throws(() => { for (const frame of frames) assembler.push(frame); });
+  }
 });
 
 test('an unmasked client frame is a protocol error', () => {
