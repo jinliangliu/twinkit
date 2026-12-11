@@ -80,6 +80,22 @@ export class DraftHistory {
   }
 
   /**
+   * Install one entry as the oldest undo step.
+   *
+   * Used when a workspace is restored from disk with the state a destructive
+   * edit replaced: the reloaded session must be able to undo that edit, and it
+   * can only do so if the entry sits *under* everything the session records
+   * next. Refuses to run on a non-empty stack, because an entry inserted above
+   * existing steps would restore a state that never preceded them.
+   */
+  seed(label: string, snapshot: DraftSnapshot): boolean {
+    if (this.past.length > 0) return false;
+    this.past.push({ label, ...snapshotOf(snapshot) });
+    this.future.length = 0;
+    return true;
+  }
+
+  /**
    * Remember `before` as the state an edit is about to change.
    *
    * Call this *before* mutating. Recording after the fact would need the caller
@@ -91,6 +107,21 @@ export class DraftHistory {
     if (this.past.length > this.limit) this.past.shift();
     // A new edit forks history: the redo branch described a future that no
     // longer follows from the present.
+    this.future.length = 0;
+  }
+
+  /**
+   * Record a snapshot the caller has already detached from the live draft.
+   *
+   * `Workspace.edit` clones the draft once before mutating it. Cloning that
+   * copy again here cost ~13 ms per edit at 1000 nodes. The clone is only
+   * needed because a caller might keep mutating the object after `record`;
+   * passing `alreadyOwned: true` says the object will never be touched again,
+   * so the history can take ownership instead of copying it.
+   */
+  recordOwned(label: string, before: DraftSnapshot): void {
+    this.past.push({ label, draft: before.draft, ...(before.selectedId === undefined ? {} : { selectedId: before.selectedId }) });
+    if (this.past.length > this.limit) this.past.shift();
     this.future.length = 0;
   }
 

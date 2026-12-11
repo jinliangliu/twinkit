@@ -23,6 +23,27 @@ import type { PartBinding } from './part-bindings.js';
 import { serializeDefinition } from './publish.js';
 import { parseAssemblyDefinition, type AssemblyDefinition } from '@twinkit/protocol';
 
+/**
+ * The state one destructive edit replaced, kept as the single undo step that
+ * survives a page reload.
+ *
+ * The mirror stores documents, not history, so a reloaded workspace used to
+ * start with an empty stack — which made the delete confirmation's "Ctrl+Z
+ * restores the nodes" false the moment the tab was closed. Persisting a hundred
+ * snapshots is not affordable in `localStorage`; persisting the *last
+ * destructive* one is, and clearing a tree is exactly the edit an operator
+ * cannot rebuild by hand.
+ *
+ * It is consumed once, by `fromJSON`: the entry moves into the in-memory stack
+ * and is not written back, so a second reload cannot replay it into a stack
+ * that already has newer steps above it.
+ */
+export interface WorkspaceRecovery {
+  label: string;
+  draft: AssemblyDraft;
+  selectedId?: string;
+}
+
 export interface WorkspaceDocument {
   /** Stable within the workspace; never shown to the user. */
   id: string;
@@ -30,6 +51,11 @@ export interface WorkspaceDocument {
   /** Canonical definition at the last load or export. `''` means unknown. */
   baseline: string;
   history: DraftHistory;
+  /**
+   * Pending reload-survivable undo step. Set by a destructive edit, cleared by
+   * the restore that reads it. Absent for documents that never lost anything.
+   */
+  recovery?: WorkspaceRecovery;
   /**
    * Selected node, part of the editing session rather than the document: it is
    * not persisted, but it does travel with undo so undoing a delete hands the
@@ -55,6 +81,12 @@ export interface WorkspaceJSON {
     draft: AssemblyDefinition;
     /** Authoring-only template links; absent in documents that never used Parts. */
     bindings?: PartBinding[];
+    /**
+     * One reload-survivable undo step for the last destructive edit. Written as
+     * a definition, not a draft, so it validates on the way back in like every
+     * other persisted draft. Absent when there is nothing to recover.
+     */
+    recovery?: { label: string; draft: AssemblyDefinition; selectedId?: string };
   }[];
   /** Versioned part templates referenced by the bindings above. */
   parts?: PartLibraryJSON;
@@ -165,11 +197,35 @@ export class Workspace {
       // A missing or damaged library is not fatal: old workspaces never had
       // one, and a draft stays editable even if its template links are gone.
       const library = PartLibrary.fromJSON(payload.parts) ?? new PartLibrary();
-      return new Workspace({
+      const workspace = new Workspace({
         documents,
         library,
         ...(typeof payload.activeId === 'string' ? { activeId: payload.activeId } : {}),
       });
+      // Move each pending recovery into the in-memory stack. It is read here
+      // and never written back, so the step exists exactly until it is used:
+      // one reload keeps the delete undone-able, a second reload does not offer
+      // to undo a state that two sessions have already changed.
+      for (const [index, entry] of payload.documents.entries()) {
+        const document = workspace.items[index];
+        if (!document || !entry.recovery) continue;
+        // A damaged recovery is not a damaged document: failing to restore the
+        // way back must not cost the operator the draft that survived.
+        try {
+          const restored = parseAssemblyDefinition(entry.recovery.draft);
+          const before = fromDefinition(restored);
+          if ('bindings' in entry.recovery && Array.isArray(entry.recovery.bindings)) {
+            before.partBindings = structuredClone(entry.recovery.bindings as PartBinding[]);
+          }
+          const label = typeof entry.recovery.label === 'string' ? entry.recovery.label : 'Restore';
+          const selected =
+            typeof entry.recovery.selectedId === 'string' ? entry.recovery.selectedId : undefined;
+          document.history.seed(label, { draft: before, ...(selected ? { selectedId: selected } : {}) });
+        } catch {
+          // Keep loading.
+        }
+      }
+      return workspace;
     } catch {
       return undefined;
     }
@@ -317,8 +373,15 @@ export class Workspace {
    * Nothing is recorded when the definition is unchanged: tabbing through an
    * inspector fires `change` on every field, and three undo steps that restore
    * three identical drafts make undo look broken.
+   *
+   * `recoverable` marks the edits whose loss an operator cannot rebuild by hand
+   * — clearing the tree, removing a batch. Their replaced state is also written
+   * to the mirror as `recovery`, so a reload does not silently revoke the undo
+   * the confirmation promised. Any *other* recorded edit clears it: once the
+   * operator keeps working, the promise belongs to the live session's stack, and
+   * a stale recovery step would later undo more than the click that made it.
    */
-  edit(label: string, mutator: (draft: AssemblyDraft) => void): void {
+  edit(label: string, mutator: (draft: AssemblyDraft) => void, options: { recoverable?: boolean } = {}): void {
     const document = this.active;
     const before = structuredClone(document.draft);
     const beforePrint = fingerprint(document.draft);
@@ -335,7 +398,20 @@ export class Workspace {
     }
 
     if (fingerprint(document.draft) !== beforePrint) {
-      document.history.record(label, { draft: before, selectedId: beforeSelection });
+      // `before` was cloned before the mutator ran and is never touched again.
+      // Hand that copy to the history instead of cloning it a second time;
+      // only a recoverable edit needs a second copy, for the separate mirror
+      // entry that survives a reload.
+      document.history.recordOwned(label, { draft: before, selectedId: beforeSelection });
+      document.recovery = options.recoverable
+        ? {
+            label,
+            // Detached from the history's copy: undo makes that one the live
+            // draft, and the mirror must keep its own untouched way back.
+            draft: structuredClone(before),
+            ...(beforeSelection ? { selectedId: beforeSelection } : {}),
+          }
+        : undefined;
       this.bump(document);
     }
   }
@@ -384,6 +460,9 @@ export class Workspace {
     document.draft = draft;
     document.selectedId = draft.nodes[0]?.id;
     document.baseline = fingerprint(draft);
+    // The whole document was replaced; a pending way back to the previous one
+    // would restore nodes nobody in this session ever saw.
+    document.recovery = undefined;
     this.bump(document);
   }
 
@@ -407,6 +486,10 @@ export class Workspace {
       entry.selectedId && entry.draft.nodes.some((node) => node.id === entry.selectedId)
         ? entry.selectedId
         : undefined;
+    // Once the stack has moved, the pending reload step no longer describes
+    // the next thing undo would do. Keeping it would offer, after a reload, to
+    // restore a state this session has already walked away from.
+    document.recovery = undefined;
     this.bump(document);
     return entry.label;
   }
@@ -422,6 +505,20 @@ export class Workspace {
         draft: toDefinition(document.draft),
         ...(document.draft.partBindings?.length
           ? { bindings: structuredClone(document.draft.partBindings) }
+          : {}),
+        // Written as a definition for the same reason the draft is: the mirror
+        // only ever stores contract-shaped JSON, so the way back in is the one
+        // parser the document itself already trusts.
+        ...(document.recovery
+          ? {
+              recovery: {
+                label: document.recovery.label,
+                draft: toDefinition(document.recovery.draft),
+                ...(document.recovery.selectedId
+                  ? { selectedId: document.recovery.selectedId }
+                  : {}),
+              },
+            }
           : {}),
       })),
     };

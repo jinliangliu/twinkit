@@ -428,7 +428,7 @@ export class StudioStore {
   remove(nodeId: string): void {
     this.workspace.edit(`Remove ${nodeId}`, (draft) => {
       removeNode(draft, nodeId);
-    });
+    }, { recoverable: true });
     this.sync();
   }
 
@@ -451,6 +451,10 @@ export class StudioStore {
       (draft) => {
         for (const id of targets) removeNode(draft, id);
       },
+      // A batch removal is dozens of parts an operator cannot rebuild from
+      // memory; the confirmation offers Ctrl+Z, so the mirror has to keep the
+      // offered step even if the tab is closed first.
+      { recoverable: true },
     );
     this.sync();
     return targets.length;
@@ -465,7 +469,7 @@ export class StudioStore {
     if (before === 0) return 0;
     this.workspace.edit('Clear assembly', (draft) => {
       clearNodes(draft);
-    });
+    }, { recoverable: true });
     this.sync();
     return before;
   }

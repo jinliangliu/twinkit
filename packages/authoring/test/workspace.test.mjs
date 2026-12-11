@@ -149,6 +149,54 @@ test('the workspace round-trips through JSON without its history', () => {
   assert.equal(restored.canUndo, false, 'history is per session');
 });
 
+test('a destructive edit keeps its undo step across a reload', () => {
+  const workspace = workspaceWith('station', 'other');
+  workspace.select('node_0');
+  workspace.edit('Clear assembly', (draft_) => { draft_.nodes.length = 0; }, { recoverable: true });
+  assert.equal(workspace.canUndo, true);
+  assert.equal(workspace.active.draft.nodes.length, 0);
+
+  const json = JSON.parse(JSON.stringify(workspace.toJSON()));
+  assert.equal(json.documents[0].recovery.label, 'Clear assembly');
+  assert.equal(json.documents[0].recovery.draft.nodes.length, 1, 'the way back is in the mirror');
+  assert.equal(json.documents[0].recovery.selectedId, 'node_0');
+  assert.equal(json.documents[1].recovery, undefined, 'untouched documents have no way back');
+
+  const restored = Workspace.fromJSON(json);
+  assert.ok(restored);
+  assert.equal(restored.active.draft.nodes.length, 0);
+  assert.equal(restored.canUndo, true, 'Ctrl+Z still works after the tab closed');
+  assert.equal(restored.undoLabel, 'Clear assembly');
+  restored.undo();
+  assert.equal(restored.active.draft.nodes.length, 1, 'the removed node came back');
+  assert.equal(restored.active.selectedId, 'node_0', 'and came back selected');
+
+  // The step is consumed: a second reload after the undo cannot offer it again.
+  const again = JSON.parse(JSON.stringify(restored.toJSON()));
+  assert.equal(again.documents[0].recovery, undefined);
+  assert.equal(Workspace.fromJSON(again).canUndo, false);
+});
+
+test('a later edit supersedes the pending recovery instead of stacking it', () => {
+  const workspace = workspaceWith('station');
+  workspace.edit('Clear assembly', (draft_) => { draft_.nodes.length = 0; }, { recoverable: true });
+  workspace.edit('Set version', (draft_) => { draft_.version = '2.0.0'; });
+  const json = JSON.parse(JSON.stringify(workspace.toJSON()));
+  assert.equal(json.documents[0].recovery, undefined, 'a newer edit owns the next undo step');
+  assert.equal(Workspace.fromJSON(json).canUndo, false);
+});
+
+test('a damaged recovery is ignored without losing the document', () => {
+  const workspace = workspaceWith('station');
+  workspace.edit('Clear assembly', (draft_) => { draft_.nodes.length = 0; }, { recoverable: true });
+  const json = JSON.parse(JSON.stringify(workspace.toJSON()));
+  json.documents[0].recovery.draft = { assemblyId: 'broken' };
+  const restored = Workspace.fromJSON(json);
+  assert.ok(restored, 'the document survives a broken way back');
+  assert.equal(restored.active.draft.nodes.length, 0);
+  assert.equal(restored.canUndo, false);
+});
+
 test('unusable payloads are rejected instead of half-loaded', () => {
   assert.equal(Workspace.fromJSON(null), undefined);
   assert.equal(Workspace.fromJSON({}), undefined);
