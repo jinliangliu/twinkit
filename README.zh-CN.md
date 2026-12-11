@@ -55,6 +55,13 @@ twinkit/
 
 ## 快速开始
 
+需要 Node >= 22.18。仓库通过 `packageManager` 固定 pnpm 9.15；先启用一次 shim，
+让带版本的 `pnpm` 进入 `PATH`（也可使用 `corepack pnpm`，但根脚本内部调用的是 `pnpm`）：
+
+```bash
+corepack enable
+```
+
 ```bash
 pnpm install
 pnpm build

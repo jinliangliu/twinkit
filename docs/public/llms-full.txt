@@ -72,6 +72,14 @@ twinkit/
 
 ## Quick start
 
+Node >= 22.18 is required. The repository pins pnpm 9.15 via `packageManager`;
+enable its shim once so the versioned `pnpm` is on `PATH` (`corepack pnpm`
+works too, but the root scripts call `pnpm` internally):
+
+```bash
+corepack enable
+```
+
 ```bash
 pnpm install
 pnpm build

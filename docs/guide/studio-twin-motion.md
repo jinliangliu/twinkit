@@ -303,7 +303,7 @@ Viewer 的时间轴会出现 **Play for all / Pause all** 按钮，点它会先�
 
 ## 5. 参考实现审查：莱洛三角 FOC 的 Web BLE 控制台
 
-参考目录：`C:\Users\pc\Documents\github_repo\reuleaux-triangle-foc\trunk\tools\web_ble\static`（`index.html` / `app.js` / `scene.js` / `scope.js`）。它是一套 Web Bluetooth 上位机，**值得参考的是交互结构，不是通信协议**。
+参考实现是一套 Web Bluetooth 上位机（`index.html` / `app.js` / `scene.js` / `scope.js` 四件套，位于一个独立的莱洛三角 FOC 项目中）。**值得参考的是交互结构，不是通信协议**。
 
 ### 5.1 可以直接借鉴的设计
 

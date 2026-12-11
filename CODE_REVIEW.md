@@ -428,8 +428,41 @@ M-3 的第一版修复是错的，值得记下来：我按"`updatedAt` = 最新�
 
 顺带发现 `pg-mem` 的两个限制，已写进测试注释：`now()` 只有秒级精度；不支持 `UPDATE ... FROM` 与 `UPDATE` 表别名。前者决定了测试里必须有 1.1 s 间隔，后者决定了实现用标量子查询而不是 join。
 
+### 第四梯队修复记录（2026-12-11）
+
+动手前逐条核实了报告里的论断；两处描述与实际代码不符，因此按事实修正，而不是照描述改代码：
+
+- **M-4 的「回调随挂载次数累积」不成立**。`assembly-workspace.ts` 对 `onSelect` / `onNodePlace*` 等一律是赋值，不是 `addEventListener`；重新挂载会覆盖旧闭包。真实问题是 `viewport.element.remove()` 只摘 DOM，`AnimationLoop` 仍以 60 fps 遍历场景并提交绘制。修复：`Stage.suspend()` / `resume()` 启停循环（幂等，不销毁设备与 GLB），Assembly 卸载时 suspend、`ensureViewport` 重挂时 resume。
+- **L-7 的「转换后资产在 `open_assembly` 里报 missing-asset」不成立**。`twinkit_convert_step` 调用 `workspace.registerAssetFile()`，后者经 `registerAssetDocument()` 立即写入 `this.assets`；`openAssembly` 用 `this.listAssets()` 构建 runtime，因此无需 `reload()`。`reload()` 仍是死代码，但**不应**在转换后调用：它会重建索引并清空 `warnings` / 保留 sessions 的旧快照，反而可能让刚注册的资产与已打开会话不一致。
+
+本轮落地：
+
+| 编号 | 状态 | 落地内容 | 验证 |
+| --- | --- | --- | --- |
+| M-4 | ✅（修正后） | `Stage.suspend()/resume()`；Studio 卸载暂停、重挂恢复；不销毁共享视口 | 11 包 typecheck 全绿 |
+| M-5 | ✅（限定承诺） | `WorkspaceRecovery`：破坏性编辑（remove/removeMany/clearNodes）把被替换的 draft 作为 `recovery` 写入 mirror；`fromJSON` 把它 `seed` 成唯一 past 步骤，使用一次即消费。后续非破坏性编辑会清掉它，避免跨会话多撤销一步 | `workspace.test.mjs` 三个新测试 + `history.test.mjs` 的 seed 测试 |
+| L-4 | ✅ | `backoffDelay` 在求幂前封顶指数，不再靠 `Math.min` 吞掉 `Infinity` | `telemetry.test.mjs` 新增大 attempt 断言 |
+| L-5 | ✅ | `classifyView` / `handoffBlend` 拒绝非有限或 `<= 0` 的半径；viewer 的 `sceneRadius()` 对退化包围盒回退 1 m | `handoff.test.mjs` 改断言 |
+| L-6 | ✅ | Studio 视口两个中文错误改为英文；接口错误分类正则去掉 `版本` | 全仓 `apps/studio/src` 仅余一处中文代码注释 |
+| L-10 | ✅（运行时侧） | 协议层**不能**拒绝空 `nodes`（Studio 每个新文档都是空的，`fromJSON` 要用同一校验器读回）；改由 `open_assembly` 对空装配返回 `ready: false` 并给 warning | `server.test.mjs` 新测试 |
+| L-12 | ✅ | `friendlyError` 对 `repoRoot`、Windows 绝对路径与 Unix home 路径脱敏，保留文件名 | `convert-http.test.mjs` 新测试 |
+
+**验证**：11 包 typecheck 全绿；构建全绿（viewer 因沙箱批量删除保护，用 `--emptyOutDir=false` 构建）；全量 **585/585** 测试通过（比上一轮 +5）。
+
+### 第五梯队修复记录（2026-12-11，续）
+
+| 编号 | 状态 | 落地内容 | 验证 |
+| --- | --- | --- | --- |
+| L-1 | ✅ | `MessageAssembler` 按 RFC 6455 重组 continuation 帧；控制帧可插入分片中间、不可被分片；拒绝孤立 continuation / 分片被打断 / 保留 opcode / 超长控制帧 | `ws-server.test.mjs` 新增 3 项 |
+| L-9 | ✅ | `DraftHistory.recordOwned()` 接收已分离的快照，撤销不再二次克隆；可恢复编辑仍单独克隆一份给 mirror | `history.test.mjs` 新增 1 项；基准 1000 节点 13.54 → 9.02 ms/edit（约 -33%） |
+| L-11 | ✅ | 非空库也有常驻 `⚠ N library issues — review` 入口；报告用原生 popover，含 Close、二级折叠详情与「Copy rebuild command」；启动时 Assets 页不再弹冗余 toast | 新 `asset-issues.browser.mjs` 4/4；9 轮固定截图 + 独立盲测，记录见 `.workbuddy/viewer-qa/asset-issues-QA.md` |
+| M-2 | ✅ | README 中英双份 Quick start 补 `corepack enable`，说明根脚本内部调用 `pnpm` | `llms:check` 重建通过 |
+| L-7 | ✅（澄清） | `TwinWorkspace.reload()` 保留，补 JSDoc 明确「转换路径已即时索引，不要在转换后调用」 | 纯文档 |
+
+L-11 的 UI 盲测共 9 轮：从 1 Blocker 收敛到本轮引入项无 Blocker；持续被指出的卡片 Remove 作用域、名称截断、次级文字对比度属既有 Studio 全局问题，不计入本项。第 1 轮「被拒资产仍可 Add」为误判——被拒的是注入的 `broken_asset`，按设计不进 catalog，右侧可 Add 的是另一件健康资产。
+
 ### 仍未处理（明确保留）
 
-- **M-4 / M-5**：Studio 视口生命周期、撤销栈持久化。需要浏览器验证，单独一轮。
-- **L-1…L-12**：按报告中的优先级保留；其中 L-7（MCP 转换后不 `reload()`）值得在下一轮顺手修掉。
-- **M-2**：`corepack enable` 属文档事项，未改代码。
+- **L-2**：Postgres `list()` N+1 属实。基准：20 个装配触发 **61 条查询（3.0/装配）**、47.79 ms（pg-mem）。修复需把 `activeVersionOf` 与 counts 合成单条 JOIN/LATERAL，并在**真实 Postgres** 上验证（pg-mem 自定义 `jsonb_array_length` 会掩盖差异）。本轮不动协议存储层。
+- **L-3**：`findNodesByBinding` 每次 `scene.filter` + `constraints.some`，`poseJointWithConstraint` 每次分配临时数组。索引化要改 `TwinRuntime` 的公开缓存失效语义（scene 可变），风险高于收益；需要真实高帧遥测基准后再决定。
+- 第四梯队遗留的 M-2 / L-7 已在上表关闭；其余 Low 项无残留。

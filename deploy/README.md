@@ -15,14 +15,15 @@ Both share `nginx/twinkit-api.conf`: the registry, conversion-queue and
 read-only-Twin rules live in one included file, so the two modes cannot diverge
 in how the API is exposed. Pick one per host; they would collide on 8790/8791.
 
-The live instance built from this folder:
+The live instance built from this folder (replace `<host>` with the address or
+domain of your deployment):
 
 | URL | What |
 | --- | --- |
-| `http://101.91.202.217/twinkit/` | Studio — author, snap, publish |
-| `http://101.91.202.217/twinkit/viewer/` | Viewer — follows the twin over SSE |
-| `http://101.91.202.217/twinkit/api/registry/` | Registry API; when configured, its token protects reads and writes. Do not send credentials over public HTTP. |
-| `http://101.91.202.217/twinkit/api/twin/` | Reference nginx ingress for Twin reads: `/definition`, `/state`, `/events` and assets |
+| `http://<host>/twinkit/` | Studio — author, snap, publish |
+| `http://<host>/twinkit/viewer/` | Viewer — follows the twin over SSE |
+| `http://<host>/twinkit/api/registry/` | Registry API; when configured, its token protects reads and writes. Do not send credentials over public HTTP. |
+| `http://<host>/twinkit/api/twin/` | Reference nginx ingress for Twin reads: `/definition`, `/state`, `/events` and assets |
 | `/twinkit/api/convert/` | Optional CAD conversion queue; requires a separate Node service on `127.0.0.1:8793` with the repo and `step2glb` installed |
 
 ## Isolation first
@@ -31,9 +32,9 @@ The host already runs a catch-all site on port 80 with its own Basic Auth, a
 MySQL, two Postgres instances, RabbitMQ, Redis and several Python services.
 Nothing here edits or restarts any of them:
 
-- **A `server_name` of its own.** The nginx block matches the bare IP only, so
-  `/twinkit/` is served by this block while every other host keeps its
-  `default_server` behaviour. Verified: `Host: 101.91.202.217` → 200,
+- **A `server_name` of its own.** The nginx block matches the deployment address
+  only, so `/twinkit/` is served by this block while every other host keeps its
+  `default_server` behaviour. Verified on the live host: its own address → 200,
   `Host: example.com` → the platform's 401.
 - **Its own database container.** `twinkit-postgres` on `127.0.0.1:5434` with its
   own volume; the existing Postgres on 5432/5433 belongs to other projects.
