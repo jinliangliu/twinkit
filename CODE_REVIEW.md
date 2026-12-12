@@ -461,8 +461,19 @@ M-3 的第一版修复是错的，值得记下来：我按"`updatedAt` = 最新�
 
 L-11 的 UI 盲测共 9 轮：从 1 Blocker 收敛到本轮引入项无 Blocker；持续被指出的卡片 Remove 作用域、名称截断、次级文字对比度属既有 Studio 全局问题，不计入本项。第 1 轮「被拒资产仍可 Add」为误判——被拒的是注入的 `broken_asset`，按设计不进 catalog，右侧可 Add 的是另一件健康资产。
 
+### 第六梯队修复记录（2026-12-12）
+
+用户指定"收口 L-2 查询优化"后单独推进。本机无 `psql`/`docker`、127.0.0.1:5434 连接被拒，因此按"能验证的验证、不能验证的如实标注"执行。
+
+| 编号 | 状态 | 落地内容 | 验证 |
+| --- | --- | --- | --- |
+| L-2 | ✅（结构）/ ⚠（性能） | `PostgresRegistryStore.list()` 从 1+3N 条查询合并为**单条** `JOIN assembly_versions … GROUP BY`：每装配返回 versions/seqs/node_counts/published_ats 四个数组，active version 解析、脏指针回退、updatedAt 口径与排序全部在 JS 中完成，与 memory 参考实现逐场景对齐。未用 LATERAL/窗口函数（pg-mem 不支持），改用任何支持 `array_agg` 的引擎都能跑的写法 | 新增 3 测试：`postgres.test.mjs` 用记录型 Queryable 断言**任意目录规模下只发 1 条语句**；N=20 规模断言 active 指针与最早版本两条解析路径的 nodeCount；updatedAt 与排序口径。**查询次数 61 → 1（N=20，与引擎无关的结构性收益）**；性能毫秒数需在真实 Postgres 上重测，本轮未验证 |
+| L-2 附带 | ✅ | 独立评审核出 latent drift：`assemblies.updated_at` 只在首版发布时写入，而 publish 从不设置指针，导致第二版（等待激活）发布后 active 仍 v1、列值却是 v2 的时间——列表里旧生效文档看起来被更新。`list()` 改为取**生效版本自身的 published_at** 作为 updatedAt（与 memory 一致），并按它排序 | 新测试断言"等待中的 v2 不得让 v1 升到列表顶部"；独立评审两轮（首轮 2 Major + 1 Minor，修复后复审 A–G 全场景一致） |
+
+关键工程判断：不迁就 pg-mem 的类型推断缺陷（`jsonb_array_length` 在 `array_agg(…)[1]` 上被误判为 integer）而扭曲 SQL；把聚合保持在每行上（`array_agg(jsonb_array_length(definition->'nodes'))`），使同一条语句在 pg-mem 与真实 Postgres 都可执行，语义判定交给 JS。
+
 ### 仍未处理（明确保留）
 
-- **L-2**：Postgres `list()` N+1 属实。基准：20 个装配触发 **61 条查询（3.0/装配）**、47.79 ms（pg-mem）。修复需把 `activeVersionOf` 与 counts 合成单条 JOIN/LATERAL，并在**真实 Postgres** 上验证（pg-mem 自定义 `jsonb_array_length` 会掩盖差异）。本轮不动协议存储层。
+- **L-2 性能基准**：查询次数已结构性消除，但 47.79 ms 的真实耗时对比需在**真实 Postgres** 上重测（本机无 psql/docker/5434），本轮未验证；pg-mem 不能作为基准（自定义 `jsonb_array_length` 掩盖差异）。
 - **L-3**：`findNodesByBinding` 每次 `scene.filter` + `constraints.some`，`poseJointWithConstraint` 每次分配临时数组。索引化要改 `TwinRuntime` 的公开缓存失效语义（scene 可变），风险高于收益；需要真实高帧遥测基准后再决定。
 - 第四梯队遗留的 M-2 / L-7 已在上表关闭；其余 Low 项无残留。

@@ -42,6 +42,17 @@ interface VersionRow extends QueryResultRow {
   published_at: Date | string;
 }
 
+/** One row per assembly from the single-statement `list()` query below. */
+interface SummaryRow extends QueryResultRow {
+  assembly_id: string;
+  active_version: string | null;
+  versions: string[];
+  seqs: Array<string | number>;
+  node_counts: Array<string | number | null>;
+  published_ats: Array<Date | string>;
+  version_count: string | number;
+}
+
 const iso = (value: Date | string): string => (value instanceof Date ? value.toISOString() : new Date(value).toISOString());
 
 /** Postgres unique-violation, thrown when a version is republished. */
@@ -101,33 +112,63 @@ export class PostgresRegistryStore implements RegistryStore {
     return this.record(definition.assemblyId, inserted, activeVersion);
   }
 
+  /**
+   * One statement for the whole catalogue: the old loop issued 1 + 3N queries
+   * (all assemblies, then pointer + count per assembly) — 61 round trips for
+   * 20 assemblies. Here each assembly arrives with its versions, sequence
+   * numbers, per-version node counts and publish times in a single pass; the
+   * active version is resolved in JS, exactly as `MemoryRegistryStore.list()`
+   * does (the reference implementation). All ordering is by seq/published_at
+   * in JS — no ordered aggregates — so the query runs on any engine that
+   * supports `array_agg`, including pg-mem.
+   *
+   * `updatedAt` is the *live version's* published_at, not
+   * `assemblies.updated_at`: that column is only touched by the first publish
+   * and by activate, so a waiting version would otherwise make a stale live
+   * document look freshly updated. The memory store reports the same value.
+   *
+   * An assembly with no versions is excluded by the INNER JOIN, which is the
+   * same as the old `if (!activeVersion) continue`.
+   */
   async list(): Promise<AssemblySummary[]> {
-    const assemblies = await this.db.query<AssemblyRow>(
-      'SELECT assembly_id, active_version, updated_at FROM assemblies ORDER BY updated_at DESC',
+    const result = await this.db.query<SummaryRow>(
+      `SELECT a.assembly_id, a.active_version,
+              array_agg(v.version) AS versions,
+              array_agg(v.seq) AS seqs,
+              array_agg(jsonb_array_length(v.definition->'nodes')) AS node_counts,
+              array_agg(v.published_at) AS published_ats,
+              count(*) AS version_count
+         FROM assemblies a
+         JOIN assembly_versions v ON v.assembly_id = a.assembly_id
+        GROUP BY a.assembly_id, a.active_version`,
     );
 
-    const summaries: AssemblySummary[] = [];
-    for (const row of assemblies.rows) {
-      const activeVersion = await this.activeVersionOf(row.assembly_id);
-      if (!activeVersion) continue; // an assembly with no versions is not published yet
+    const summaries = result.rows.map((row) => {
+      const versions = row.versions.map((version, index) => ({
+        version,
+        seq: Number(row.seqs[index]),
+        nodeCount: Number(row.node_counts[index] ?? 0),
+        publishedAt: iso(row.published_ats[index]!),
+      }));
+      const earliest = versions.reduce((a, b) => (b.seq < a.seq ? b : a));
+      const latest = versions.reduce((a, b) => (b.seq > a.seq ? b : a));
+      // The live version: the explicit pointer, else the earliest published
+      // one. A stale pointer falls back to the *last* published version —
+      // `versions.find(...) ?? versions.at(-1)` in the memory store.
+      const active = row.active_version
+        ? (versions.find((item) => item.version === row.active_version) ?? latest)
+        : earliest;
 
-      const counts = await this.db.query<{ version_count: string | number; node_count: string | number | null }>(
-        `SELECT (SELECT count(*) FROM assembly_versions WHERE assembly_id = $1) AS version_count,
-                (SELECT jsonb_array_length(definition->'nodes')
-                   FROM assembly_versions WHERE assembly_id = $1 AND version = $2) AS node_count`,
-        [row.assembly_id, activeVersion],
-      );
-      const count = counts.rows[0];
-
-      summaries.push({
+      return {
         assemblyId: row.assembly_id,
-        activeVersion,
-        versionCount: Number(count?.version_count ?? 0),
-        nodeCount: Number(count?.node_count ?? 0),
-        updatedAt: iso(row.updated_at),
-      });
-    }
-    return summaries;
+        activeVersion: active.version,
+        versionCount: Number(row.version_count),
+        nodeCount: active.nodeCount,
+        updatedAt: active.publishedAt,
+      };
+    });
+
+    return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   async versions(assemblyId: string): Promise<VersionSummary[]> {
