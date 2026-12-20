@@ -19,6 +19,7 @@ the same operations to agents. Nothing in this project commands equipment.
 - [Agent access (MCP)](/guide/mcp): What the MCP server does and the loop an agent runs
 - [MCP tool reference](/guide/mcp-tools): Every MCP tool, parameter and annotation
 - [Architecture](/guide/architecture): Package boundaries and rendering model
+- [管内介质流动回放方案（Flow Replay）](/guide/flow-replay-plan): Review-stage plan for replaying simulated in-pipe flow
 
 ## Also useful
 
