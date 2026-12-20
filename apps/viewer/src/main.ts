@@ -29,6 +29,7 @@ import { ViewerScene } from './scene';
 import { SubViewShell } from './subview-shell';
 import { CardLayer } from './card-layer';
 import { ViewerTree } from './tree';
+import { mountFlowOverlay } from './flow-overlay';
 
 import './styles.css';
 
@@ -245,7 +246,13 @@ async function main(): Promise<void> {
 
   // The rail owns the section / explode reporting; the cube follows the camera.
   rail.follow(scene);
-  scene.onCameraChange = (camera) => cube.update(camera.yaw, camera.pitch);
+  let flowRedraw: (() => void) | undefined;
+  scene.onCameraChange = (camera) => {
+    cube.update(camera.yaw, camera.pitch);
+    // The replay ramp is drawn in screen space; orbiting must reproject it
+    // instead of leaving the last camera's line behind.
+    flowRedraw?.();
+  };
 
   // ------------------------------------------------------------- macro view
   // The site comes from the twin, never from the document. Without it there is
@@ -601,6 +608,13 @@ async function main(): Promise<void> {
     counter.title = `${pose.joints.length} nodes · telemetry ${pose.telemetryStatus} · ${pose.frames} frames`;
   }
 
+  // Optional offline flow replay. `?flow=<url>` points at a directory with
+  // flow-network.json + flow-series.bin. No parameter: nothing is mounted,
+  // so the viewer's default read-only path is byte-for-byte unchanged.
+  const flowBase = params.get('flow');
+  let disposeFlow: (() => void) | undefined;
+  let flowGeneration = 0;
+
   const sync = new SceneSync({
     load: fetchScene,
     async prepare(snapshot) {
@@ -630,6 +644,28 @@ async function main(): Promise<void> {
       const empty = candidate.definition.nodes.length === 0;
       hint.hidden = rail.element.hidden = cube.element.hidden = empty;
       rail.render();
+
+      // Bind the overlay to the scene that was just committed. A new version
+      // gets a fresh overlay; a stale one is removed before the next load.
+      disposeFlow?.();
+      disposeFlow = undefined;
+      flowRedraw = undefined;
+      const generation = ++flowGeneration;
+      if (flowBase && !empty) {
+        void mountFlowOverlay(stage, scene, {
+          base: new URL(flowBase, window.location.href).href.replace(/\/+$/, ''),
+          document: {
+            version: candidate.definition.version,
+            nodeIds: new Set(candidate.definition.nodes.map((node) => node.id)),
+          },
+          onReady: (redraw) => { if (generation === flowGeneration) flowRedraw = redraw; },
+        }).then((dispose) => {
+          // A later scene commit superseded this one while the fetch was in
+          // flight; drop the late overlay instead of showing the wrong version.
+          if (generation !== flowGeneration) dispose();
+          else disposeFlow = dispose;
+        });
+      }
     },
     discard: (candidate) => candidate.discard(),
     apply,

@@ -1473,3 +1473,231 @@ body {
     transition: none;
   }
 }
+
+/* ----------------------------------------------------- flow replay overlay */
+/* A read-only proxy over an offline simulation. It never edits the document
+   and never contacts a device; it sits above the canvas but below the tool
+   rail so Section and Explode stay reachable. */
+.flow-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  font: 12px/1.5 var(--font-sans, system-ui, sans-serif);
+  color: #e6edf3;
+}
+.flow-overlay[hidden] { display: none; }
+.flow-overlay-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.flow-overlay-controls {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  border: 1px solid rgba(127, 158, 168, 0.35);
+  border-radius: 8px;
+  background: rgba(12, 16, 20, 0.9);
+  pointer-events: auto;
+}
+.flow-overlay-play {
+  min-width: 34px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid rgba(79, 209, 197, 0.55);
+  border-radius: 5px;
+  background: transparent;
+  color: #7ae0d5;
+  font-size: 12px;
+  cursor: pointer;
+}
+.flow-overlay-play:disabled { opacity: 0.45; cursor: default; }
+.flow-overlay-timeline {
+  --slider-fill-color: #4fd1c5;
+  flex: 1 1 auto;
+  min-width: 80px;
+  margin: 0;
+  accent-color: var(--slider-fill-color);
+  cursor: pointer;
+}
+/* Keep the native control; only add a visible, high-contrast focus ring. */
+.flow-overlay-timeline:focus-visible {
+  outline: 2px solid var(--slider-fill-color);
+  outline-offset: 4px;
+}
+.flow-overlay-timeline:disabled { opacity: 0.45; cursor: default; }
+.flow-overlay-time {
+  min-width: 92px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.flow-overlay-legend {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.flow-legend-swatch {
+  width: 76px;
+  height: 8px;
+  border-radius: 4px;
+  background: linear-gradient(to right, hsl(240 85% 55%), hsl(180 85% 55%), hsl(120 85% 55%), hsl(60 85% 55%), hsl(0 85% 55%));
+}
+.flow-overlay-readings {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid rgba(127, 158, 168, 0.35);
+  border-radius: 6px;
+  background: rgba(12, 16, 20, 0.9);
+  pointer-events: auto;
+}
+.flow-reading { display: flex; justify-content: space-between; gap: 18px; }
+.flow-reading-name { color: #9fb2b8; }
+.flow-reading-value { font-variant-numeric: tabular-nums; color: #7ae0d5; }
+.flow-overlay-note {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  max-width: 260px;
+  padding: 6px 9px;
+  border-radius: 5px;
+  background: rgba(12, 16, 20, 0.88);
+  color: #c8d3d6;
+  font-size: 11px;
+  text-align: right;
+}
+.flow-overlay-note.is-error {
+  border-left: 3px solid #ff8080;
+  color: #ffc9c9;
+  text-align: left;
+}
+
+.flow-legend-title { color: #9fb2b8; font-size: 11px; }
+.flow-overlay-error {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(420px, 70vw);
+  padding: 16px 18px;
+  border: 1px solid #ff8080;
+  border-radius: 10px;
+  background: rgba(18, 12, 12, 0.96);
+  color: #ffd9d9;
+  pointer-events: auto;
+}
+.flow-overlay-error[hidden] { display: none; }
+.flow-overlay-error-text { font-size: 13px; line-height: 1.6; }
+.flow-overlay-error-detail { margin-top: 10px; font-size: 11px; color: #d8a8a8; }
+.flow-overlay-error-detail summary { cursor: pointer; }
+.flow-overlay-error-detail pre {
+  margin: 8px 0 0;
+  padding: 8px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.4);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: 11px/1.5 var(--font-mono, monospace);
+}
+.flow-overlay-retry {
+  display: block;
+  margin-top: 12px;
+  padding: 6px 14px;
+  border: 1px solid #ff8080;
+  border-radius: 5px;
+  background: transparent;
+  color: #ffd9d9;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* Second QA round: legend gets its own row so a long timeline cannot squeeze
+   the range swatch down to a single unreadable colour chip. */
+.flow-overlay-controls { flex-direction: column; align-items: stretch; gap: 8px; }
+.flow-overlay-timeline-bar { display: flex; align-items: center; gap: 12px; }
+.flow-overlay-legend { justify-content: flex-end; white-space: nowrap; }
+.flow-overlay-legend .flow-legend-swatch { flex: 0 0 96px; width: 96px; }
+.flow-overlay-note {
+  font-size: 12px;
+  font-weight: 500;
+  color: #f0f6f7;
+  border: 1px solid rgba(127, 158, 168, 0.4);
+}
+.flow-overlay-error-actions { display: flex; gap: 8px; margin-top: 12px; }
+.flow-overlay-error-dismiss { border-color: rgba(255, 216, 216, 0.5); color: #ffd9d9; }
+
+/* Third QA round: the cube occupies bottom-right, so the legend leads from
+   the left instead of ending underneath it. */
+.flow-overlay-legend-row { display: flex; justify-content: flex-start; }
+.flow-overlay-legend { justify-content: flex-start; }
+
+/* Globe mode replaces the assembly canvas; a screen-space flow ramp drawn
+   from the old camera would otherwise float over the planet. */
+.stage.is-macro .flow-overlay { display: none; }
+
+/* Fourth QA round: readings follow their sampled point on the pipe instead
+   of floating in a corner disconnected from the colour ramp. */
+.flow-overlay-readings { inset: 0; padding: 0; border: 0; background: transparent; pointer-events: none; }
+.flow-reading.is-anchored {
+  position: absolute;
+  transform: translate(0, -100%);
+  padding: 3px 7px;
+  border: 1px solid rgba(127, 158, 168, 0.5);
+  border-radius: 4px;
+  background: rgba(12, 16, 20, 0.92);
+  white-space: nowrap;
+  font-size: 11px;
+}
+.flow-reading.is-anchored::before {
+  content: '';
+  position: absolute;
+  left: -11px;
+  bottom: 50%;
+  width: 10px;
+  border-top: 1px solid rgba(127, 158, 168, 0.7);
+}
+
+/* L1 arrows: a second legend row for speed, shown only when the network
+   declares a velocity group. Length and colour both encode speed. */
+.flow-overlay-legend-row { gap: 18px; flex-wrap: wrap; }
+.flow-speed-legend[hidden] { display: none; }
+
+/* Speed arrows are amber (brightness = speed) so they never collide with the
+   pressure rainbow; the speed legend swatch must match that ramp. */
+.flow-speed-legend .flow-legend-swatch {
+  background: linear-gradient(to right, hsl(42 95% 45%), hsl(42 95% 80%));
+}
+
+/* P3 QA: leave the orientation cube (right 14px, ~108px wide) its own corner;
+   the controls bar must not run underneath it. */
+.flow-overlay-controls { right: 134px; }
+
+/* P3 QA round 2: speed arrows are violet (outside the pressure hue span),
+   avoiding the yellow/orange collision at the high-pressure end. */
+.flow-speed-legend .flow-legend-swatch {
+  background: linear-gradient(to right, hsl(275 88% 42%), hsl(275 88% 78%));
+}
+
+/* Final QA polish: a title on the error card, and enough width that the
+   disclaimer stays on one line instead of orphaning "measured". */
+.flow-overlay-error-title {
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #ffd9d9;
+}
+.flow-overlay-note { max-width: 340px; }

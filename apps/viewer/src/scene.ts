@@ -70,6 +70,16 @@ export class ViewerScene extends Stage {
     };
   }
 
+  /**
+   * Project a world point into CSS pixels of this stage's canvas, for
+   * screen-space overlays that must follow the camera. `undefined` when the
+   * point is behind the eye or no frame has been drawn yet.
+   */
+  projectPoint(point: Vec3): { x: number; y: number } | undefined {
+    const view = this.overlayView();
+    return view ? this.project(view, point) : undefined;
+  }
+
   /** Apply a full pose snapshot, including a reset to authored transforms after restart. */
   applyPose(joints: readonly { nodeId: string; localMatrix?: number[] }[]): void {
     const next = new Set<string>();
