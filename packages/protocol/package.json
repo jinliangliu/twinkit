@@ -12,7 +12,8 @@
       "import": "./dist/index.js"
     },
     "./schemas/assembly-definition.schema.json": "./schemas/assembly-definition.schema.json",
-    "./schemas/asset-manifest.schema.json": "./schemas/asset-manifest.schema.json"
+    "./schemas/asset-manifest.schema.json": "./schemas/asset-manifest.schema.json",
+    "./schemas/flow-network.schema.json": "./schemas/flow-network.schema.json"
   },
   "files": [
     "dist",

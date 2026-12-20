@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/jinliangliu/twinkit/blob/main/packages/protocol/schemas/flow-network.schema.json",
+  "title": "TwinKit Flow Network",
+  "description": "Read-only flow-replay overlay keyed by assemblyId. Not part of Assembly_Definition.json. Positions in metres, right-handed Y-up.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "assemblyId", "definitionVersion", "sampleOffsets", "channels", "paths", "devices"],
+  "properties": {
+    "schema": { "const": "twinkit.flow-network.v1" },
+    "assemblyId": { "type": "string", "minLength": 1 },
+    "definitionVersion": { "type": "string", "minLength": 1 },
+    "sampleOffsets": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "number" }
+    },
+    "channels": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "kind", "unit"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "kind": { "enum": ["pressure", "flowRate", "temperature", "velocity"] },
+          "unit": { "type": "string", "minLength": 1 },
+          "vector": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["group", "component"],
+            "properties": {
+              "group": { "type": "string", "minLength": 1 },
+              "component": { "enum": ["x", "y", "z"] }
+            }
+          }
+        }
+      }
+    },
+    "paths": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "nodeIds", "axis", "innerRadius"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "nodeIds": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "axis": {
+            "type": "array",
+            "minItems": 2,
+            "items": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": { "type": "number" }
+            }
+          },
+          "innerRadius": { "type": "number", "exclusiveMinimum": 0 },
+          "medium": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "devices": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "nodeId", "kind", "channel"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "nodeId": { "type": "string", "minLength": 1 },
+          "kind": { "enum": ["meter", "regulator"] },
+          "channel": { "type": "string", "minLength": 1 },
+          "unit": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

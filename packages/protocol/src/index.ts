@@ -21,6 +21,60 @@ export {
   ASSEMBLY_TRANSFORM_KEYS,
 } from './validate.js';
 
+export type {
+  FlowVec3,
+  FlowPath,
+  FlowDevice,
+  FlowChannel,
+  FlowNetwork,
+  FlowSeriesHeader,
+  FlowSeries,
+  FlowValidationOptions,
+  FlowDocumentContext,
+} from './flow.js';
+export {
+  FLOW_SERIES_MAGIC,
+  FLOW_SERIES_HEADER_BYTES,
+  FLOW_ROOT_KEYS,
+  FLOW_PATH_KEYS,
+  FLOW_DEVICE_KEYS,
+  FLOW_CHANNEL_KEYS,
+  FLOW_VECTOR_KEYS,
+  validateFlowNetwork,
+  isFlowNetwork,
+  parseFlowNetwork,
+  parseFlowNetworkForDocument,
+  readFlowSeriesHeader,
+  parseFlowSeries,
+} from './flow.js';
+
+export type { ChannelRow, FlowReading } from './flow-replay.js';
+export {
+  frameIndexAt,
+  sampleValue,
+  sampleRow,
+  deviceSampleIndex,
+  deviceReading,
+  channelRange,
+} from './flow-replay.js';
+
+export type { VelocityChannels, FlowArrow, LayoutArrowOptions } from './flow-arrows.js';
+export {
+  velocityChannels,
+  speedRange,
+  layoutFlowArrows,
+  arrowRadialExtent,
+} from './flow-arrows.js';
+
+export type { FlowParticle, ParticleLayoutOptions } from './flow-particles.js';
+export {
+  pathArcLengths,
+  pointAtArc,
+  meanSpeedAt,
+  flowPhaseAt,
+  layoutParticles,
+} from './flow-particles.js';
+
 export type Vec3 = [number, number, number];
 export type Quat = [number, number, number, number];
 
