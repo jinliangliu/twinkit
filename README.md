@@ -6,7 +6,7 @@
 
 TwinKit is an Apache-2.0 open-source toolkit for building industrial digital twins. It turns CAD-derived assets into semantically assembled, data-driven 3D scenes, and connects macro GIS views with micro equipment views through one versioned definition file.
 
-[Architecture](./ARCHITECTURE.md) · [中文说明](./README.zh-CN.md) · [Studio](./apps/studio/README.md) · [MCP server](./packages/mcp/README.md) · [Live telemetry](./docs/guide/telemetry.md) · [Assembly example](./examples/valve-assembly/Assembly_Definition.json) · [Joint animation smoke test](./examples/joint-animation/README.md) · [Lessons](./LESSONS.md)
+[Live site](https://jinliangliu.github.io/twinkit/) · [Online docs](https://jinliangliu.github.io/twinkit/docs/) · [Architecture](./ARCHITECTURE.md) · [中文说明](./README.zh-CN.md) · [Studio](./apps/studio/README.md) · [MCP server](./packages/mcp/README.md) · [Live telemetry](./docs/guide/telemetry.md) · [Assembly example](./examples/valve-assembly/Assembly_Definition.json) · [Joint animation smoke test](./examples/joint-animation/README.md) · [Lessons](./LESSONS.md)
 
 ## The problem it solves
 
@@ -23,12 +23,12 @@ flowchart LR
     A[Asset Pipeline<br/>STEP -> glTF] --> B[Studio<br/>assemble + bind]
     B -->|Assembly_Definition.json| C[Publish<br/>version + store]
     C --> D[Runtime<br/>render + telemetry]
-    D -->|authorized command| E[Business Backend<br/>auth + validation]
+    D -->|control.request| E[Business Backend<br/>auth + validation]
     E --> F[Industrial Gateway<br/>OPC UA]
     F --> D
 ```
 
-1. **Asset pipeline** — parse STEP, extract the assembly tree, triangulate, then compress with Draco/KTX2. Connection sockets can be authored in the manifest; automatic extraction needs a CAD kernel.
+1. **Asset pipeline** — parse STEP, extract the assembly tree, triangulate, then compress with Draco. Connection sockets can be authored in the manifest; automatic extraction needs a CAD kernel.
 2. **Studio** — place parts in the browser, configure joint constraints and signal bindings. Placement is numeric or by dragging the selected part on a horizontal plane; snapping to a socket pair also aligns the plug to the port axis.
 3. **Publishing** — emit and version only the assembly definition. Binary assets are referenced, never regenerated.
 4. **Runtime** — load the definition and assets, drive joints from telemetry, and send user actions through a guarded backend.
@@ -115,7 +115,7 @@ Verified in headless Chromium against the production build: a real WebSocket fee
 | --- | --- | --- |
 | `@twinkit/protocol` | Assembly definition and asset manifest contracts, guards, telemetry/command payloads | Schema + `parseAssemblyDefinition` / `parseAssetManifest` available |
 | `@twinkit/core` | Scene graph, constraint math, asset binding, presentation maths (explode, section, clip space) | Graph helpers, `resolveAssets`, bounds, `JointController` and the shared presentation helpers available |
-| `@twinkit/runtime` | Definition + asset loading, data binding, GIS/micro camera handoff | Validated loading, asset resolution, `poseNode`, `TelemetryLink` over WebSocket and a guarded control transport available; GIS pending |
+| `@twinkit/runtime` | Definition + asset loading, data binding, GIS/micro camera handoff | Validated loading, asset resolution, `poseNode`, `TelemetryLink` over WebSocket, a guarded control transport and the GIS / micro camera handoff available |
 | `@twinkit/registry` | Published versions, one active per assembly | Memory and PostgreSQL stores, HTTP API, rollback as a pointer move |
 | `@twinkit/authoring` | Design-time draft model: catalog, world-preserving reparenting, publish preflight | Draft, catalog, history, documents, preflight and versioning available |
 | `@twinkit/mcp` | Model Context Protocol server: workspace inspection, validation, joint and telemetry simulation | 12 tools, 6 resources, 2 prompts over stdio or Streamable HTTP |

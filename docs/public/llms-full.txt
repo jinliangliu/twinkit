@@ -17,7 +17,7 @@ Every guide in reading order, followed by the generated MCP tool reference.
 
 TwinKit is an Apache-2.0 open-source toolkit for building industrial digital twins. It turns CAD-derived assets into semantically assembled, data-driven 3D scenes, and connects macro GIS views with micro equipment views through one versioned definition file.
 
-[Architecture](./ARCHITECTURE.md) · [中文说明](./README.zh-CN.md) · [Studio](./apps/studio/README.md) · [MCP server](./packages/mcp/README.md) · [Live telemetry](./docs/guide/telemetry.md) · [Assembly example](./examples/valve-assembly/Assembly_Definition.json) · [Joint animation smoke test](./examples/joint-animation/README.md) · [Lessons](./LESSONS.md)
+[Live site](https://jinliangliu.github.io/twinkit/) · [Online docs](https://jinliangliu.github.io/twinkit/docs/) · [Architecture](https://github.com/jinliangliu/twinkit/blob/main/ARCHITECTURE.md) · [中文说明](https://github.com/jinliangliu/twinkit/blob/main/README.zh-CN.md) · [Studio](https://github.com/jinliangliu/twinkit/blob/main/apps/studio/README.md) · [MCP server](https://github.com/jinliangliu/twinkit/blob/main/packages/mcp/README.md) · [Live telemetry](https://github.com/jinliangliu/twinkit/blob/main/docs/guide/telemetry.md) · [Assembly example](https://github.com/jinliangliu/twinkit/blob/main/examples/valve-assembly/Assembly_Definition.json) · [Joint animation smoke test](https://github.com/jinliangliu/twinkit/blob/main/examples/joint-animation/README.md) · [Lessons](https://github.com/jinliangliu/twinkit/blob/main/LESSONS.md)
 
 ## The problem it solves
 
@@ -34,12 +34,12 @@ flowchart LR
     A[Asset Pipeline<br/>STEP -> glTF] --> B[Studio<br/>assemble + bind]
     B -->|Assembly_Definition.json| C[Publish<br/>version + store]
     C --> D[Runtime<br/>render + telemetry]
-    D -->|authorized command| E[Business Backend<br/>auth + validation]
+    D -->|control.request| E[Business Backend<br/>auth + validation]
     E --> F[Industrial Gateway<br/>OPC UA]
     F --> D
 ```
 
-1. **Asset pipeline** — parse STEP, extract the assembly tree, triangulate, then compress with Draco/KTX2. Connection sockets can be authored in the manifest; automatic extraction needs a CAD kernel.
+1. **Asset pipeline** — parse STEP, extract the assembly tree, triangulate, then compress with Draco. Connection sockets can be authored in the manifest; automatic extraction needs a CAD kernel.
 2. **Studio** — place parts in the browser, configure joint constraints and signal bindings. Placement is numeric or by dragging the selected part on a horizontal plane; snapping to a socket pair also aligns the plug to the port axis.
 3. **Publishing** — emit and version only the assembly definition. Binary assets are referenced, never regenerated.
 4. **Runtime** — load the definition and assets, drive joints from telemetry, and send user actions through a guarded backend.
@@ -112,13 +112,13 @@ pnpm viewer                       # http://127.0.0.1:5182
 ```
 
 A working deployment — two systemd units, an nginx block that shares port 80 with an unrelated site,
-and an idempotent installer — is in [`deploy/`](./deploy/README.md). It documents the choices that are
+and an idempotent installer — is in [`deploy/`](https://github.com/jinliangliu/twinkit/blob/main/deploy/README.md). It documents the choices that are
 easy to get wrong (relative base, relative `glb.uri`, SSE without buffering) rather than just the
 commands.
 
-Verified on a real CAx-IF AP214 part: `sg1-c5-214.stp` 23,354 B → `model.glb` 4,128 B (1,952 triangles, −82.3%), with the STEP tree preserved in the manifest. See [asset pipeline](./docs/guide/asset-pipeline.md).
+Verified on a real CAx-IF AP214 part: `sg1-c5-214.stp` 23,354 B → `model.glb` 4,128 B (1,952 triangles, −82.3%), with the STEP tree preserved in the manifest. See [asset pipeline](https://github.com/jinliangliu/twinkit/blob/main/docs/guide/asset-pipeline.md).
 
-Verified in headless Chromium against the production build: a real WebSocket feed moved the handwheel from 16.1° to 85.7° inside 1.6 s (29/29 frames applied, 0 rejected), and killing the gateway flipped the link to `retrying` before it reconnected and resumed at 41.1°. See [live telemetry](./docs/guide/telemetry.md).
+Verified in headless Chromium against the production build: a real WebSocket feed moved the handwheel from 16.1° to 85.7° inside 1.6 s (29/29 frames applied, 0 rejected), and killing the gateway flipped the link to `retrying` before it reconnected and resumed at 41.1°. See [live telemetry](https://github.com/jinliangliu/twinkit/blob/main/docs/guide/telemetry.md).
 
 ## Packages
 
@@ -126,7 +126,7 @@ Verified in headless Chromium against the production build: a real WebSocket fee
 | --- | --- | --- |
 | `@twinkit/protocol` | Assembly definition and asset manifest contracts, guards, telemetry/command payloads | Schema + `parseAssemblyDefinition` / `parseAssetManifest` available |
 | `@twinkit/core` | Scene graph, constraint math, asset binding, presentation maths (explode, section, clip space) | Graph helpers, `resolveAssets`, bounds, `JointController` and the shared presentation helpers available |
-| `@twinkit/runtime` | Definition + asset loading, data binding, GIS/micro camera handoff | Validated loading, asset resolution, `poseNode`, `TelemetryLink` over WebSocket and a guarded control transport available; GIS pending |
+| `@twinkit/runtime` | Definition + asset loading, data binding, GIS/micro camera handoff | Validated loading, asset resolution, `poseNode`, `TelemetryLink` over WebSocket, a guarded control transport and the GIS / micro camera handoff available |
 | `@twinkit/registry` | Published versions, one active per assembly | Memory and PostgreSQL stores, HTTP API, rollback as a pointer move |
 | `@twinkit/authoring` | Design-time draft model: catalog, world-preserving reparenting, publish preflight | Draft, catalog, history, documents, preflight and versioning available |
 | `@twinkit/mcp` | Model Context Protocol server: workspace inspection, validation, joint and telemetry simulation | 12 tools, 6 resources, 2 prompts over stdio or Streamable HTTP |
@@ -167,7 +167,7 @@ The library is data: `pnpm asset part.stp` converts a STEP file into `assets/<na
 with a generated `catalog.json`, so a new asset is a command rather than a code change. Studio
 fetches those files and writes a JSON download — and, when an operator configures one, POSTs the
 document to a registry. No telemetry socket, no control path. See
-[apps/studio](./apps/studio/README.md) and the [guide](./docs/guide/studio.md).
+[apps/studio](https://github.com/jinliangliu/twinkit/blob/main/apps/studio/README.md) and the [guide](https://github.com/jinliangliu/twinkit/blob/main/docs/guide/studio.md).
 
 Verified in headless Edge against the production build: the seeded reference assembly renders, its
 2 joints and 2 bindings survive the round trip, export produces a 4-node document that re-passes
@@ -204,7 +204,7 @@ a new activation atomically — a document that fails validation leaves the runn
 renders nothing and cannot send commands to equipment: telemetry in, pose out. It also serves the
 manifests and GLBs (`--library`), so `pnpm viewer` can open it as one origin and show what the plant is
 running. `GET /health` and `GET /metrics` are deliberately unauthenticated so a stock probe and a stock
-Prometheus scrape work. See the [deployment guide](./docs/guide/deployment.md).
+Prometheus scrape work. See the [deployment guide](https://github.com/jinliangliu/twinkit/blob/main/docs/guide/deployment.md).
 
 ## Agent access (MCP)
 
@@ -236,12 +236,12 @@ unresolved bindings instead of rendering an empty scene.
 **It cannot move equipment.** There is no PLC/OPC-UA/gateway client in the package.
 `twinkit_draft_control_request` returns a payload with `transmitted: false` for a backend or human to
 approve; the `twinkit://safety` resource exposes that posture as JSON. File access is confined to the
-workspace root, including through symlinks. See [packages/mcp](./packages/mcp/README.md) and the
-[guide](./docs/guide/mcp.md).
+workspace root, including through symlinks. See [packages/mcp](https://github.com/jinliangliu/twinkit/blob/main/packages/mcp/README.md) and the
+[guide](https://github.com/jinliangliu/twinkit/blob/main/docs/guide/mcp.md).
 
 ## Asset contract
 
-Every GLB ships with an `asset.manifest.json` sidecar (schema: [`asset-manifest.schema.json`](./packages/protocol/schemas/asset-manifest.schema.json)). It records the source file hash, metres, triangle count, the STEP/glTF node tree and the world-space bounds, so the runtime can bind a definition node to a concrete mesh node and frame the camera without decoding geometry.
+Every GLB ships with an `asset.manifest.json` sidecar (schema: [`asset-manifest.schema.json`](https://github.com/jinliangliu/twinkit/blob/main/packages/protocol/schemas/asset-manifest.schema.json)). It records the source file hash, metres, triangle count, the STEP/glTF node tree and the world-space bounds, so the runtime can bind a definition node to a concrete mesh node and frame the camera without decoding geometry.
 
 An assembly node references one asset document and, when that document holds several parts, the node inside it:
 
@@ -260,7 +260,7 @@ An assembly node references one asset document and, when that document holds sev
 
 ## Assembly contract
 
-`Assembly_Definition.json` is the only contract between Studio and Runtime. It is deliberately small: node ids, asset references, transforms, constraints and signal bindings. Binary assets are referenced, never embedded. The authoritative schema is [`assembly-definition.schema.json`](./packages/protocol/schemas/assembly-definition.schema.json); the reference document is [`examples/valve-assembly/Assembly_Definition.json`](./examples/valve-assembly/Assembly_Definition.json).
+`Assembly_Definition.json` is the only contract between Studio and Runtime. It is deliberately small: node ids, asset references, transforms, constraints and signal bindings. Binary assets are referenced, never embedded. The authoritative schema is [`assembly-definition.schema.json`](https://github.com/jinliangliu/twinkit/blob/main/packages/protocol/schemas/assembly-definition.schema.json); the reference document is [`examples/valve-assembly/Assembly_Definition.json`](https://github.com/jinliangliu/twinkit/blob/main/examples/valve-assembly/Assembly_Definition.json).
 
 Both contracts are guarded at runtime: duplicate node ids, dangling `parentId`, cycles, non-metre units and malformed transforms are rejected before they reach the renderer.
 
@@ -282,7 +282,7 @@ Both contracts are guarded at runtime: duplicate node ids, dangling `parentId`, 
 
 ## License
 
-[Apache License 2.0](./LICENSE).
+[Apache License 2.0](https://github.com/jinliangliu/twinkit/blob/main/LICENSE).
 
 
 ---
@@ -334,7 +334,7 @@ pnpm convert -- -i assets/gate-valve.stp -o assets/gate-valve --asset-id lib_gat
 pnpm --filter @twinkit/example-joint-animation dev
 ```
 
-The converter writes `model.glb` and `asset.manifest.json`; see the [asset pipeline](./asset-pipeline) for flags, guarantees and measured results.
+The converter writes `model.glb` and `asset.manifest.json`; see the [asset pipeline](https://github.com/jinliangliu/twinkit/blob/main/asset-pipeline) for flags, guarantees and measured results.
 
 Start the development database:
 
@@ -348,7 +348,7 @@ deployed environment. The registry applies its schema with `pnpm registry -- --m
 
 ## Next step
 
-Read the [architecture guide](./architecture) to understand the contract before implementing a renderer or authoring tool.
+Read the [architecture guide](https://github.com/jinliangliu/twinkit/blob/main/architecture) to understand the contract before implementing a renderer or authoring tool.
 
 
 ---
@@ -357,7 +357,7 @@ Read the [architecture guide](./architecture) to understand the contract before 
 
 # Studio
 
-> 中文读者：动作编排、数字孪生互动与设备联动边界见 [Motion & control](./studio-twin-motion.md)。
+> 中文读者：动作编排、数字孪生互动与设备联动边界见 [Motion & control](https://github.com/jinliangliu/twinkit/blob/main/studio-twin-motion.md)。
 
 Studio is the design-time half of TwinKit: it produces `Assembly_Definition.json` and nothing else.
 It has no telemetry client, no gateway client and no way to command equipment.
@@ -1314,7 +1314,7 @@ resolve every asset binding, pose a joint, replay a telemetry frame.
 
 The reference for every tool, resource and flag is
 [`packages/mcp/README.md`](https://github.com/jinliangliu/twinkit/blob/main/packages/mcp/README.md).
-The [MCP tool reference](/guide/mcp-tools) is generated from the registration call the server uses,
+The [MCP tool reference](./guide/mcp-tools.html) is generated from the registration call the server uses,
 so titles, descriptions, parameters and annotations cannot drift from what an agent receives.
 This page is the short version.
 
@@ -1390,7 +1390,7 @@ This is the tool surface an agent sees: names, titles, descriptions, parameters 
 annotations, taken from the same registration call the server uses. A tool disabled with
 `--no-convert` is listed here too, marked in its description.
 
-**12 tools.** Read [Agent access (MCP)](/guide/mcp) for the workflow.
+**12 tools.** Read [Agent access (MCP)](https://github.com/jinliangliu/twinkit/blob/main/mcp.html) for the workflow.
 
 ## `twinkit_workspace_summary`
 
@@ -1823,7 +1823,7 @@ L2 的时间基准独立于渲染帧：`tSeconds` 由回放游标给出，粒子
 
 # TwinKit Architecture
 
-> This document describes the target architecture. Implementation status is tracked per package in [`README.md`](./README.md).
+> This document describes the target architecture. Implementation status is tracked per package in [`README.md`](https://github.com/jinliangliu/twinkit/blob/main/README.md).
 
 ## 1. Architectural principles
 
@@ -1839,7 +1839,7 @@ L2 的时间基准独立于渲染帧：`tSeconds` 由回放游标给出，粒子
 flowchart TB
     subgraph Design[Design time]
         STEP[STEP / CAD] --> PIPE[Asset Pipeline]
-        PIPE -->|glTF + Draco/KTX2 + sockets| LIB[Asset Library]
+        PIPE -->|glTF + Draco + sockets| LIB[Asset Library]
         LIB --> STUDIO[Studio]
         STUDIO --> DEF[Assembly_Definition.json]
     end
@@ -1964,7 +1964,7 @@ The definition is the only contract between design time and runtime. Positions u
 
 `assetNodeId` is optional and only needed when one asset document carries several parts — which is the normal case for a STEP assembly. It is resolved against the manifest's stable occurrence id first, then against the authored name, so a rename in CAD keeps working through the hash-based id.
 
-Authoritative schemas: [`assembly-definition.schema.json`](./packages/protocol/schemas/assembly-definition.schema.json), [`asset-manifest.schema.json`](./packages/protocol/schemas/asset-manifest.schema.json). TypeScript contracts: [`packages/protocol/src/index.ts`](./packages/protocol/src/index.ts).
+Authoritative schemas: [`assembly-definition.schema.json`](https://github.com/jinliangliu/twinkit/blob/main/packages/protocol/schemas/assembly-definition.schema.json), [`asset-manifest.schema.json`](https://github.com/jinliangliu/twinkit/blob/main/packages/protocol/schemas/asset-manifest.schema.json). TypeScript contracts: [`packages/protocol/src/index.ts`](https://github.com/jinliangliu/twinkit/blob/main/packages/protocol/src/index.ts).
 
 ### Runtime payloads
 

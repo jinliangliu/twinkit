@@ -18,8 +18,15 @@
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 
-/** Manifests that ship with the repo, relative to the repo root. */
-export const SHIPPED_MANIFESTS = ['examples/joint-animation/valve.asset.json'];
+/**
+ * Manifests that ship with the Studio library, relative to the repo root.
+ *
+ * The synthetic `examples/joint-animation/valve.asset.json` is a unit-test
+ * fixture only: it is a 48-triangle placeholder that does not look like real
+ * plant equipment, so it is deliberately excluded from the user-facing
+ * library. Tests pass it explicitly via the `shipped` option.
+ */
+export const SHIPPED_MANIFESTS = [];
 
 /** Folder where `pnpm asset` writes conversions. */
 export const CONVERTED_DIR = 'assets';

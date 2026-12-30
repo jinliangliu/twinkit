@@ -1,0 +1,62 @@
+name: GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.18
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # The landing page is plain static HTML/CSS/JS plus WebM clips recorded
+      # from the real Studio; the VitePress guide is built into site/docs so
+      # both live under https://jinliangliu.github.io/twinkit/.
+      - name: Build the documentation site
+        run: pnpm --filter @twinkit/docs... build
+
+      - name: Assemble the Pages directory
+        run: |
+          mkdir -p site/docs
+          cp -R docs/.vitepress/dist/. site/docs/
+          test -f site/index.html
+          test -f site/docs/index.html
+          test -f site/media/assemble.webm
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

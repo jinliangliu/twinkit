@@ -10,16 +10,16 @@ the same operations to agents. Nothing in this project commands equipment.
 
 ## Docs
 
-- [TwinKit](/): What TwinKit is, the package map and the safety boundary
-- [Getting started](/guide/getting-started): Install, build, and run Studio, viewer and registry
-- [Studio](/guide/studio): Authoring: tree, viewport, snap, measure, section, publish
-- [Asset pipeline](/guide/asset-pipeline): STEP to Draco GLB plus a validated asset manifest
-- [Live telemetry](/guide/telemetry): WebSocket telemetry, reconnect, staleness and simulation
-- [Deployment: registry and twin](/guide/deployment): Registry, twin, nginx, WebGPU secure contexts
-- [Agent access (MCP)](/guide/mcp): What the MCP server does and the loop an agent runs
-- [MCP tool reference](/guide/mcp-tools): Every MCP tool, parameter and annotation
-- [Architecture](/guide/architecture): Package boundaries and rendering model
-- [管内介质流动回放方案（Flow Replay）](/guide/flow-replay-plan): Review-stage plan for replaying simulated in-pipe flow
+- [TwinKit](./): What TwinKit is, the package map and the safety boundary
+- [Getting started](./guide/getting-started.html): Install, build, and run Studio, viewer and registry
+- [Studio](./guide/studio.html): Authoring: tree, viewport, snap, measure, section, publish
+- [Asset pipeline](./guide/asset-pipeline.html): STEP to Draco GLB plus a validated asset manifest
+- [Live telemetry](./guide/telemetry.html): WebSocket telemetry, reconnect, staleness and simulation
+- [Deployment: registry and twin](./guide/deployment.html): Registry, twin, nginx, WebGPU secure contexts
+- [Agent access (MCP)](./guide/mcp.html): What the MCP server does and the loop an agent runs
+- [MCP tool reference](./guide/mcp-tools.html): Every MCP tool, parameter and annotation
+- [Architecture](./guide/architecture.html): Package boundaries and rendering model
+- [管内介质流动回放方案（Flow Replay）](./guide/flow-replay-plan.html): Review-stage plan for replaying simulated in-pipe flow
 
 ## Also useful
 
@@ -32,7 +32,7 @@ the same operations to agents. Nothing in this project commands equipment.
 ## MCP tools
 
 Start with `twinkit_workspace_summary`, then `twinkit_open_assembly`. Descriptions and
-parameters are in [the tool reference](/guide/mcp-tools).
+parameters are in [the tool reference](./guide/mcp-tools.html).
 
 - `twinkit_workspace_summary` — List the assembly definitions and asset manifests indexed under the workspace root, report files that failed to load, and state the safety posture.
 - `twinkit_list_assets` — List every asset in the library: assetId, version, triangle count, node count, GLB size and whether the GLB file exists.
@@ -49,7 +49,7 @@ parameters are in [the tool reference](/guide/mcp-tools).
 
 ## Full text
 
-- [llms-full.txt](/llms-full.txt): every guide above in one file, ready to paste into a context.
+- [llms-full.txt](./llms-full.txt): every guide above in one file, ready to paste into a context.
 
 ## Source
 

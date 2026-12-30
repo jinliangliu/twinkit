@@ -38,3 +38,6 @@ apps/viewer/public/cesium/
 
 # Local QA builds (kept out of the way of the sandbox's bulk-delete guard)
 apps/viewer/.qa-dist/
+
+# VitePress output copied into the landing page by .github/workflows/pages.yml
+site/docs/

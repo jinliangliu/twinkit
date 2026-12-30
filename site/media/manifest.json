@@ -1,0 +1,46 @@
+[
+  {
+    "name": "assemble",
+    "title": "95-node industrial assembly",
+    "caption": "真实调压撬 CAD 资产的 95 节点（84 零件）装配为场景树，并可通过方位立方体切换视角。",
+    "video": "assemble.webm",
+    "poster": "assemble.jpg",
+    "frames": 108,
+    "fps": 12,
+    "bytes": 330128,
+    "errors": []
+  },
+  {
+    "name": "explode",
+    "title": "Section & explode",
+    "caption": "零件 / 模块两级爆炸与轴向剖切，数学由 core/presentation.ts 在 Viewer 与 Studio 间共享。",
+    "video": "explode.webm",
+    "poster": "explode.jpg",
+    "frames": 108,
+    "fps": 12,
+    "bytes": 342357,
+    "errors": []
+  },
+  {
+    "name": "inspect",
+    "title": "Select, isolate & collapse",
+    "caption": "点选零件查看检查器，一次隔离整组，左视图可收成 36 px 窄轨让出画布。",
+    "video": "inspect.webm",
+    "poster": "inspect.jpg",
+    "frames": 108,
+    "fps": 12,
+    "bytes": 420783,
+    "errors": []
+  },
+  {
+    "name": "publish",
+    "title": "Preflight & export",
+    "caption": "发布预检校验节点、关节与绑定，导出唯一契约 Assembly_Definition.json，并由 Mario 辅助检查。",
+    "video": "publish.webm",
+    "poster": "publish.jpg",
+    "frames": 96,
+    "fps": 12,
+    "bytes": 164629,
+    "errors": []
+  }
+]

@@ -21,9 +21,12 @@ test('llms.txt is an index an agent can start from', () => {
 
   assert.match(index, /^# TwinKit$/m);
   assert.match(index, /^> /m, 'has the one-line summary llmstxt.org asks for');
-  assert.match(index, /\(\/guide\/getting-started\)/);
-  assert.match(index, /\(\/guide\/mcp-tools\)/);
-  assert.match(index, /\(\/llms-full\.txt\)/);
+  assert.match(index, /\(\.\/guide\/getting-started\.html\)/);
+  assert.match(index, /\(\.\/guide\/mcp-tools\.html\)/);
+  assert.match(index, /\(\.\/llms-full\.txt\)/);
+  // Links must resolve under the VitePress base (/twinkit/docs/), not the root.
+  assert.doesNotMatch(index, /\]\(\/guide\//);
+  assert.doesNotMatch(index, /\]\(\/llms-full\.txt\)/);
 });
 
 test('every registered MCP tool has a reference entry and a one-line index entry', () => {
@@ -74,4 +77,5 @@ test('llms-full.txt contains every guide in order', () => {
     cursor = at;
   }
   assert.ok(full.length > 50_000, 'full text should carry the guides, not just a stub');
+  assert.doesNotMatch(full, /\]\(\/guide\//);
 });

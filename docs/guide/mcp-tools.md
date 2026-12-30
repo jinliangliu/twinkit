@@ -6,7 +6,7 @@ This is the tool surface an agent sees: names, titles, descriptions, parameters 
 annotations, taken from the same registration call the server uses. A tool disabled with
 `--no-convert` is listed here too, marked in its description.
 
-**12 tools.** Read [Agent access (MCP)](/guide/mcp) for the workflow.
+**12 tools.** Read [Agent access (MCP)](./mcp.html) for the workflow.
 
 ## `twinkit_workspace_summary`
 

@@ -1,0 +1,565 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>TwinKit — 工业数字孪生开源套件</title>
+    <meta
+      name="description"
+      content="TwinKit 将 CAD 衍生资产转为可语义化组装、可由实时信号驱动的工业数字孪生场景。WebGPU 优先，WebGL2 回退，设计态与运行态彻底分离。"
+    />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b1119'/%3E%3Cpath d='M16 5 26 10.5v11L16 27 6 21.5v-11z' fill='none' stroke='%233dd9c3' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='3.5' fill='%233dd9c3'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareSourceCode",
+        "name": "TwinKit",
+        "description": "WebGPU-powered open source toolkit for industrial digital twins",
+        "url": "https://jinliangliu.github.io/twinkit/",
+        "codeRepository": "https://github.com/jinliangliu/twinkit",
+        "license": "https://www.apache.org/licenses/LICENSE-2.0"
+      }
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">跳至主要内容</a>
+
+    <header class="site-head">
+      <div class="wrap head-inner">
+        <a class="brand" href="#top" aria-label="TwinKit 首页">
+          <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+            <path d="M16 3.5 27 9.8v12.4L16 28.5 5 22.2V9.8z" fill="none" stroke="currentColor" stroke-width="1.8" />
+            <path d="M16 3.5v12.5M5 9.8l11 6.2 11-6.2" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".55" />
+            <circle cx="16" cy="16" r="3" fill="currentColor" />
+          </svg>
+          <span class="brand-name">TwinKit</span>
+          <span class="brand-tag">v0.1 · alpha</span>
+        </a>
+
+        <nav class="site-nav" aria-label="主导航">
+          <a href="#loop">闭环架构</a>
+          <a href="#capabilities">核心能力</a>
+          <a href="#tour">Studio 演示</a>
+          <a href="#start">快速开始</a>
+          <a href="./docs/">在线文档</a>
+        </nav>
+
+        <div class="head-actions">
+          <a class="btn btn-ghost" href="./docs/">阅读文档</a>
+          <a class="btn btn-ghost" href="https://github.com/jinliangliu/twinkit" rel="noopener noreferrer">
+            <svg viewBox="0 0 16 16" aria-hidden="true" width="15" height="15">
+              <path fill="currentColor" d="M8 .5a7.5 7.5 0 0 0-2.37 14.62c.38.07.51-.16.51-.36v-1.4c-2.08.45-2.52-.89-2.52-.89-.34-.86-.83-1.09-.83-1.09-.68-.46.05-.45.05-.45.75.05 1.14.77 1.14.77.67 1.14 1.75.81 2.18.62.07-.48.26-.81.47-1-1.66-.19-3.4-.83-3.4-3.69 0-.82.29-1.48.77-2-.08-.19-.33-.95.07-1.98 0 0 .63-.2 2.06.77a7.16 7.16 0 0 1 3.75 0c1.43-.97 2.06-.77 2.06-.77.4 1.03.15 1.79.07 1.98.48.52.77 1.18.77 2 0 2.87-1.75 3.5-3.41 3.68.27.23.51.69.51 1.39v2.06c0 .2.13.44.52.36A7.5 7.5 0 0 0 8 .5Z" />
+            </svg>
+            GitHub
+          </a>
+          <button class="menu-toggle" type="button" id="menu-toggle" aria-expanded="false" aria-controls="mobile-nav" aria-label="打开导航菜单">
+            <span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span>
+          </button>
+        </div>
+      </div>
+    </header>
+    <nav class="mobile-nav" id="mobile-nav" aria-label="移动端导航" hidden>
+      <a href="#loop">闭环架构</a>
+      <a href="#capabilities">核心能力</a>
+      <a href="#tour">Studio 演示</a>
+      <a href="#start">快速开始</a>
+      <a href="./docs/">在线文档</a>
+      <a href="https://github.com/jinliangliu/twinkit" rel="noopener noreferrer">GitHub 仓库</a>
+    </nav>
+    <div class="nav-backdrop" id="nav-backdrop" hidden></div>
+
+    <main id="main">
+      <section class="hero" id="top" aria-labelledby="hero-title">
+        <div class="hero-glow" aria-hidden="true"></div>
+        <div class="wrap hero-grid">
+          <div class="hero-copy">
+            <p class="eyebrow">
+              <span class="dot-live" aria-hidden="true"></span>
+              Apache-2.0 · Phase 1 alpha · WebGPU / WebGL2
+            </p>
+            <h1 id="hero-title">
+              从 CAD 到运行态，<br />
+              构建<em>可组装</em>的工业孪生
+            </h1>
+            <p class="lead">
+              TwinKit 将 STEP 衍生资产转为轻量可视化代理，在设计态完成语义组装与绑定，
+              以唯一版本化契约 <code>Assembly_Definition.json</code> 交付运行态。
+              发布不重新生成二进制模型，浏览器永远不直连 PLC。
+            </p>
+            <div class="hero-cta">
+              <a class="btn btn-primary btn-lg" href="#tour">观看实景演示</a>
+              <a class="btn btn-ghost btn-lg" href="./docs/guide/getting-started.html">开始使用</a>
+            </div>
+            <p class="hero-boundary">
+              <span class="boundary-icon" aria-hidden="true">!</span>
+              Phase 1 alpha · 不可用于生产控制 · 浏览器无 PLC 直连路径
+            </p>
+            <dl class="hero-facts">
+              <div>
+                <dt>渲染后端</dt>
+                <dd>luma.gl · WebGPU / WebGL2</dd>
+              </div>
+              <div>
+                <dt>唯一契约</dt>
+                <dd>Assembly_Definition.json</dd>
+              </div>
+              <div>
+                <dt>控制边界</dt>
+                <dd>后端网关鉴权，禁直连</dd>
+              </div>
+            </dl>
+          </div>
+
+          <figure class="hero-screen">
+            <div class="screen-bar">
+              <span class="screen-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="screen-title">TwinKit Studio · Pressure Regulation Skid · 95 nodes</span>
+              <button class="media-toggle" type="button" data-toggle="hero-video" aria-label="暂停演示视频" aria-pressed="false">
+                <span class="icon-pause" aria-hidden="true"></span>
+                <span class="toggle-text">暂停</span>
+              </button>
+              <button class="media-toggle" type="button" id="hero-expand" aria-label="放大查看演示">放大</button>
+            </div>
+            <div class="screen-frame">
+              <video
+                id="hero-video"
+                class="screen-video"
+                width="1440"
+                height="900"
+                poster="./media/assemble.jpg"
+                autoplay
+                loop
+                muted
+                playsinline
+                preload="metadata"
+                aria-label="Studio 实景演示：95 节点真实调压撬装配树与方位立方体视角切换"
+              >
+                <source src="./media/assemble.webm" type="video/webm" />
+                您的浏览器不支持内嵌视频，请查看 <a href="./media/assemble.jpg">演示画面</a>。
+              </video>
+            </div>
+            <figcaption class="screen-caption">
+              实景录制：真实调压撬 CAD 资产（DN80 管路、法兰、蝶阀），非抽象示意模型。
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section class="metrics" aria-label="关键工程指标">
+        <div class="wrap metrics-grid">
+          <div class="metric">
+            <strong>1000×</strong>
+            <span>1000 节点基准：共享几何 Model 构造数 1000 → 1</span>
+          </div>
+          <div class="metric">
+            <strong>116.3×</strong>
+            <span>场景写入 <code>setNodes</code>：5697 ms → 49 ms</span>
+          </div>
+          <div class="metric">
+            <strong>2.48×</strong>
+            <span>帧 CPU 耗时：156.8 ms → 63.3 ms（SwiftShader 口径）</span>
+          </div>
+          <div class="metric">
+            <strong>0</strong>
+            <span>发布时重新生成的二进制模型数量</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="loop" aria-labelledby="loop-title">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="section-kicker">01 / ARCHITECTURE</p>
+            <h2 id="loop-title">设计态与运行态彻底隔离</h2>
+            <p class="section-desc">
+              精确几何留在 STEP / B-Rep 真源，浏览器只消费 Draco GLB 与清单。
+              控制指令必须经过后端网关的鉴权、互锁与审计，设备侧仅接受白名单指令。
+            </p>
+          </div>
+
+          <div class="diagram-shell">
+            <svg class="architecture" viewBox="0 0 1160 400" role="img" aria-labelledby="arch-title arch-desc">
+              <title id="arch-title">TwinKit 四段闭环架构</title>
+              <desc id="arch-desc">
+                设计态 Studio 产出 Assembly_Definition.json 并发布至版本库；运行态 Twin 服务加载契约与资产，
+                经后端网关与工业网关连接设备侧；浏览器到 PLC 的直连路径被明确禁止。
+              </desc>
+              <defs>
+                <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M0 0 10 5 0 10z" fill="#3dd9c3" />
+                </marker>
+                <marker id="arrow-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M0 0 10 5 0 10z" fill="#6d8298" />
+                </marker>
+                <marker id="arrow-danger" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M0 0 10 5 0 10z" fill="#ef6b6b" />
+                </marker>
+              </defs>
+
+              <text x="24" y="34" class="arch-zone">设计态 / DESIGN TIME</text>
+              <rect x="24" y="48" width="248" height="214" rx="12" class="arch-box" />
+              <text x="44" y="80" class="arch-title">STEP → Draco GLB</text>
+              <text x="44" y="106" class="arch-sub">CAD 真源 · 三角化 · 清单校验</text>
+              <line x1="44" y1="126" x2="252" y2="126" class="arch-rule" />
+              <text x="44" y="154" class="arch-title">TwinKit Studio</text>
+              <text x="44" y="180" class="arch-sub">组装 · 锚点吸附 · 关节 · 预检</text>
+              <text x="44" y="206" class="arch-sub">Mario 设计态助手</text>
+              <text x="44" y="238" class="arch-tag">纯前端 · 零 PLC 路径</text>
+
+              <text x="316" y="34" class="arch-zone">契约与版本库 / REGISTRY</text>
+              <rect x="316" y="48" width="232" height="214" rx="12" class="arch-box arch-box-accent" />
+              <text x="336" y="80" class="arch-title">Assembly_Definition</text>
+              <text x="336" y="106" class="arch-sub">唯一版本化契约 · 只引用资产</text>
+              <line x1="336" y1="126" x2="528" y2="126" class="arch-rule" />
+              <text x="336" y="154" class="arch-title">Registry</text>
+              <text x="336" y="180" class="arch-sub">不可变版本 · 激活 / 回滚</text>
+              <text x="336" y="206" class="arch-sub">PostgreSQL / Memory 存储</text>
+              <text x="336" y="238" class="arch-tag">发布不重生成 GLB</text>
+
+              <text x="592" y="34" class="arch-zone">运行态 / RUNTIME</text>
+              <rect x="592" y="48" width="248" height="214" rx="12" class="arch-box" />
+              <text x="612" y="80" class="arch-title">Twin Service</text>
+              <text x="612" y="106" class="arch-sub">提供版本 · 遥测入 · 位姿出</text>
+              <line x1="612" y1="126" x2="820" y2="126" class="arch-rule" />
+              <text x="612" y="154" class="arch-title">Viewer / 只读检视</text>
+              <text x="612" y="180" class="arch-sub">树 · 点选 · 剖切 · 爆炸</text>
+              <text x="612" y="206" class="arch-sub">双视口 · 离线流动回放</text>
+              <text x="612" y="238" class="arch-tag">WebGPU / WebGL2</text>
+
+              <text x="884" y="34" class="arch-zone">后端网关 / GATEWAY（目标边界）</text>
+              <rect x="884" y="48" width="252" height="96" rx="12" class="arch-box arch-box-accent" />
+              <text x="904" y="78" class="arch-title">业务后端 API 网关</text>
+              <text x="904" y="102" class="arch-sub">鉴权 · 权限 · 互锁 · 审计 · 限速</text>
+              <text x="904" y="128" class="arch-tag">部署侧须实现的目标边界</text>
+
+              <text x="884" y="172" class="arch-zone">设备侧 / PLANT</text>
+              <rect x="884" y="186" width="252" height="76" rx="12" class="arch-box" />
+              <text x="904" y="214" class="arch-title">工业网关 → 设备侧</text>
+              <text x="904" y="238" class="arch-sub">OPC UA · 指令白名单 · 单向隔离</text>
+
+              <path d="M272 155h36" class="arch-flow" marker-end="url(#arrow)" />
+              <path d="M548 155h36" class="arch-flow" marker-end="url(#arrow)" />
+              <path d="M840 96h36" class="arch-flow" marker-end="url(#arrow)" />
+              <path d="M1010 144v42" class="arch-flow" marker-end="url(#arrow)" />
+
+              <path d="M148 262v58h478v-58" class="arch-return" marker-end="url(#arrow-muted)" />
+              <text x="300" y="300" class="arch-return-label">资产仅引用 · 版本指针移动</text>
+
+              <path d="M716 262v92h-568" class="arch-return" marker-end="url(#arrow-muted)" />
+              <text x="256" y="332" class="arch-return-label">遥测驱动关节 / 只读检视</text>
+
+              <line x1="716" y1="200" x2="884" y2="224" class="arch-forbidden" marker-end="url(#arrow-danger)" />
+              <rect x="592" y="288" width="368" height="64" rx="10" class="arch-danger-note" />
+              <text x="610" y="314" class="arch-danger-title">控制指令隔离</text>
+              <text x="610" y="337" class="arch-danger-sub">浏览器不可直接下发 PLC 指令；必须经后端网关</text>
+              <path d="M720 288v-26" class="arch-forbidden" marker-end="url(#arrow-danger)" />
+            </svg>
+            <ol class="arch-mobile">
+              <li><strong>设计态 Studio</strong><span>STEP 转 Draco GLB，组装并校验 95 节点装配</span></li>
+              <li><strong>契约与版本库</strong><span>Assembly_Definition.json 不可变版本，只引用资产</span></li>
+              <li><strong>运行态 Twin / Viewer</strong><span>遥测驱动关节，只读检视与离线回放</span></li>
+              <li><strong>后端 API 网关（目标边界）</strong><span>鉴权、权限、互锁、审计与限速须在部署侧实现</span></li>
+              <li><strong>工业网关 → 设备侧</strong><span>OPC UA 与指令白名单；浏览器直连 PLC 被禁止</span></li>
+            </ol>
+          </div>
+        </div>
+      </section>
+
+      <section class="section section-alt" id="capabilities" aria-labelledby="cap-title">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="section-kicker">02 / CAPABILITIES</p>
+            <h2 id="cap-title">覆盖资产、装配、版本、运行与智能体</h2>
+            <p class="section-desc">每一层都遵守同一份契约与坐标系约定，避免"演示能跑、工程不可用"。</p>
+          </div>
+
+          <div class="cards-grid">
+            <article class="card">
+              <span class="card-num">01</span>
+              <h3>STEP → Draco GLB 资产管线</h3>
+              <p>保留装配树与节点语义，压缩为可流式加载的运行时代理；清单记录包围盒、锚点与 SHA-256。</p>
+              <ul class="chips"><li>Draco glTF</li><li>asset.manifest.json</li></ul>
+            </article>
+            <article class="card">
+              <span class="card-num">02</span>
+              <h3>Studio 设计态组装</h3>
+              <p>按世界位姿重父级、包围盒锚点与 socket 吸附、关节约束、撤销历史与发布预检。草稿节点 ID 由资产内容派生。</p>
+              <ul class="chips"><li>DOM-free authoring</li><li>锚点吸附</li></ul>
+            </article>
+            <article class="card">
+              <span class="card-num">03</span>
+              <h3>不可变版本库</h3>
+              <p>同版本冲突返回 409，新版本休眠待激活，回滚只是指针移动；PostgreSQL 单语句聚合避免 N+1。</p>
+              <ul class="chips"><li>Registry</li><li>激活 / 回滚</li></ul>
+            </article>
+            <article class="card">
+              <span class="card-num">04</span>
+              <h3>运行态遥测与关节驱动</h3>
+              <p>WebSocket 遥测接入、断线重连与陈旧检测；状态快照背压分发，慢观看者由跳过计数可观测。</p>
+              <ul class="chips"><li>Twin Service</li><li>SSE 快照</li></ul>
+            </article>
+            <article class="card">
+              <span class="card-num">05</span>
+              <h3>只读 Viewer 与介质回放</h3>
+              <p>装配树、点选描边、隔离、聚焦、剖切、爆炸、双视口与离线仿真结果回放；共享同一套 presentation 数学。</p>
+              <ul class="chips"><li>WebGPU / WebGL2</li><li>Flow Replay</li></ul>
+            </article>
+            <article class="card">
+              <span class="card-num">06</span>
+              <h3>面向智能体的 MCP 入口</h3>
+              <p>工具文档由真实注册表生成，提供 <code>llms.txt</code> 与 <code>llms-full.txt</code>，并通过漂移检查防文档过时。</p>
+              <ul class="chips"><li>MCP</li><li>llms.txt</li></ul>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="tour" aria-labelledby="tour-title">
+        <div class="wrap">
+          <div class="section-head section-head-row">
+            <div>
+              <p class="section-kicker">03 / STUDIO TOUR</p>
+              <h2 id="tour-title">Studio 实景操作</h2>
+              <p class="section-desc">
+                以下片段由真实浏览器驱动 Studio 录制，使用 95 节点调压撬 CAD 资产，静音自动循环播放；点击「放大」可查看完整界面细节。
+              </p>
+            </div>
+            <div class="tour-actions">
+              <button class="btn btn-ghost" type="button" id="retry-all-videos" hidden>重试全部</button>
+              <button class="btn btn-ghost" type="button" id="toggle-all-videos" aria-pressed="false">暂停全部</button>
+            </div>
+          </div>
+
+          <div class="tour-grid">
+            <figure class="tour-card">
+              <div class="tour-media">
+                <video
+                  data-lazy
+                  width="1440"
+                  height="900"
+                  poster="./media/assemble.jpg"
+                  autoplay
+                  loop
+                  muted
+                  playsinline
+                  preload="metadata"
+                  data-tour-video="assemble"
+                  aria-label="展示真实调压撬 95 节点装配树，并通过方位立方体切换顶视、右视与等轴视图"
+                >
+                  <source data-src="./media/assemble.webm" type="video/webm" />
+                </video>
+                <span class="tour-step">01 / ASSEMBLY TREE</span>
+                <span class="media-progress"><i data-progress="assemble"></i></span>
+                <div class="tour-controls">
+                  <button class="media-toggle" type="button" data-toggle="assemble" aria-label="暂停该段演示" aria-pressed="false">
+                    <span class="icon-pause" aria-hidden="true"></span><span class="toggle-text">暂停</span>
+                  </button>
+                  <button class="media-toggle" type="button" data-replay="assemble" aria-label="重播该段演示">重播</button>
+                  <button class="media-toggle" type="button" data-expand="assemble" aria-label="放大查看该段演示">放大</button>
+                  <span class="media-time" data-time="assemble">0:00 / 0:09</span>
+                </div>
+                <p class="media-error" hidden><span>加载失败 · 显示静态预览</span><span class="error-actions"><button type="button" data-expand="assemble">放大预览</button><button type="button" data-retry="assemble">重试</button></span></p>
+              </div>
+              <figcaption>
+                <h3>真实装配树与多视角</h3>
+                <p>调压撬 CAD 资产的 95 节点（84 零件：DN80 管路、法兰、蝶阀）按内容派生 ID，可切换顶视、右视与等轴视图。</p>
+              </figcaption>
+            </figure>
+
+            <figure class="tour-card">
+              <div class="tour-media">
+                <video
+                  data-lazy
+                  width="1440"
+                  height="900"
+                  poster="./media/explode.jpg"
+                  autoplay
+                  loop
+                  muted
+                  playsinline
+                  preload="metadata"
+                  data-tour-video="explode"
+                  aria-label="在 Studio 中切换零件与模块爆炸，并沿 X 轴对装配做剖切"
+                >
+                  <source data-src="./media/explode.webm" type="video/webm" />
+                </video>
+                <span class="tour-step">02 / SECTION &amp; EXPLODE</span>
+                <span class="media-progress"><i data-progress="explode"></i></span>
+                <div class="tour-controls">
+                  <button class="media-toggle" type="button" data-toggle="explode" aria-label="暂停该段演示" aria-pressed="false">
+                    <span class="icon-pause" aria-hidden="true"></span><span class="toggle-text">暂停</span>
+                  </button>
+                  <button class="media-toggle" type="button" data-replay="explode" aria-label="重播该段演示">重播</button>
+                  <button class="media-toggle" type="button" data-expand="explode" aria-label="放大查看该段演示">放大</button>
+                  <span class="media-time" data-time="explode">0:00 / 0:09</span>
+                </div>
+                <p class="media-error" hidden><span>加载失败 · 显示静态预览</span><span class="error-actions"><button type="button" data-expand="explode">放大预览</button><button type="button" data-retry="explode">重试</button></span></p>
+              </div>
+              <figcaption>
+                <h3>剖切与两级爆炸</h3>
+                <p>零件 / 模块两级分离，沿 X 轴滑动剖切平面；数学由 <code>core/presentation.ts</code> 统一提供。</p>
+              </figcaption>
+            </figure>
+
+            <figure class="tour-card">
+              <div class="tour-media">
+                <video
+                  data-lazy
+                  width="1440"
+                  height="900"
+                  poster="./media/inspect.jpg"
+                  autoplay
+                  loop
+                  muted
+                  playsinline
+                  preload="metadata"
+                  data-tour-video="inspect"
+                  aria-label="选中阀门节点，执行隔离、折叠左视图到窄轨、恢复全量并切回等轴视图"
+                >
+                  <source data-src="./media/inspect.webm" type="video/webm" />
+                </video>
+                <span class="tour-step">03 / INSPECT</span>
+                <span class="media-progress"><i data-progress="inspect"></i></span>
+                <div class="tour-controls">
+                  <button class="media-toggle" type="button" data-toggle="inspect" aria-label="暂停该段演示" aria-pressed="false">
+                    <span class="icon-pause" aria-hidden="true"></span><span class="toggle-text">暂停</span>
+                  </button>
+                  <button class="media-toggle" type="button" data-replay="inspect" aria-label="重播该段演示">重播</button>
+                  <button class="media-toggle" type="button" data-expand="inspect" aria-label="放大查看该段演示">放大</button>
+                  <span class="media-time" data-time="inspect">0:00 / 0:09</span>
+                </div>
+                <p class="media-error" hidden><span>加载失败 · 显示静态预览</span><span class="error-actions"><button type="button" data-expand="inspect">放大预览</button><button type="button" data-retry="inspect">重试</button></span></p>
+              </div>
+              <figcaption>
+                <h3>选中、隔离与左视图折叠</h3>
+                <p>点击零件显示检查器与描边；一次隔离整组，左栏可收成 36 px 窄轨让出视口宽度。</p>
+              </figcaption>
+            </figure>
+
+            <figure class="tour-card">
+              <div class="tour-media">
+                <video
+                  data-lazy
+                  width="1440"
+                  height="900"
+                  poster="./media/publish.jpg"
+                  autoplay
+                  loop
+                  muted
+                  playsinline
+                  preload="metadata"
+                  data-tour-video="publish"
+                  aria-label="查看发布预检 Ready to publish，导出 Assembly_Definition.json 并调用 Mario 设计态助手"
+                >
+                  <source data-src="./media/publish.webm" type="video/webm" />
+                </video>
+                <span class="tour-step">04 / PREFLIGHT</span>
+                <span class="media-progress"><i data-progress="publish"></i></span>
+                <div class="tour-controls">
+                  <button class="media-toggle" type="button" data-toggle="publish" aria-label="暂停该段演示" aria-pressed="false">
+                    <span class="icon-pause" aria-hidden="true"></span><span class="toggle-text">暂停</span>
+                  </button>
+                  <button class="media-toggle" type="button" data-replay="publish" aria-label="重播该段演示">重播</button>
+                  <button class="media-toggle" type="button" data-expand="publish" aria-label="放大查看该段演示">放大</button>
+                  <span class="media-time" data-time="publish">0:00 / 0:08</span>
+                </div>
+                <p class="media-error" hidden><span>加载失败 · 显示静态预览</span><span class="error-actions"><button type="button" data-expand="publish">放大预览</button><button type="button" data-retry="publish">重试</button></span></p>
+              </div>
+              <figcaption>
+                <h3>预检、导出与 Mario</h3>
+                <p>发布预检汇总节点、关节、绑定与三角面；导出唯一契约，Mario 只在设计态工作区回答。</p>
+              </figcaption>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <section class="section section-alt" id="start" aria-labelledby="start-title">
+        <div class="wrap start-grid">
+          <div>
+            <p class="section-kicker">04 / GET STARTED</p>
+            <h2 id="start-title">本地启动完整闭环</h2>
+            <p class="section-desc">
+              需要 Node.js ≥ 22.18 与 pnpm 9.15。Studio 是纯前端设计态工具，
+              本地运行只需启动静态预览；运行态闭环另需 Registry 与 Twin 服务。
+            </p>
+            <div class="start-links">
+              <a class="text-link" href="./docs/">完整文档 →</a>
+              <a class="text-link" href="./docs/guide/architecture.html">架构说明 →</a>
+              <a class="text-link" href="./docs/llms.txt">llms.txt →</a>
+            </div>
+          </div>
+          <div class="code-card">
+            <div class="code-head">
+              <span>终端</span>
+              <button class="copy-btn" type="button" id="copy-commands">复制</button>
+            </div>
+            <pre id="commands"><code>pnpm install
+pnpm build
+
+# 设计态：浏览器内组装资产
+pnpm studio
+
+# 只读检视端
+pnpm viewer
+
+# 运行态服务（Registry + Twin + 模拟网关）
+pnpm dev:stack
+
+# 全套验证
+pnpm test &amp;&amp; pnpm typecheck</code></pre>
+          </div>
+        </div>
+      </section>
+
+      <section class="boundary" aria-labelledby="boundary-title">
+        <div class="wrap boundary-inner">
+          <div>
+            <p class="section-kicker">BOUNDARY</p>
+            <h2 id="boundary-title">Phase 1 alpha · 不可用于生产控制</h2>
+            <p>
+              网格化后的 Draco GLB 是可视化代理，不是加工、公差或 PMI 的工程真源；
+              精确性始终留在 STEP AP242 / B-Rep。浏览器没有直连 PLC / SCADA 的路径。
+              已实现离线示意性的 CesiumJS 站点定位与 WebGPU IDW 压力 / 流场预览（Worker 回退、非 CFD 求解器）；
+              鉴权、互锁校验与 OPC UA 网关是部署侧业务后端须实现的目标边界，仓库仅提供模拟网关与示例定义，不构成生产控制承诺。
+            </p>
+          </div>
+          <a class="btn btn-ghost" href="./docs/guide/deployment.html">部署与安全边界 →</a>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-foot">
+      <div class="wrap foot-inner">
+        <div>
+          <strong>TwinKit</strong>
+          <span>Apache-2.0 · WebGPU-powered open source toolkit for industrial digital twins</span>
+        </div>
+        <nav aria-label="页脚导航">
+          <a href="https://github.com/jinliangliu/twinkit" rel="noopener noreferrer">GitHub</a>
+          <a href="./docs/">文档</a>
+          <a href="./docs/llms.txt">llms.txt</a>
+          <a href="./docs/guide/mcp-tools.html">MCP 工具</a>
+          <a href="https://github.com/jinliangliu/twinkit/blob/main/README.zh-CN.md" rel="noopener noreferrer">中文 README</a>
+        </nav>
+      </div>
+    </footer>
+
+    <dialog class="video-dialog" id="video-dialog" aria-label="Studio 演示放大查看">
+      <div class="dialog-head">
+        <strong id="dialog-title">Studio 演示</strong>
+        <div class="dialog-actions">
+          <button class="media-toggle" type="button" id="dialog-prev" aria-label="上一段演示">← 上一段</button>
+          <button class="media-toggle" type="button" id="dialog-next" aria-label="下一段演示">下一段 →</button>
+          <button class="media-toggle" type="button" id="dialog-close" aria-label="关闭放大查看">关闭 ✕</button>
+        </div>
+      </div>
+      <video id="dialog-video" width="1440" height="900" controls loop muted playsinline preload="none"></video>
+    </dialog>
+
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+    <script src="./app.js" defer></script>
+  </body>
+</html>

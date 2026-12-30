@@ -1,13 +1,17 @@
 import { defineConfig } from 'vitepress';
 
 const repo = 'https://github.com/jinliangliu/twinkit';
+const site = 'https://jinliangliu.github.io/twinkit/';
 
 export default defineConfig({
+  // Published at https://jinliangliu.github.io/twinkit/docs/
+  base: '/twinkit/docs/',
   title: 'TwinKit',
   description: 'WebGPU-powered open source toolkit for industrial digital twins',
   lang: 'en-US',
   themeConfig: {
     nav: [
+      { text: 'Overview', link: site },
       { text: 'Guide', link: '/guide/getting-started' },
       { text: 'Architecture', link: '/guide/architecture' },
       { text: 'GitHub', link: repo },

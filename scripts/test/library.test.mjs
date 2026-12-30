@@ -13,6 +13,9 @@ import {
   readManifests,
 } from '../lib/library.js';
 
+/** Synthetic fixture kept for unit tests, never shipped in the Studio catalog. */
+const SHIPPED = ['examples/joint-animation/valve.asset.json'];
+
 /** Minimal but valid manifest body; `glb` is written as a sibling file. */
 function manifest(assetId, version = '1.0.0') {
   return {
@@ -67,7 +70,7 @@ test('discovery is shipped first, then assets/<name>/ sorted, with duplicates co
   // A folder without a manifest is not an asset; it must not break discovery.
   await mkdir(path.join(root, 'assets/notes'), { recursive: true });
 
-  const paths = await discoverManifestPaths({ repo: root });
+  const paths = await discoverManifestPaths({ repo: root, shipped: SHIPPED });
   assert.deepEqual(
     paths.map((item) => path.relative(root, item).replaceAll(path.sep, '/')),
     [
@@ -78,13 +81,13 @@ test('discovery is shipped first, then assets/<name>/ sorted, with duplicates co
   );
 
   // Passing the same file explicitly must not produce a second catalog entry.
-  const again = await discoverManifestPaths({ repo: root, extra: ['assets/alpha/asset.manifest.json'] });
+  const again = await discoverManifestPaths({ repo: root, shipped: SHIPPED, extra: ['assets/alpha/asset.manifest.json'] });
   assert.equal(again.length, 3);
 });
 
 test('a manifest with no assets folder still works', async (t) => {
   const root = await tempRepo(t);
-  const paths = await discoverManifestPaths({ repo: root });
+  const paths = await discoverManifestPaths({ repo: root, shipped: SHIPPED });
   assert.deepEqual(paths, [path.join(root, 'examples/joint-animation/valve.asset.json')]);
 });
 
@@ -119,7 +122,7 @@ test('buildLibrary copies GLBs, rewrites their URIs and sorts the catalog', asyn
   await writeAsset(root, 'assets/pump', manifest('lib_pump_v1', '1.2.3'), 'second-glb');
 
   const out = path.join(root, 'library');
-  const result = await buildLibrary({ root, out, documents: [] });
+  const result = await buildLibrary({ root, shipped: SHIPPED, out, documents: [] });
 
   assert.equal(result.manifests.length, 3);
   assert.equal(result.glbCount, 3);
@@ -146,10 +149,10 @@ test('a removed conversion leaves no GLB behind', async (t) => {
   await writeAsset(root, 'assets/pump', manifest('lib_pump_v1'));
   const out = path.join(root, 'library');
 
-  assert.equal((await buildLibrary({ root, out, documents: [] })).glbCount, 2);
+  assert.equal((await buildLibrary({ root, shipped: SHIPPED, out, documents: [] })).glbCount, 2);
 
   await rm(path.join(root, 'assets/pump'), { recursive: true, force: true });
-  const rebuilt = await buildLibrary({ root, out, documents: [] });
+  const rebuilt = await buildLibrary({ root, shipped: SHIPPED, out, documents: [] });
 
   assert.equal(rebuilt.glbCount, 1);
   assert.deepEqual(rebuilt.manifests.map((item) => item.assetId), ['lib_valve_demo_v1']);
@@ -171,6 +174,6 @@ test('nothing is written when a duplicate assetId is present', async (t) => {
   await writeAsset(root, 'assets/one', manifest('lib_valve_demo_v1'));
   const out = path.join(root, 'library');
 
-  await assert.rejects(buildLibrary({ root, out, documents: [] }), /claimed twice/);
+  await assert.rejects(buildLibrary({ root, shipped: SHIPPED, out, documents: [] }), /claimed twice/);
   await assert.rejects(readFile(path.join(out, 'catalog.json'), 'utf8'), /ENOENT/);
 });

@@ -173,7 +173,7 @@ function renderToolPage(tools) {
     'annotations, taken from the same registration call the server uses. A tool disabled with',
     '`--no-convert` is listed here too, marked in its description.',
     '',
-    `**${tools.length} tools.** Read [Agent access (MCP)](/guide/mcp) for the workflow.`,
+    `**${tools.length} tools.** Read [Agent access (MCP)](./mcp.html) for the workflow.`,
     '',
     ...tools.map((tool) => renderTool(tool) + '\n---\n'),
   ].join('\n');
@@ -204,13 +204,13 @@ function renderIndex(tools, docs) {
     '## MCP tools',
     '',
     'Start with `twinkit_workspace_summary`, then `twinkit_open_assembly`. Descriptions and',
-    'parameters are in [the tool reference](/guide/mcp-tools).',
+    'parameters are in [the tool reference](./guide/mcp-tools.html).',
     '',
     ...tools.map((tool) => `- \`${tool.name}\` — ${firstSentence(tool.description)}`),
     '',
     '## Full text',
     '',
-    '- [llms-full.txt](/llms-full.txt): every guide above in one file, ready to paste into a context.',
+    '- [llms-full.txt](./llms-full.txt): every guide above in one file, ready to paste into a context.',
     '',
     '## Source',
     '',
@@ -230,7 +230,13 @@ function renderFull(docs, tools) {
     '',
   ];
   for (const doc of docs) {
-    sections.push(`\n---\n\n<!-- Source: ${doc.file} -->\n\n${doc.body.trim()}\n`);
+    // Relative links inside an embedded README resolve against the docs URL
+    // (/twinkit/docs/llms-full.txt), not the repository root. Point them at
+    // GitHub so they keep working from either location.
+    const body = doc.body
+      .replace(/\]\((\.\/[^)]+)\)/g, (_, rel) => `](https://github.com/jinliangliu/twinkit/blob/main/${rel.slice(2)})`)
+      .replace(/\]\(\/guide\/([^)#]+)\)/g, '](./guide/$1.html)');
+    sections.push(`\n---\n\n<!-- Source: ${doc.file} -->\n\n${body.trim()}\n`);
   }
   return sections.join('\n');
 }
@@ -243,7 +249,7 @@ for (const [file, summary] of DOCS) {
   if (file === 'docs/guide/mcp-tools.md') {
     docs.push({
       file,
-      url: '/guide/mcp-tools',
+      url: './guide/mcp-tools.html',
       title: 'MCP tool reference',
       summary,
       body: toolPage,
@@ -261,11 +267,12 @@ for (const [file, summary] of EXTRA) {
 }
 
 function urlOf(file) {
-  if (file === 'README.md' || file === 'docs/index.md') return '/';
+  // Relative so the same files work under the VitePress base (/twinkit/docs/).
+  if (file === 'README.md' || file === 'docs/index.md') return './';
   if (file === 'ARCHITECTURE.md') {
     return 'https://github.com/jinliangliu/twinkit/blob/main/ARCHITECTURE.md';
   }
-  if (file.startsWith('docs/')) return '/' + file.replace(/^docs\//, '').replace(/\.md$/, '');
+  if (file.startsWith('docs/')) return './' + file.replace(/^docs\//, '').replace(/\.md$/, '.html');
   return `https://github.com/jinliangliu/twinkit/blob/main/${file}`;
 }
 

@@ -16,7 +16,7 @@
 flowchart TB
     subgraph Design[Design time]
         STEP[STEP / CAD] --> PIPE[Asset Pipeline]
-        PIPE -->|glTF + Draco/KTX2 + sockets| LIB[Asset Library]
+        PIPE -->|glTF + Draco + sockets| LIB[Asset Library]
         LIB --> STUDIO[Studio]
         STUDIO --> DEF[Assembly_Definition.json]
     end

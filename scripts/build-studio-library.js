@@ -15,7 +15,7 @@ import { copyFile, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { discoverManifestPaths, readManifests } from './lib/library.js';
+import { discoverManifestPaths, readManifests, SHIPPED_MANIFESTS } from './lib/library.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
@@ -52,7 +52,7 @@ async function stageManifest(manifestPath, glbDir) {
   };
 }
 
-export async function buildLibrary({ root = repo, extra = [], out, documents = DOCUMENTS } = {}) {
+export async function buildLibrary({ root = repo, extra = [], shipped = SHIPPED_MANIFESTS, out, documents = DOCUMENTS } = {}) {
   const outDir = out ?? path.resolve(root, 'apps/studio/public/library');
   const outGlbDir = path.join(outDir, 'glb');
   // Wipe the copies, not just overwrite them: a deleted conversion must not
@@ -60,7 +60,7 @@ export async function buildLibrary({ root = repo, extra = [], out, documents = D
   await rm(outGlbDir, { recursive: true, force: true });
   await mkdir(outGlbDir, { recursive: true });
 
-  const manifestPaths = await discoverManifestPaths({ repo: root, extra });
+  const manifestPaths = await discoverManifestPaths({ repo: root, shipped, extra });
   // `readManifests` is what rejects a duplicated assetId, before anything is copied.
   await readManifests(manifestPaths);
 
