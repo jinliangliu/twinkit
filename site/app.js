@@ -12,6 +12,11 @@
   const tourVideos = videos.filter((video) => video.hasAttribute('data-lazy'));
   const heroVideo = document.getElementById('hero-video');
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  // Native autoplay ignores prefers-reduced-motion; strip the attribute so
+  // only an explicit click can start playback in that mode.
+  if (reducedMotion.matches) {
+    for (const video of videos) video.removeAttribute('autoplay');
+  }
   const userPaused = new Set();
   const failed = new Set();
 
@@ -29,15 +34,36 @@
     const text = button.querySelector('.toggle-text');
     if (text) text.textContent = paused ? '播放' : '暂停';
     const frame = video.closest('.screen-frame, .tour-media');
-    const errored = video.closest('.tour-card, .hero-screen')?.querySelector('.media-error:not([hidden])');
+    const errored = video.closest('.tour-card, .hero-screen, .mario-recording')?.querySelector('.media-error:not([hidden])');
     frame?.classList.toggle('is-paused', paused && video.readyState > 0 && !errored);
   };
 
+  const errorTimers = new Map();
+  const clearErrorTimers = (video) => {
+    for (const timer of errorTimers.get(video) ?? []) clearTimeout(timer);
+    errorTimers.delete(video);
+  };
+  const addErrorTimer = (video, timer) => {
+    const list = errorTimers.get(video) ?? [];
+    list.push(timer);
+    errorTimers.set(video, list);
+  };
+  const finalizeError = (video) => {
+    if (video.readyState >= 2 && video.videoWidth > 0) return;
+    failed.add(video);
+    const container = video.closest('.tour-card, .hero-screen, .mario-recording');
+    if (container) {
+      container.querySelector('.media-error')?.removeAttribute('hidden');
+      container.querySelector('.tour-controls, .screen-bar [data-toggle]')?.setAttribute('hidden', '');
+    }
+    paintToggle(video);
+    syncAllButton();
+  };
   const showError = (video) => {
     // A full-page capture or fast scroll can transiently abort a media request.
     // Retry once before replacing the controls with the error banner.
-    clearTimeout(showError.timer?.get(video));
-    const timer = setTimeout(() => {
+    clearErrorTimers(video);
+    addErrorTimer(video, setTimeout(() => {
       if (video.dataset.loading === '1') return;
       if (video.readyState >= 2 && video.videoWidth > 0) return;
       if (!video.dataset.retried) {
@@ -45,26 +71,21 @@
         resetSource(video);
         loadVideo(video);
         play(video);
+        // An offscreen clip may never emit a second error event.
+        addErrorTimer(video, setTimeout(() => {
+          if (video.dataset.loading !== '1') finalizeError(video);
+        }, 1600));
         return;
       }
-      failed.add(video);
-      const container = video.closest('.tour-card, .hero-screen');
-      if (container) {
-        container.querySelector('.media-error')?.removeAttribute('hidden');
-        container.querySelector('.tour-controls, .screen-bar [data-toggle]')?.setAttribute('hidden', '');
-      }
-      paintToggle(video);
-      syncAllButton();
-    }, 900);
-    if (!showError.timer) showError.timer = new Map();
-    showError.timer.set(video, timer);
+      finalizeError(video);
+    }, 900));
   };
 
   const clearError = (video) => {
-    clearTimeout(showError.timer?.get(video));
+    clearErrorTimers(video);
     delete video.dataset.retried;
     failed.delete(video);
-    const container = video.closest('.tour-card, .hero-screen');
+    const container = video.closest('.tour-card, .hero-screen, .mario-recording');
     if (container) {
       container.querySelector('.media-error')?.setAttribute('hidden', '');
       container.querySelector('.tour-controls, .screen-bar [data-toggle]')?.removeAttribute('hidden');
@@ -121,20 +142,26 @@
   // One load at a time avoids decoder contention when a full-page capture or a
   // fast scroll brings several clips into view simultaneously.
   let loadQueue = Promise.resolve();
+  const pendingLoad = new Map();
   const enqueueLoad = (video) => {
     loadQueue = loadQueue.then(() => {
       if (video.readyState > 0) return;
       video.dataset.loading = '1';
       loadVideo(video);
       return new Promise((resolve) => {
-        const finish = () => {
+        const finish = (timedOut = false) => {
           clearTimeout(timeout);
+          pendingLoad.delete(video);
           delete video.dataset.loading;
           resolve();
+          // An offscreen clip may never emit a media error; surface the
+          // fallback once its load slot has expired with no data.
+          if (timedOut && video.readyState === 0 && !failed.has(video)) showError(video);
         };
-        const timeout = setTimeout(finish, 4000);
-        video.addEventListener('loadeddata', finish, { once: true });
-        video.addEventListener('error', finish, { once: true });
+        pendingLoad.set(video, () => finish(false));
+        const timeout = setTimeout(() => finish(true), 2500);
+        video.addEventListener('loadeddata', () => finish(false), { once: true });
+        video.addEventListener('error', () => finish(false), { once: true });
       });
     });
     return loadQueue;
@@ -143,7 +170,10 @@
     for (const entry of entries) {
       if (!entry.isIntersecting) continue;
       const video = entry.target;
-      enqueueLoad(video).then(() => play(video));
+      enqueueLoad(video).then(() => {
+        if (videoNeedsStart(video)) play(video);
+        else if (!video.paused) pause(video);
+      });
       observer.unobserve(video);
     }
   }, { rootMargin: '240px 0px' });
@@ -154,7 +184,7 @@
     for (const entry of entries) {
       const video = entry.target;
       if (!entry.isIntersecting && video.readyState > 0) pause(video);
-      else if (entry.isIntersecting) play(video);
+      else if (entry.isIntersecting && videoNeedsStart(video)) play(video);
     }
   }, { threshold: 0.25 });
   for (const video of tourVideos) visibility.observe(video);
@@ -177,7 +207,9 @@
     video.addEventListener('loadedmetadata', updateProgress);
     const markError = () => {
       // A source-level failure may not bubble a video error; release the queue
-      // guard so the confirmed error state can appear.
+      // guard so the confirmed error state can appear without waiting for the
+      // load timeout.
+      pendingLoad.get(video)?.();
       delete video.dataset.loading;
       showError(video);
     };
@@ -188,9 +220,11 @@
 
   for (const button of document.querySelectorAll('[data-toggle]')) {
     button.addEventListener('click', () => {
-      const video = document.getElementById(button.dataset.toggle)
-        ?? document.querySelector(`[data-tour-video="${button.dataset.toggle}"]`);
-      if (!video) return;
+      // Prefer the explicit media key: a section anchor may share the name
+      // (e.g. the #mario section vs. the Mario clip).
+      const video = document.querySelector(`[data-tour-video="${button.dataset.toggle}"]`)
+        ?? document.getElementById(button.dataset.toggle);
+      if (!(video instanceof HTMLVideoElement)) return;
       if (video.paused) {
         userPaused.delete(video);
         loadVideo(video);
@@ -244,15 +278,16 @@
   const dialogTitle = document.getElementById('dialog-title');
   const dialogError = document.getElementById('dialog-error');
   let dialogIndex = 0;
-  const showDialog = (index) => {
+  const showDialog = (target) => {
     if (!dialog || !dialogVideo) return;
-    dialogIndex = (index + tourOrder.length) % tourOrder.length;
-    const video = document.querySelector(`[data-tour-video="${tourOrder[dialogIndex]}"]`);
+    const key = typeof target === 'number' ? tourOrder[target] : target;
+    const video = document.querySelector(`[data-tour-video="${key}"]`);
     if (!video) return;
+    dialogIndex = Math.max(0, tourOrder.indexOf(key));
     const source = video.querySelector('source');
     const url = source?.getAttribute('src') ?? source?.dataset.src;
     if (!url) return;
-    dialogTitle.textContent = video.closest('.tour-card')?.querySelector('h3')?.textContent ?? 'Studio 演示';
+    dialogTitle.textContent = video.closest('.tour-card, .mario-recording')?.querySelector('h3')?.textContent ?? 'Studio 演示';
     dialogError?.setAttribute('hidden', '');
     dialogVideo.poster = video.poster;
     dialogVideo.src = url;
@@ -271,11 +306,11 @@
     play(dialogVideo, true);
   });
   for (const button of document.querySelectorAll('[data-expand]')) {
-    button.addEventListener('click', () => showDialog(tourOrder.indexOf(button.dataset.expand)));
+    button.addEventListener('click', () => showDialog(button.dataset.expand));
   }
   document.getElementById('hero-expand')?.addEventListener('click', () => showDialog(0));
-  document.getElementById('dialog-prev')?.addEventListener('click', () => showDialog(dialogIndex - 1));
-  document.getElementById('dialog-next')?.addEventListener('click', () => showDialog(dialogIndex + 1));
+  document.getElementById('dialog-prev')?.addEventListener('click', () => showDialog(tourOrder[(dialogIndex - 1 + tourOrder.length) % tourOrder.length]));
+  document.getElementById('dialog-next')?.addEventListener('click', () => showDialog(tourOrder[(dialogIndex + 1) % tourOrder.length]));
   document.getElementById('dialog-close')?.addEventListener('click', () => dialog?.close());
   dialog?.addEventListener('close', () => {
     dialogVideo?.pause();
@@ -321,7 +356,10 @@
     syncAllButton();
   };
   reducedMotion.addEventListener('change', applyReducedMotion);
-  if (heroVideo && videoNeedsStart(heroVideo)) play(heroVideo);
+  if (heroVideo) {
+    if (videoNeedsStart(heroVideo)) play(heroVideo);
+    else pause(heroVideo);
+  }
   syncAllButton();
 
   function videoNeedsStart(video) {
@@ -374,4 +412,152 @@
       showToast('剪贴板不可用，请手动选择复制');
     }
   });
+
+  // Mario design-time assistant: an interactive, deterministic dialogue demo.
+  // Every line mirrors the real `answer()` / `respond()` output in
+  // apps/studio/src/ui/mario.ts for the 95-node skid workspace.
+  const marioChat = document.getElementById('mario-chat');
+  const marioTyping = document.getElementById('mario-typing');
+  const marioPause = document.getElementById('mario-pause');
+  const marioReplay = document.getElementById('mario-replay');
+  const marioScenes = [...document.querySelectorAll('[data-mario-scene]')];
+  if (marioChat) {
+    const sceneOrder = ['preflight', 'library', 'boundary'];
+    const scenes = {
+      preflight: {
+        prompt: 'Check assembly',
+        notes: [
+          { tone: 'ok', text: 'Ready — 95 nodes, 4 assets. No blocking issues.' },
+          { tone: 'info', text: '2 documents in this workspace.' },
+        ],
+      },
+      library: {
+        prompt: 'go to assets',
+        notes: [{ tone: 'info', text: 'The library has 4 assets.' }],
+        system: '已跳转到 Assets 面板 · 4 个真实 CAD 资产',
+      },
+      boundary: {
+        prompt: 'what can you do?',
+        notes: [{
+          tone: 'info',
+          text: 'Mario works locally in this design-time workspace. I can check the assembly, report documents and assets, undo an edit, or take you to a panel.',
+          detail: 'Try: "check assembly", "go to parts", "undo last edit". I never contact equipment or change the published contract.',
+        }],
+      },
+    };
+    let sceneIndex = 0;
+    let paused = reducedMotion.matches;
+    let allowMotion = false;
+    let marioVisible = false;
+    let timer;
+    let generation = 0;
+    const immediate = () => reducedMotion.matches && !allowMotion;
+    const wait = (ms, token) => new Promise((resolve) => {
+      timer = setTimeout(() => resolve(token === generation), ms);
+    });
+    const paintPause = () => {
+      if (!marioPause) return;
+      marioPause.textContent = paused ? '继续' : '暂停';
+      marioPause.setAttribute('aria-pressed', String(paused));
+    };
+    const addRow = (className, text, detail) => {
+      const row = document.createElement('div');
+      row.className = className;
+      const label = document.createElement('p');
+      label.textContent = text;
+      row.append(label);
+      if (detail) {
+        const pre = document.createElement('pre');
+        pre.textContent = detail;
+        row.append(pre);
+      }
+      marioChat.append(row);
+    };
+    const paintScene = () => {
+      for (const button of marioScenes) {
+        button.classList.toggle('is-active', button.dataset.marioScene === sceneOrder[sceneIndex]);
+      }
+    };
+    const run = async (instant = false) => {
+      clearTimeout(timer);
+      generation += 1;
+      const token = generation;
+      const scene = scenes[sceneOrder[sceneIndex]];
+      paintScene();
+      if (marioTyping) marioTyping.textContent = '';
+      if (instant || immediate()) {
+        marioChat.replaceChildren();
+        addRow('mario-user', scene.prompt);
+        for (const note of scene.notes) addRow(`mario-note is-${note.tone}`, note.text, note.detail);
+        if (scene.system) addRow('mario-system', scene.system);
+        if (marioTyping) marioTyping.textContent = scene.prompt;
+      } else {
+        // Keep the previous exchange visible while the next prompt is typed.
+        for (let i = 1; i <= scene.prompt.length; i += 1) {
+          while (paused) { if (!(await wait(200, token))) return; }
+          if (marioTyping) marioTyping.textContent = scene.prompt.slice(0, i);
+          if (!(await wait(42, token))) return;
+        }
+        marioChat.replaceChildren();
+        addRow('mario-user', scene.prompt);
+        if (marioTyping) marioTyping.textContent = '';
+        if (!(await wait(280, token))) return;
+        for (const note of scene.notes) {
+          while (paused) { if (!(await wait(200, token))) return; }
+          addRow(`mario-note is-${note.tone}`, note.text, note.detail);
+          if (!(await wait(620, token))) return;
+        }
+        if (scene.system) addRow('mario-system', scene.system);
+      }
+      if (!marioVisible) return;
+      while (paused) { if (!(await wait(200, token))) return; }
+      if (!(await wait(2600, token))) return;
+      sceneIndex = (sceneIndex + 1) % sceneOrder.length;
+      run();
+    };
+    paintPause();
+    // Populate the first exchange immediately so static captures never show an
+    // empty panel, but start the cycle only once the section is on screen.
+    run(true);
+    const marioSection = document.getElementById('mario');
+    if (marioSection && 'IntersectionObserver' in window) {
+      const marioObserver = new IntersectionObserver((entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        marioObserver.disconnect();
+        marioVisible = true;
+        if (!paused) run(true);
+      }, { threshold: 0.2 });
+      marioObserver.observe(marioSection);
+    } else {
+      marioVisible = true;
+    }
+    marioPause?.addEventListener('click', () => {
+      paused = !paused;
+      if (!paused && immediate()) { allowMotion = true; run(); }
+      paintPause();
+    });
+    marioReplay?.addEventListener('click', () => {
+      sceneIndex = 0;
+      paused = false;
+      allowMotion = true;
+      paintPause();
+      run();
+    });
+    for (const button of marioScenes) {
+      button.addEventListener('click', () => {
+        const index = sceneOrder.indexOf(button.dataset.marioScene);
+        if (index < 0) return;
+        sceneIndex = index;
+        allowMotion = true;
+        paused = false;
+        paintPause();
+        run();
+      });
+    }
+    reducedMotion.addEventListener('change', () => {
+      if (immediate()) { paused = true; run(); }
+      else { paused = false; allowMotion = true; run(); }
+      paintPause();
+    });
+  }
 })();

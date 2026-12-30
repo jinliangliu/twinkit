@@ -42,6 +42,7 @@
           <a href="#loop">闭环架构</a>
           <a href="#capabilities">核心能力</a>
           <a href="#tour">Studio 演示</a>
+          <a href="#mario">Mario 助手</a>
           <a href="#start">快速开始</a>
           <a href="./docs/">在线文档</a>
         </nav>
@@ -64,6 +65,7 @@
       <a href="#loop">闭环架构</a>
       <a href="#capabilities">核心能力</a>
       <a href="#tour">Studio 演示</a>
+      <a href="#mario">Mario 助手</a>
       <a href="#start">快速开始</a>
       <a href="./docs/">在线文档</a>
       <a href="https://github.com/jinliangliu/twinkit" rel="noopener noreferrer">GitHub 仓库</a>
@@ -469,18 +471,107 @@
                 <p class="media-error" hidden><span>加载失败 · 显示静态预览</span><span class="error-actions"><button type="button" data-expand="publish">放大预览</button><button type="button" data-retry="publish">重试</button></span></p>
               </div>
               <figcaption>
-                <h3>预检、导出与 Mario</h3>
-                <p>发布预检汇总节点、关节、绑定与三角面；导出唯一契约，Mario 只在设计态工作区回答。</p>
+                <h3>预检与导出</h3>
+                <p>发布预检汇总节点、关节、绑定与三角面；导出唯一契约 <code>Assembly_Definition.json</code>。</p>
               </figcaption>
             </figure>
           </div>
         </div>
       </section>
 
-      <section class="section section-alt" id="start" aria-labelledby="start-title">
+      <section class="section section-alt" id="mario" aria-labelledby="mario-title">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="section-kicker">04 / MARIO</p>
+            <h2 id="mario-title">Mario · 设计态工作区助手</h2>
+            <p class="section-desc">
+              一个小机器人常驻 Studio 右下角，读取当前浏览器内的工作区：检查预检结果、统计文档与资产、
+              提供快捷导航与撤销。全部回答由本地确定性规则生成，没有 LLM 后端、没有网络调用，也没有通往设备的路径。
+            </p>
+          </div>
+
+          <div class="mario-layout">
+            <figure class="mario-recording">
+              <div class="tour-media">
+                <video
+                  data-lazy
+                  width="1440"
+                  height="900"
+                  poster="./media/mario.jpg"
+                  autoplay
+                  loop
+                  muted
+                  playsinline
+                  preload="metadata"
+                  data-tour-video="mario"
+                  aria-label="真实 Studio 中 Mario 抽屉的多轮对话：检查装配、查询资产、跳转面板与说明能力边界"
+                >
+                  <source data-src="./media/mario.webm" type="video/webm" />
+                </video>
+                <span class="tour-step">REAL STUDIO · MARIO</span>
+                <span class="media-progress"><i data-progress="mario"></i></span>
+                <div class="tour-controls">
+                  <button class="media-toggle" type="button" data-toggle="mario" aria-label="暂停该段演示" aria-pressed="false">
+                    <span class="icon-pause" aria-hidden="true"></span><span class="toggle-text">暂停</span>
+                  </button>
+                  <button class="media-toggle" type="button" data-replay="mario" aria-label="重播该段演示">重播</button>
+                  <button class="media-toggle" type="button" data-expand="mario" aria-label="放大查看该段演示">放大</button>
+                  <span class="media-time" data-time="mario">0:00 / 0:12</span>
+                </div>
+                <p class="media-error" hidden><span>加载失败 · 显示静态预览</span><span class="error-actions"><button type="button" data-expand="mario">放大预览</button><button type="button" data-retry="mario">重试</button></span></p>
+              </div>
+              <figcaption>
+                <h3>真实多轮对话录屏</h3>
+                <p>在 95 节点调压撬工作区中打开 Mario：检查装配、查询资产、跳转 Assets 面板，并说明能力边界。</p>
+                <ul class="chips"><li>Local only</li><li>Deterministic</li><li>No PLC path</li></ul>
+              </figcaption>
+            </figure>
+
+            <div class="mario-demo" aria-label="Mario 动态对话演示">
+              <div class="mario-demo-head">
+                <span class="mario-demo-bot" aria-hidden="true">
+                  <svg viewBox="0 0 48 48" fill="none">
+                    <line x1="24" y1="13.4" x2="24" y2="9.8" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                    <circle cx="24" cy="7.4" r="1.9" fill="currentColor" />
+                    <rect x="5.2" y="19" width="5" height="10" rx="2.5" fill="currentColor" />
+                    <rect x="37.8" y="19" width="5" height="10" rx="2.5" fill="currentColor" />
+                    <rect x="10" y="13" width="28" height="22" rx="7" fill="currentColor" />
+                    <circle cx="18" cy="22.4" r="2.4" fill="var(--mario-panel)" />
+                    <circle cx="30" cy="22.4" r="2.4" fill="var(--mario-panel)" />
+                    <rect x="20.6" y="27.5" width="6.8" height="1.9" rx=".95" fill="var(--mario-panel)" />
+                  </svg>
+                </span>
+                <div class="mario-demo-id">
+                  <strong>Mario</strong>
+                  <span>Design-time assistant · 动态对话</span>
+                </div>
+                <div class="mario-demo-acts">
+                  <button type="button" id="mario-pause" aria-pressed="false">暂停</button>
+                  <button type="button" id="mario-replay">重播</button>
+                </div>
+              </div>
+
+              <div class="mario-chat" id="mario-chat" role="log" aria-live="polite" aria-label="Mario 对话记录"></div>
+
+              <div class="mario-demo-shortcuts" role="group" aria-label="切换对话场景">
+                <button type="button" class="is-active" data-mario-scene="preflight">Check assembly</button>
+                <button type="button" data-mario-scene="library">Go to assets</button>
+                <button type="button" data-mario-scene="boundary">What can you do?</button>
+              </div>
+              <div class="mario-composer" aria-hidden="true">
+                <span id="mario-typing">Ask about this assembly, or type a shortcut…</span>
+                <span class="mario-send-icon">↑</span>
+              </div>
+              <p class="mario-demo-note">对话文案取自 Mario 在 95 节点调压撬工作区的真实输出；点击快捷指令可切换演示。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="start" aria-labelledby="start-title">
         <div class="wrap start-grid">
           <div>
-            <p class="section-kicker">04 / GET STARTED</p>
+            <p class="section-kicker">05 / GET STARTED</p>
             <h2 id="start-title">本地启动完整闭环</h2>
             <p class="section-desc">
               需要 Node.js ≥ 22.18 与 pnpm 9.15。Studio 是纯前端设计态工具，

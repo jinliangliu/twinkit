@@ -242,14 +242,36 @@ const clips = [
   {
     name: 'publish',
     title: 'Preflight & export',
-    caption: '发布预检校验节点、关节与绑定，导出唯一契约 Assembly_Definition.json，并由 Mario 辅助检查。',
+    caption: '发布预检校验节点、关节与绑定，导出唯一契约 Assembly_Definition.json。',
     frames: 96,
     posterFrame: 94,
     steps: [
       { at: 10, run: (page) => page.locator('.publish-verdict').evaluate((el) => el.scrollIntoView({ block: 'center' })) },
       { at: 42, run: (page) => clickButton(page, 'Export JSON') },
-      { at: 60, run: (page) => domClick(page, '[aria-label="Open Mario, the design-time assistant"]') },
-      { at: 70, run: (page) => clickButton(page, 'Check assembly') },
+    ],
+  },
+  {
+    name: 'mario',
+    title: 'Mario design-time assistant',
+    caption: 'Mario 在浏览器内基于当前工作区回答预检与资产统计，并可跳转到对应面板；全程本地、无设备通道。',
+    frames: 144,
+    posterFrame: 44,
+    steps: [
+      { at: 6, run: (page) => domClick(page, '[aria-label="Open Mario, the design-time assistant"]') },
+      { at: 24, run: (page) => clickButton(page, 'Check assembly') },
+      { at: 50, run: async (page) => {
+        await page.locator('.mario-input').fill('go to assets');
+        await page.locator('.mario-send').click();
+      } },
+      { at: 82, run: async (page) => {
+        await page.evaluate(() => { location.hash = '#/assembly'; });
+        await page.waitForSelector('.stage canvas');
+        await domClick(page, '[aria-label="Open Mario, the design-time assistant"]');
+      } },
+      { at: 106, run: async (page) => {
+        await page.locator('.mario-input').fill('what can you do?');
+        await page.locator('.mario-send').click();
+      } },
     ],
   },
 ];

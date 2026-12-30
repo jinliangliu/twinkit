@@ -7,7 +7,7 @@
     "poster": "assemble.jpg",
     "frames": 108,
     "fps": 12,
-    "bytes": 330128,
+    "bytes": 331891,
     "errors": []
   },
   {
@@ -18,7 +18,7 @@
     "poster": "explode.jpg",
     "frames": 108,
     "fps": 12,
-    "bytes": 342357,
+    "bytes": 345147,
     "errors": []
   },
   {
@@ -29,18 +29,29 @@
     "poster": "inspect.jpg",
     "frames": 108,
     "fps": 12,
-    "bytes": 420783,
+    "bytes": 438339,
     "errors": []
   },
   {
     "name": "publish",
     "title": "Preflight & export",
-    "caption": "发布预检校验节点、关节与绑定，导出唯一契约 Assembly_Definition.json，并由 Mario 辅助检查。",
+    "caption": "发布预检校验节点、关节与绑定，导出唯一契约 Assembly_Definition.json。",
     "video": "publish.webm",
     "poster": "publish.jpg",
     "frames": 96,
     "fps": 12,
-    "bytes": 164629,
+    "bytes": 150960,
+    "errors": []
+  },
+  {
+    "name": "mario",
+    "title": "Mario design-time assistant",
+    "caption": "Mario 在浏览器内基于当前工作区回答预检与资产统计，并可跳转到对应面板；全程本地、无设备通道。",
+    "video": "mario.webm",
+    "poster": "mario.jpg",
+    "frames": 144,
+    "fps": 12,
+    "bytes": 431936,
     "errors": []
   }
 ]
