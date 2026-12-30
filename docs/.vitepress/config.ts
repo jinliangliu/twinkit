@@ -27,6 +27,7 @@ export default defineConfig({
           { text: 'Local fault explosion plan (中文)', link: '/guide/local-fault-explosion-view' },
           { text: 'Robot sim sandbox plan (中文)', link: '/guide/robot-sim-sandbox' },
           { text: 'Motion & control (中文)', link: '/guide/studio-twin-motion' },
+          { text: 'Part motion plan (中文)', link: '/guide/part-motion-plan' },
           { text: 'Asset pipeline', link: '/guide/asset-pipeline' },
           { text: 'Live telemetry', link: '/guide/telemetry' },
           { text: 'Deployment', link: '/guide/deployment' },

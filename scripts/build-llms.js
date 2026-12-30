@@ -35,6 +35,7 @@ const DOCS = [
   ['docs/guide/mcp-tools.md', 'Every MCP tool, parameter and annotation'],
   ['docs/guide/architecture.md', 'Package boundaries and rendering model'],
   ['docs/guide/flow-replay-plan.md', 'Review-stage plan for replaying simulated in-pipe flow'],
+  ['docs/guide/part-motion-plan.md', 'Design plan for semantic part motion, presets and kinematic links'],
 ];
 
 /** Extra context an agent benefits from but that is not a guide page. */
