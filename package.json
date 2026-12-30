@@ -44,7 +44,8 @@
     "test:renderer:browser": "pnpm --filter @twinkit/studio... build && node scripts/test/renderer-matrix.browser.mjs",
     "test:pressure:browser": "pnpm --filter @twinkit/viewport... build && node scripts/test/pressure-webgpu.browser.mjs",
     "test:flow:browser": "pnpm --filter @twinkit/viewport... build && node scripts/test/flow-webgpu.browser.mjs",
-    "bench:pressure": "pnpm --filter @twinkit/viewport... build && node scripts/test/pressure-webgpu.browser.mjs --benchmark"
+    "bench:pressure": "pnpm --filter @twinkit/viewport... build && node scripts/test/pressure-webgpu.browser.mjs --benchmark",
+    "bench:stage": "pnpm --filter @twinkit/viewport... build && node scripts/test/stage-perf.browser.mjs"
   },
   "devDependencies": {
     "@gltf-transform/core": "^4.5.1",

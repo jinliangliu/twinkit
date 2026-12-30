@@ -307,6 +307,13 @@ export class Stage {
   private readonly camera = new OrbitCamera();
   private readonly backdrop: SubViewBackdrop;
   /**
+   * Scratch matrix for per-model view-projection composition. Reused across
+   * every model and every pass so a 1000-node frame allocates no Matrix4.
+   * `ShaderInputs.setProps` resolves module uniforms immediately and does not
+   * retain the matrix reference.
+   */
+  private readonly mvpScratch = new Matrix4();
+  /**
    * Fixed-view cards, by id, in draw order.
    *
    * A card holds an `OrbitState`, not an `OrbitCamera`: there is no step, no
@@ -1947,7 +1954,12 @@ export class Stage {
         if (previous && sameIdentity(previous.identity, identity)) {
           instance = previous.instance;
         } else {
-          instance = resolved.asset.instantiate(resolved.source, cut);
+          // Pass the tint at instantiation so same-colour parts share one
+          // Model/pipeline instead of cloning it per node.
+          const tint = resolved.asset.tintable && this.usePartColors
+            ? partColor(partIndex(resolved.asset.manifest, resolved.part?.id ?? resolved.source.id ?? node.id))
+            : undefined;
+          instance = resolved.asset.instantiate(resolved.source, cut, tint);
           created.push(instance);
         }
         plans.set(node.id, { instance, identity });
@@ -1959,6 +1971,15 @@ export class Stage {
       for (const instance of created) instance.destroy();
       throw error;
     }
+  }
+
+  /** Set the stage's fixed lighting on every model under an instance once. */
+  private applyLighting(source: ScenegraphNode): void {
+    const visit = (node: ScenegraphNode): void => {
+      if (node instanceof ModelNode) node.model.shaderInputs?.setProps({ lighting: STAGE_LIGHTING });
+      if (node instanceof GroupNode) for (const child of node.children) visit(child);
+    };
+    visit(source);
   }
 
   private build(nodes: readonly StageNode[], plans: ReadonlyMap<string, InstancePlan>, assets: Map<string, LoadedAsset>): () => void {
@@ -1979,6 +2000,9 @@ export class Stage {
       }
       const instance = plan.instance;
       const source = instance.source;
+      // Lighting is constant for the lifetime of the stage. Setting it on the
+      // model once at mount avoids re-resolving four lights per model per pass.
+      this.applyLighting(source);
 
       const group = new GroupNode({ id: `node:${node.id}` });
       groups.set(node.id, group);
@@ -1986,11 +2010,12 @@ export class Stage {
       baseLocal.set(node.id, base);
       group.setMatrix(base);
 
+      // The tint was already applied in instantiateNodes; mounted.tint keeps
+      // the part's colour for setPartColors() toggles.
       const tint =
         resolved.asset.tintable && this.usePartColors
           ? partColor(partIndex(resolved.asset.manifest, resolved.part?.id ?? resolved.source.id ?? node.id))
           : undefined;
-      if (tint) instance.tint(tint);
 
       mounted.set(node.id, {
         group,
@@ -2824,17 +2849,18 @@ export class Stage {
     if (view.ground) this.ground.draw(pass);
 
     // glTF materials read `pbrProjection`, not a generic projection uniform.
+    // The scratch matrix is safe to reuse: setProps resolves the module's
+    // uniforms synchronously and never stores the input object.
     const bit = view.bit === 0 ? 1 : view.bit;
     for (const entry of entries) {
       if ((entry.mask & bit) === 0) continue;
       entry.node.model.shaderInputs.setProps({
         pbrProjection: {
-          modelViewProjectionMatrix: viewProjection.clone().multiplyRight(entry.worldMatrix),
+          modelViewProjectionMatrix: this.mvpScratch.copy(viewProjection).multiplyRight(entry.worldMatrix),
           modelMatrix: entry.worldMatrix,
           normalMatrix: entry.normalMatrix,
           camera: eye,
         },
-        lighting: STAGE_LIGHTING,
       });
       entry.node.draw(pass);
     }

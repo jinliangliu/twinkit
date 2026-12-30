@@ -122,7 +122,7 @@ function meshes(source) {
   visit(source); return result;
 }
 
-test('重复 source 的节点、模型、材质、颜色、隐藏、选择与姿态身份独立，模板不变', () => {
+test('重复 source 的节点共享同色 Model，retint 写时切换；源/隐藏/选择/姿态身份独立，模板不变', () => {
   const { asset, bundles } = assetFixture();
   const stage = stageFixture(asset);
   const template = asset.byNodeId.get('leaf');
@@ -133,18 +133,25 @@ test('重复 source 的节点、模型、材质、颜色、隐藏、选择与姿
   assert.notEqual(a, b); assert.notEqual(a, template);
   const am = meshes(a)[0], bm = meshes(b)[0];
   assert.equal(bundles.length, 1, '整份资产 GPU 上传仅一次');
-  assert.notEqual(am.model, bm.model); assert.notEqual(am.model.material, bm.model.material);
+  // 同模板同色共享同一个 Model / material / shaderInputs；逐帧 pbrProjection
+  // 在 draw 前即时设置，因此共享不会串扰矩阵。
+  assert.equal(am.model, bm.model);
+  assert.equal(am.model.material, bm.model.material);
+  assert.equal(am.model.shaderInputs, bm.model.shaderInputs);
   const tm = meshes(template)[0].model;
-  assert.notEqual(am.model.shaderInputs, bm.model.shaderInputs);
-  assert.notEqual(am.model.shaderInputs.getUniformValues().pose.matrix, bm.model.shaderInputs.getUniformValues().pose.matrix);
+  assert.notEqual(am.model, tm, '模板模型不被实例复用');
   assert.equal(getModelAttributes(am.model).vertices, getModelAttributes(tm).vertices);
   assert.equal(getModelAttributes(bm.model).vertices, getModelAttributes(tm).vertices);
   assert.equal(am.model.indexBuffer, tm.indexBuffer);
   assert.equal(bm.model.indexBuffer, tm.indexBuffer);
   assert.equal(am.model.material.shaderInputs.getModuleBindingValues('pbrMaterial').baseColorTexture, texture);
   assert.equal(am.model._gpuGeometry, null);
-  const aModel = am.model, bModel = bm.model;
-  asset.tint(a, [1, 0, 0]); assert.notDeepEqual(am.model.material.color, bm.model.material.color);
+  const sharedModel = am.model;
+  asset.tint(a, [1, 0, 0]);
+  assert.notEqual(am.model, sharedModel, 'retint 切换到新颜色的共享 Model');
+  assert.equal(bm.model, sharedModel, '另一实例保持原 Model 不受影响');
+  assert.notDeepEqual(am.model.material.color, bm.model.material.color);
+  assert.equal(sharedModel.destroyed, 0, '仍被 b 引用，不得销毁');
   assert.equal(stage.ownerOf.get(am), 'a'); assert.equal(stage.ownerOf.get(bm), 'b');
   stage.setNodeVisible('a', false); assert.equal(stage.isHidden(am), true); assert.equal(stage.isHidden(bm), false);
   stage.setSelection('b'); assert.equal(stage.outline.source, b);
@@ -154,7 +161,7 @@ test('重复 source 的节点、模型、材质、颜色、隐藏、选择与姿
   assert.equal(asset.parentOf.get(template).children.includes(template), true);
   stage.release(); stage.release();
   assert.equal(bundles[0].destroyed, 0);
-  for (const model of [aModel, bModel]) {
+  for (const model of [sharedModel, am.model]) {
     assert.equal(model.destroyed, 1);
     assert.equal(model.vertexArray.destroyed, 1);
     assert.equal(model.material.destroyed, 1);
@@ -170,13 +177,13 @@ test('重复 source 的节点、模型、材质、颜色、隐藏、选择与姿
 test('位姿编辑复用实例，不改变资产/源/裁剪集则不再建 Model', () => {
   const { asset, models } = assetFixture(); const stage = stageFixture(asset);
   stage.setNodes([node('a', 'leaf'), node('child', 'leaf', 'a')]);
-  assert.equal(models.length, 2);
+  assert.equal(models.length, 1, '同模板同色两节点共享一个 Model');
   const before = new Map(stage.nodeIds.map((id) => [id, stage.mounted.get(id).instance]));
   const beforeSources = new Map(stage.nodeIds.map((id) => [id, stage.mounted.get(id).source]));
   // 只改位姿与移动：身份不变，实例和 source 都必须复用。
   const moved = [node('a', 'leaf', undefined, -3), node('child', 'leaf', 'a', 2)];
   stage.setNodes(moved);
-  assert.equal(models.length, 2, '位姿变化不得新建 Model');
+  assert.equal(models.length, 1, '位姿变化不得新建 Model');
   for (const id of stage.nodeIds) {
     assert.equal(stage.mounted.get(id).instance, before.get(id));
     assert.equal(stage.mounted.get(id).source, beforeSources.get(id));
@@ -185,9 +192,9 @@ test('位姿编辑复用实例，不改变资产/源/裁剪集则不再建 Model
   // 换零件（源身份变化）必须新建实例：branch 子树含两个 mesh，共新增 2 个 Model。
   const oldModels = meshes(before.get('a').source).map((node) => node.model);
   stage.setNodes([node('a', 'branch')]);
-  assert.equal(models.length, 4);
+  assert.equal(models.length, 2, 'branch 的 leaf-mesh 与 leaf 同模板，命中共享池，仅新增 branch-mesh');
   assert.notEqual(stage.mounted.get('a').instance, before.get('a'));
-  for (const model of oldModels) assert.equal(model.destroyed, 1, '旧实例随身份变化被释放');
+  for (const model of oldModels) assert.equal(model.destroyed, 0, '模板仍被新实例引用，不得销毁');
   assert.equal(meshes(stage.mounted.get('a').source).length, 2);
   stage.release(); asset.destroy();
 });
@@ -238,13 +245,97 @@ test('replacement 可重复引用 source；discard 不影响当前实例且不�
   assert.equal(stage.mounted.get('old').source, old);
   candidate.discard(); candidate.discard();
   assert.equal(oldModel.destroyed, 0);
-  assert.equal(models[1].destroyed, 1); assert.equal(models[2].destroyed, 1);
+  assert.equal(models.length, 1, '候选与当前实例同模板同色，命中共享池未新建 Model');
+  assert.equal(models[0].destroyed, 0, 'discard 不影响当前实例的共享 Model');
   assert.throws(() => candidate.commit(), /discard|丢弃|失效/i);
   const next = await stage.prepareReplacement([node('a', 'leaf'), node('b', 'leaf')], [descriptor], 'unused');
   next.commit(); next.commit(); next.discard();
   assert.deepEqual(stage.nodeIds, ['a', 'b']);
-  assert.equal(oldModel.destroyed, 1);
+  assert.equal(oldModel.destroyed, 0, '新实例继续共享同一 Model');
   assert.equal(bundles.length, 1);
   assert.equal(bundles[0].destroyed, 0);
   stage.release(); asset.destroy();
+});
+
+test('1000 节点同色装配只构造 1 个 Model，释放后引用计数归零', () => {
+  const { asset, models } = assetFixture();
+  const stage = stageFixture(asset);
+  const many = Array.from({ length: 1000 }, (_, i) => node(`n${i}`, 'leaf', undefined, i * 0.01));
+  stage.setNodes(many);
+  assert.equal(stage.nodeIds.length, 1000);
+  assert.equal(models.length, 1, '1000 个同模板同色零件共享一个 Model');
+  const shared = models[0];
+  // 逐节点切换一半到红色：红色共享 1 个，另一半继续用原共享 Model。
+  for (let i = 0; i < 500; i += 1) asset.tint(stage.mounted.get(`n${i}`).source, [1, 0, 0]);
+  assert.equal(models.length, 2);
+  assert.equal(shared.destroyed, 0, '未着色的 500 个节点仍引用原 Model');
+  assert.notEqual(meshes(stage.mounted.get('n0').source)[0].model, meshes(stage.mounted.get('n999').source)[0].model);
+  stage.release(); stage.release();
+  assert.equal(models.filter((m) => m.destroyed === 1).length, 2, '两个共享 Model 各销毁一次');
+  asset.destroy();
+});
+
+test('retint 部分 acquire 后失败回滚；模板着色不进池；销毁后拒绝；多色与不同裁剪集共享', () => {
+  let failOnCreate = -1;
+  let createCalls = 0;
+  const created = [];
+  const asset = createViewportAsset(descriptor, gltf, () => bundle(), (device, props) => {
+    createCalls += 1;
+    if (createCalls === failOnCreate) throw new Error('pipeline unavailable');
+    const model = fakeModel(device, props);
+    created.push(model);
+    return model;
+  });
+  const stage = stageFixture(asset);
+
+  // root 有 3 个 ModelNode：第 2 次 createModel 失败，验证「部分已 acquire」回滚。
+  stage.setNodes([node('root', 'root')]);
+  const originals = meshes(stage.mounted.get('root').source).map((item) => item.model);
+  const countBefore = created.length;
+  failOnCreate = countBefore + 2;
+  assert.throws(() => asset.tint(stage.mounted.get('root').source, [1, 0, 0]), /pipeline unavailable/);
+  assert.deepEqual(meshes(stage.mounted.get('root').source).map((item) => item.model), originals, '失败后所有节点仍指向原 Model');
+  assert.equal(created[countBefore].destroyed, 1, '已 acquire 的候选被回滚释放');
+  assert.equal(originals.every((model) => model.destroyed === 0), true, '原 Model 未被失败事务销毁');
+  failOnCreate = -1;
+
+  // 模板 source（part-preview 直接挂载）：原地着色，不进共享池、不泄漏 Model，
+  // 且实例克隆材质不受影响。
+  stage.setNodes([node('inst', 'leaf')]);
+  const instColor = [...meshes(stage.mounted.get('inst').source)[0].model.material.color];
+  const template = asset.byNodeId.get('leaf');
+  const templateModel = meshes(template)[0].model;
+  const beforePreview = created.length;
+  for (let i = 0; i < 3; i += 1) {
+    asset.tint(template, [0.9, 0.1, 0.1]);
+    asset.tint(template, undefined);
+  }
+  assert.equal(created.length, beforePreview, '模板着色不新建 Model');
+  assert.equal(meshes(template)[0].model, templateModel, '模板 Model 引用不变');
+  assert.deepEqual(meshes(stage.mounted.get('inst').source)[0].model.material.color, instColor, '模板着色不影响实例材质');
+  stage.release();
+
+  // 多色与重复恢复默认色。
+  stage.setNodes([node('a', 'leaf'), node('b', 'leaf', undefined, 10)]);
+  const baseCount = created.length;
+  asset.tint(stage.mounted.get('a').source, [1, 0, 0]);
+  asset.tint(stage.mounted.get('b').source, [0, 1, 0]);
+  assert.equal(created.length, baseCount + 2, '红、绿各建 1 个共享 Model');
+  asset.tint(stage.mounted.get('b').source, undefined);
+  assert.equal(created.length, baseCount + 3, '恢复默认色命中独立共享 Model');
+  asset.tint(stage.mounted.get('b').source, undefined);
+  assert.equal(created.length, baseCount + 3, '重复恢复复用同一共享 Model');
+  stage.release();
+
+  // 不同裁剪集（root 装配裁剪后代 vs 独立 leaf 副本）同色时共享同一 leaf-mesh 模板。
+  stage.setNodes([node('root', 'root'), node('copy', 'leaf')]);
+  asset.tint(stage.mounted.get('root').source, [0.2, 0.3, 0.4]);
+  asset.tint(stage.mounted.get('copy').source, [0.2, 0.3, 0.4]);
+  const rootLeaf = meshes(stage.mounted.get('root').source).find((item) => item.id === 'leaf-mesh');
+  assert.equal(rootLeaf.model, meshes(stage.mounted.get('copy').source)[0].model);
+  const rootSource = stage.mounted.get('root').source;
+  stage.release();
+  asset.destroy();
+  assert.equal(created.every((model) => model.destroyed === 1), true, '所有 Model 均被销毁，无泄漏');
+  assert.throws(() => asset.tint(rootSource, undefined), /destroyed/);
 });
