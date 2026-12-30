@@ -29,7 +29,7 @@
     const text = button.querySelector('.toggle-text');
     if (text) text.textContent = paused ? '播放' : '暂停';
     const frame = video.closest('.screen-frame, .tour-media');
-    const errored = video.closest('.tour-card')?.querySelector('.media-error:not([hidden])');
+    const errored = video.closest('.tour-card, .hero-screen')?.querySelector('.media-error:not([hidden])');
     frame?.classList.toggle('is-paused', paused && video.readyState > 0 && !errored);
   };
 
@@ -48,10 +48,10 @@
         return;
       }
       failed.add(video);
-      const card = video.closest('.tour-card');
-      if (card) {
-        card.querySelector('.media-error')?.removeAttribute('hidden');
-        card.querySelector('.tour-controls')?.setAttribute('hidden', '');
+      const container = video.closest('.tour-card, .hero-screen');
+      if (container) {
+        container.querySelector('.media-error')?.removeAttribute('hidden');
+        container.querySelector('.tour-controls, .screen-bar [data-toggle]')?.setAttribute('hidden', '');
       }
       paintToggle(video);
       syncAllButton();
@@ -64,10 +64,10 @@
     clearTimeout(showError.timer?.get(video));
     delete video.dataset.retried;
     failed.delete(video);
-    const card = video.closest('.tour-card');
-    if (card) {
-      card.querySelector('.media-error')?.setAttribute('hidden', '');
-      card.querySelector('.tour-controls')?.removeAttribute('hidden');
+    const container = video.closest('.tour-card, .hero-screen');
+    if (container) {
+      container.querySelector('.media-error')?.setAttribute('hidden', '');
+      container.querySelector('.tour-controls, .screen-bar [data-toggle]')?.removeAttribute('hidden');
     }
     paintToggle(video);
   };
@@ -109,9 +109,9 @@
     const button = document.getElementById('toggle-all-videos');
     if (button) {
       const active = videos.filter((video) => video.readyState > 0 && !failed.has(video));
-      const allPaused = active.length === 0 || active.every((video) => video.paused);
-      button.textContent = allPaused ? '播放全部' : '暂停全部';
-      button.setAttribute('aria-pressed', String(allPaused));
+      const allPlaying = active.length > 0 && active.every((video) => !video.paused);
+      button.textContent = allPlaying ? '暂停全部' : '播放全部';
+      button.setAttribute('aria-pressed', String(allPlaying));
     }
     const retryButton = document.getElementById('retry-all-videos');
     if (retryButton) retryButton.hidden = failed.size === 0;
@@ -227,11 +227,22 @@
     });
   }
 
+  document.getElementById('hero-retry')?.addEventListener('click', () => {
+    if (!heroVideo) return;
+    clearError(heroVideo);
+    userPaused.delete(heroVideo);
+    resetSource(heroVideo);
+    loadVideo(heroVideo);
+    play(heroVideo, true);
+    syncAllButton();
+  });
+
   // Enlarged playback for reading the Studio UI details.
   const tourOrder = ['assemble', 'explode', 'inspect', 'publish'];
   const dialog = document.getElementById('video-dialog');
   const dialogVideo = document.getElementById('dialog-video');
   const dialogTitle = document.getElementById('dialog-title');
+  const dialogError = document.getElementById('dialog-error');
   let dialogIndex = 0;
   const showDialog = (index) => {
     if (!dialog || !dialogVideo) return;
@@ -242,11 +253,23 @@
     const url = source?.getAttribute('src') ?? source?.dataset.src;
     if (!url) return;
     dialogTitle.textContent = video.closest('.tour-card')?.querySelector('h3')?.textContent ?? 'Studio 演示';
+    dialogError?.setAttribute('hidden', '');
     dialogVideo.poster = video.poster;
     dialogVideo.src = url;
     if (!dialog.open) dialog.showModal();
     play(dialogVideo, true);
   };
+  dialogVideo?.addEventListener('loadeddata', () => dialogError?.setAttribute('hidden', ''));
+  dialogVideo?.addEventListener('error', () => {
+    dialogVideo.pause();
+    dialogError?.removeAttribute('hidden');
+  });
+  document.getElementById('dialog-retry')?.addEventListener('click', () => {
+    if (!dialogVideo) return;
+    dialogError?.setAttribute('hidden', '');
+    dialogVideo.load();
+    play(dialogVideo, true);
+  });
   for (const button of document.querySelectorAll('[data-expand]')) {
     button.addEventListener('click', () => showDialog(tourOrder.indexOf(button.dataset.expand)));
   }
@@ -256,6 +279,7 @@
   document.getElementById('dialog-close')?.addEventListener('click', () => dialog?.close());
   dialog?.addEventListener('close', () => {
     dialogVideo?.pause();
+    dialogError?.setAttribute('hidden', '');
     if (dialogVideo) dialogVideo.removeAttribute('src');
     dialogVideo?.load();
   });
@@ -263,7 +287,7 @@
   const allButton = document.getElementById('toggle-all-videos');
   allButton?.addEventListener('click', () => {
     const active = videos.filter((video) => video.readyState > 0 && !failed.has(video));
-    const shouldPlay = active.length === 0 || active.every((video) => video.paused);
+    const shouldPlay = !(active.length > 0 && active.every((video) => !video.paused));
     for (const video of videos) {
       if (shouldPlay) {
         userPaused.delete(video);

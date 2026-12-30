@@ -139,6 +139,7 @@
                 <source src="./media/assemble.webm" type="video/webm" />
                 您的浏览器不支持内嵌视频，请查看 <a href="./media/assemble.jpg">演示画面</a>。
               </video>
+              <p class="media-error" id="hero-error" hidden><span>加载失败 · 显示静态预览</span><span class="error-actions"><button type="button" id="hero-retry">重试</button></span></p>
             </div>
             <figcaption class="screen-caption">
               实景录制：真实调压撬 CAD 资产（DN80 管路、法兰、蝶阀），非抽象示意模型。
@@ -556,6 +557,7 @@ pnpm test &amp;&amp; pnpm typecheck</code></pre>
           <button class="media-toggle" type="button" id="dialog-close" aria-label="关闭放大查看">关闭 ✕</button>
         </div>
       </div>
+      <p class="dialog-error" id="dialog-error" hidden><span>加载失败 · 显示静态预览</span><button type="button" id="dialog-retry">重试</button></p>
       <video id="dialog-video" width="1440" height="900" controls loop muted playsinline preload="none"></video>
     </dialog>
 
