@@ -860,6 +860,39 @@ through `modules.draco3d`, which never touches the network. Studio and the viewe
 both call it before the first asset loads, and the browser test asserts that a
 Draco asset renders with **zero** third-party requests.
 
+## Splitting a fused part for articulation
+
+A STEP part is one rigid body. The skid's DN50 butterfly valve
+(`V-DN50 - 2''''`, mesh 14) is modelled as a single fused mesh — body, end
+flanges, tie rods, stem and lever share one connected triangle set — so any
+revolute joint on that node spins the whole valve about its bounding-box centre
+instead of turning the lever about the stem. Where the CAD has the lever as a
+separate occurrence (the skid's two DN80 valves do) no split is needed; when it
+does not, derive an articulated asset rather than binding a joint to the fused
+part:
+
+```bash
+pnpm derive:valve            # writes assets/dn50-butterfly-valve/
+pnpm derive:valve -- --check # fail when the derived output drifts
+```
+
+`scripts/derive-dn50-valve.mjs` decodes the source primitive, gives each
+triangle to either the fixed body or the rotating lever assembly by measured
+geometry (the 15 mm lever strip beyond the stem plate, the stem nut/stud on the
+stem axis), and re-encodes both sides as a two-node Draco GLB under the same
+material. Nothing is re-meshed: triangle counts are asserted against the source
+(3184 = 2922 body + 262 lever) and the source GLB's manifest hash is checked
+first, so a reshaped source fails loudly instead of splitting wrongly. The
+output is local data like every other folder under `assets/`.
+
+The lever turns about the vertical stem axis measured on the valve
+(x = 0.3562 m, z = 2.8127 m, the pipe centre line). `examples/dn50-valve-lever/Assembly_Definition.json`
+is the tracked reference binding: the body stays `fixed`, the lever carries the
+revolute constraint (`axis [0,1,0]`, `limits [0,90]`, `pivot [0.3562, 0.83, 2.8127]`)
+and a 4 s ping-pong clip. The manifest's `pivot` for the lever node stays its
+geometry centre — the joint pivot belongs to the constraint, as with every other
+part.
+
 ## Demo asset
 
 `examples/joint-animation/valve.glb` is generated, not converted, so it ships its own manifest:

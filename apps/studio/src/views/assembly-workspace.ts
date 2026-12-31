@@ -224,7 +224,10 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     time: 0,
     playing: false,
     frame: 0,
-    lastStamp: 0,
+    /** Wall clock when play started (or was last re-anchored by a seek). */
+    anchorStamp: 0,
+    /** Clip seconds at that anchor. */
+    anchorElapsed: 0,
     scrubbing: false,
     /** False until the first frame of a clip has been shown for this mount. */
     seeded: false,
@@ -815,42 +818,81 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       renderOverlay();
     });
 
+
+  /**
+   * Project the selected revolute joint's stem, axis and swept angle onto the
+   * viewport overlay. Runs on every structural edit and on every playback /
+   * scrub frame: the guide must report the pose the scene is actually in, not
+   * the last slider edit.
+   */
+  function syncPivotGuide(): void {
+    const selected = store.state.draft.nodes.find((node) => node.id === store.state.selectedId);
+    if (!selected || !selected.pivot || selected.constraint !== 'revolute') {
+      viewport?.setPivotMarker(undefined);
+      return;
+    }
+    const centre = focusPointOf(selected);
+    const world = worldPose(store.state.draft, selected.id);
+    const rotated = rotateVectorByQuaternion(world.rotation, selected.axis);
+    const axis: Vec3 = [rotated[0] ?? 0, rotated[1] ?? 0, rotated[2] ?? 0];
+    const value = previews.get(selected.id) ?? 0;
+    const box = viewport?.worldBox(selected.id);
+    // The protractor rides at the part's own reach: for a lever that is about
+    // the grip radius, which a bounding-box diagonal measures well. A fixed
+    // 0.35 m arm dwarfed small valves and vanished on large parts.
+    const arm = box
+      ? Math.max(0.02, 0.9 * Math.hypot(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]))
+      : 0.35;
+    // The 0 degree ray points from the joint at the part's mass: the centre of
+    // the node it turns. Keeping it tied to the part (instead of an arbitrary
+    // perpendicular basis vector) is what makes the drawn wedge sit on the
+    // handle's own sweep — a fixed basis put it a quarter turn away.
+    let ref: Vec3 | undefined;
+    if (box) {
+      const partCentre: Vec3 = [
+        (box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2, (box.min[2] + box.max[2]) / 2,
+      ];
+      let reach: Vec3 = [partCentre[0] - centre[0], partCentre[1] - centre[1], partCentre[2] - centre[2]];
+      const along = reach[0] * axis[0] + reach[1] * axis[1] + reach[2] * axis[2];
+      reach = [reach[0] - axis[0] * along, reach[1] - axis[1] * along, reach[2] - axis[2] * along];
+      const length = Math.hypot(...reach);
+      if (length > 1e-4) {
+        // The box is the posited part; turn its reach back by the current value
+        // so the ray is the same 0 degree direction at every angle.
+        const back = rotateVectorByQuaternion(axisAngleToQuaternion(axis, -value), [
+          reach[0] / length, reach[1] / length, reach[2] / length,
+        ]);
+        ref = [back[0], back[1], back[2]];
+      }
+    }
+    if (!ref) {
+      // Symmetric part (a wheel): its box centre sits on the axis. Fall back to
+      // a perpendicular basis vector.
+      const reference: Vec3 = Math.abs(axis[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+      const refBasis: Vec3 = [
+        (axis[1] ?? 0) * reference[2] - (axis[2] ?? 0) * reference[1],
+        (axis[2] ?? 0) * reference[0] - (axis[0] ?? 0) * reference[2],
+        (axis[0] ?? 0) * reference[1] - (axis[1] ?? 0) * reference[0],
+      ];
+      const length = Math.hypot(...refBasis) || 1;
+      ref = [refBasis[0] / length, refBasis[1] / length, refBasis[2] / length];
+    }
+    const from: Vec3 = [
+      centre[0] + ref[0] * arm, centre[1] + ref[1] * arm, centre[2] + ref[2] * arm,
+    ];
+    const spun = rotateVectorByQuaternion(axisAngleToQuaternion(axis, value), ref);
+    const to: Vec3 = [
+      centre[0] + spun[0] * arm, centre[1] + spun[1] * arm, centre[2] + spun[2] * arm,
+    ];
+    viewport?.setPivotMarker(centre, { axis, from, to, degrees: value });
+  }
+
   function applyScene(): void {
     viewport?.setScene(store.state.draft.nodes, Object.fromEntries(previews));
     // Every rebuild recreates the geometry the shell borrows, so the selection
     // is re-applied rather than assumed to survive.
     viewport?.setSelection(store.state.selectedId);
-    // The marker is the only place the pivot becomes visible geometry; it is
-    // meaningless for a fixed or prismatic node, so it is not shown for them.
-    const selected = store.state.draft.nodes.find((node) => node.id === store.state.selectedId);
-    if (selected && selected.pivot && selected.constraint === 'revolute') {
-      const centre = focusPointOf(selected);
-      const world = worldPose(store.state.draft, selected.id);
-      const rotated = rotateVectorByQuaternion(world.rotation, selected.axis);
-      const axis: Vec3 = [rotated[0] ?? 0, rotated[1] ?? 0, rotated[2] ?? 0];
-      // A reference point perpendicular to the joint axis: its 0 degree ray
-      // and its current ray are what the viewport draws the sweep between.
-      const reference: Vec3 = Math.abs(axis[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
-      let ref: Vec3 = [
-        (axis[1] ?? 0) * reference[2] - (axis[2] ?? 0) * reference[1],
-        (axis[2] ?? 0) * reference[0] - (axis[0] ?? 0) * reference[2],
-        (axis[0] ?? 0) * reference[1] - (axis[1] ?? 0) * reference[0],
-      ];
-      const length = Math.hypot(...ref) || 1;
-      ref = [ref[0] / length, ref[1] / length, ref[2] / length];
-      const arm = 0.35;
-      const from: Vec3 = [
-        centre[0] + ref[0] * arm, centre[1] + ref[1] * arm, centre[2] + ref[2] * arm,
-      ];
-      const value = previews.get(selected.id) ?? 0;
-      const spun = rotateVectorByQuaternion(axisAngleToQuaternion(axis, value), ref);
-      const to: Vec3 = [
-        centre[0] + spun[0] * arm, centre[1] + spun[1] * arm, centre[2] + spun[2] * arm,
-      ];
-      viewport?.setPivotMarker(centre, { axis, from, to, degrees: value });
-    } else {
-      viewport?.setPivotMarker(undefined);
-    }
+    syncPivotGuide();
     // Anchors live on the draft, so the measurement follows an edit like any
     // other view of it.
     refreshMeasure();
@@ -945,6 +987,9 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
         jointReadout.element.textContent = formatPreviewValue(node, value);
       }
     }
+    // The sweep arc and its degrees badge follow playback and scrubbing too,
+    // not just slider edits.
+    syncPivotGuide();
   }
 
   /** Rebuild the timeline strip. Cheap, and only runs on an edit, not per frame. */
@@ -1056,6 +1101,11 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     const clip = motionOf(store.state.draft);
     if (!clip) return;
     motionUi.elapsed = Math.max(0, Math.min(seconds, clip.duration));
+    if (motionUi.playing) {
+      // Dragging the playhead mid-playback moves the anchor with it.
+      motionUi.anchorElapsed = motionUi.elapsed;
+      motionUi.anchorStamp = performance.now();
+    }
     const frame = sampleMotionClip(clip, motionUi.elapsed);
     motionUi.time = frame.time;
     applyMotionValues(frame.values);
@@ -1072,7 +1122,8 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       motionUi.elapsed = 0;
     }
     motionUi.playing = true;
-    motionUi.lastStamp = performance.now();
+    motionUi.anchorElapsed = motionUi.elapsed;
+    motionUi.anchorStamp = performance.now();
     renderMotionBar();
     syncAddKeyButton();
     // One rebuild, not one per frame: the inspector's own add-key control has
@@ -1089,11 +1140,12 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
       renderMotionBar();
       return;
     }
-    // A background tab can hand back a huge delta; clamping keeps one stall
-    // from teleporting the clip to its end.
-    const delta = Math.min(0.1, Math.max(0, (stamp - motionUi.lastStamp) / 1000));
-    motionUi.lastStamp = stamp;
-    motionUi.elapsed += delta;
+    // The clip runs on the wall clock from the moment play started, so a slow
+    // frame rate — software rendering, screen capture, a busy machine — never
+    // stretches a 4 s sequence into 8 s: each frame renders wherever the clip
+    // is at that instant. (Summing per-frame deltas with a clamp was the bug:
+    // every long frame silently lost the time it was capped away.)
+    motionUi.elapsed = motionUi.anchorElapsed + Math.max(0, (stamp - motionUi.anchorStamp) / 1000);
 
     const frame = sampleMotionClip(clip, motionUi.elapsed);
     motionUi.time = frame.time;
@@ -2861,7 +2913,7 @@ export function mountAssemblyWorkspace(root: HTMLElement, app: StudioApp): () =>
     // The fixed case returned above, so the only reason to disable it is playback.
     const canKey = !motionUi.playing;
     const inspectorKey = button(
-      motionUi.playing ? 'Paused — key disabled' : 'Add key at playhead',
+      motionUi.playing ? 'Playing — keys locked' : 'Add key at playhead',
       () => addKeyAtPlayhead(),
       'ghost',
       'Writes the value on the Preview slider at the playhead',

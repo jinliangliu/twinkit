@@ -28,11 +28,13 @@ import {
 import { Matrix4 } from '@math.gl/core';
 import {
   assetsBounds,
+  axisAngleToQuaternion,
   boundsCenter,
   boundsRadius,
   explodeOffsets,
   findAssetNode,
   obliqueNearPlane,
+  rotateVectorByQuaternion,
   sectionPlaneInView,
   sectionPlanePosition,
   toZeroToOneClip,
@@ -890,6 +892,9 @@ export class Stage {
         }
       : undefined;
     if (!this.pivotPoint) this.pivotMarker.style.display = 'none';
+    // Keep the degrees text on the same tick as the caller's readout; the arc
+    // path itself is reprojected by the render loop.
+    if (guide) this.pivotDegreesBadge.textContent = `${guide.degrees.toFixed(1)}°`;
   }
 
   /** True while a left-drag on the selected part moves it instead of orbiting. */
@@ -1058,19 +1063,40 @@ export class Stage {
     this.pivotFromRay.setAttribute('d', `M0,0 L${f.x.toFixed(1)},${f.y.toFixed(1)}`);
     this.pivotToRay.setAttribute('d', `M0,0 L${t.x.toFixed(1)},${t.y.toFixed(1)}`);
 
-    const radius = Math.max(22, Math.min(70, (Math.hypot(f.x, f.y) + Math.hypot(t.x, t.y)) / 2));
-    const angle = Math.atan2(f.x * t.y - f.y * t.x, f.x * t.x + f.y * t.y);
-    const large = Math.abs(angle) > Math.PI ? 1 : 0;
-    const sweep = angle >= 0 ? 1 : 0;
-    this.pivotArc.setAttribute('d', `M${f.x.toFixed(1)},${f.y.toFixed(1)} A${radius.toFixed(1)},${radius.toFixed(1)} 0 ${large} ${sweep} ${t.x.toFixed(1)},${t.y.toFixed(1)}`);
+    // The sweep is the real 3D arc in the joint's rotation plane, projected
+    // like the model. A screen-space circle between the two ray ends is not a
+    // protractor: its centre leaves the pivot, its radius drifts with the
+    // viewing angle, and a vertical-axis joint (a horizontal sweep) ends up
+    // drawn as a hoop standing out of the part.
+    const arm: Vec3 = [guide.from[0] - point[0], guide.from[1] - point[1], guide.from[2] - point[2]];
+    const steps = Math.max(8, Math.min(72, Math.ceil(Math.abs(guide.degrees) / 3)));
+    let path = '';
+    let middle: { x: number; y: number } | undefined;
+    for (let step = 0; step <= steps; step += 1) {
+      const degrees = (guide.degrees * step) / steps;
+      const turned = rotateVectorByQuaternion(axisAngleToQuaternion(guide.axis, degrees), arm);
+      const sample = this.project(view, [point[0] + turned[0], point[1] + turned[1], point[2] + turned[2]]);
+      if (!sample) {
+        this.pivotGuide.style.display = 'none';
+        this.pivotDegreesBadge.style.display = 'none';
+        return;
+      }
+      const rel = { x: sample.x - centre.x, y: sample.y - centre.y };
+      path += `${step === 0 ? 'M' : 'L'}${rel.x.toFixed(1)},${rel.y.toFixed(1)}`;
+      if (step === Math.floor(steps / 2)) middle = rel;
+    }
+    this.pivotArc.setAttribute('d', path);
 
-    const middle = Math.atan2((f.y + t.y) / 2, (f.x + t.x) / 2);
-    const labelRadius = radius + 13;
+    if (middle) {
+      const radius = Math.max(1, Math.hypot(middle.x, middle.y));
+      // Sit the badge just outside the arc midpoint, along its radius, so it
+      // clears the handle root instead of sitting on top of the pivot.
+      this.pivotDegreesBadge.style.left = `${(middle.x + (middle.x / radius) * 30 - 20).toFixed(1)}px`;
+      this.pivotDegreesBadge.style.top = `${(middle.y + (middle.y / radius) * 30 - 9).toFixed(1)}px`;
+    }
     // The DOM badge is the single readable label; the SVG text is kept out of
     // the way so two values cannot disagree by a rounding step.
     this.pivotDegrees.style.display = 'none';
-    this.pivotDegrees.setAttribute('x', (Math.cos(middle) * labelRadius).toFixed(1));
-    this.pivotDegrees.setAttribute('y', (Math.sin(middle) * labelRadius).toFixed(1));
     this.pivotDegrees.textContent = `${guide.degrees.toFixed(0)}°`;
   }
 

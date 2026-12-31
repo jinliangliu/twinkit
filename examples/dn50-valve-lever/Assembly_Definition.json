@@ -1,0 +1,42 @@
+{
+  "assemblyId": "dn50_valve_lever",
+  "version": "1.0.0",
+  "nodes": [
+    {
+      "id": "valve_body",
+      "assetId": "lib_dn50_butterfly_valve_v1",
+      "assetNodeId": "dn50_valve_body",
+      "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0, 1] },
+      "constraints": [{ "type": "fixed", "axis": [0, 1, 0] }]
+    },
+    {
+      "id": "lever_handle",
+      "assetId": "lib_dn50_butterfly_valve_v1",
+      "assetNodeId": "dn50_valve_lever",
+      "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0, 1] },
+      "constraints": [
+        {
+          "type": "revolute",
+          "axis": [0, 1, 0],
+          "limits": [0, 90],
+          "pivot": [0.3562, 0.83, 2.8127]
+        }
+      ]
+    }
+  ],
+  "motion": {
+    "id": "lever_quarter_turn",
+    "name": "Lever 0-90 deg, 4 s ping-pong",
+    "duration": 4,
+    "loop": "pingpong",
+    "tracks": [
+      {
+        "nodeId": "lever_handle",
+        "keys": [
+          { "time": 0, "value": 0, "ease": "linear" },
+          { "time": 4, "value": 90, "ease": "linear" }
+        ]
+      }
+    ]
+  }
+}

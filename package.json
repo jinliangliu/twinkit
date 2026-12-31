@@ -18,6 +18,7 @@
     "cad": "node scripts/import-cad.mjs",
     "convert:http": "node scripts/convert-http.mjs",
     "pivots": "node scripts/backfill-pivots.js",
+    "derive:valve": "node scripts/derive-dn50-valve.mjs",
     "mcp": "node packages/mcp/dist/cli.js --workspace .",
     "studio": "pnpm --filter @twinkit/studio dev",
     "gateway": "node scripts/mock-gateway.js --port 8787",
