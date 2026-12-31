@@ -96,10 +96,14 @@ written. Adding a part is a command, not a code change, and nothing in `src/` na
 
 ## First run
 
-On a fresh browser profile Studio opens the reference assembly
-(`examples/valve-assembly/Assembly_Definition.json`) as its first document, so there is something to
-inspect. Every document you edit is mirrored to `localStorage` and wins over the seed on the next
-visit — including an empty one, which is what deleting everything leaves behind.
+On a fresh browser profile Studio opens the reference example
+(`examples/dn50-valve-lever/Assembly_Definition.json`) as its first document, so there is something
+to inspect and press Play on: the DN50 butterfly valve whose lever is a revolute joint about its
+stem axis, with a telemetry binding and a 4 s ping-pong clip. Mario opens on the same workspace and
+reports the preflight. `examples/valve-assembly/Assembly_Definition.json` stays the schema fixture
+for the protocol, registry and runtime tests. Every document you edit is mirrored to `localStorage`
+and wins over the seed on the next visit — including an empty one, which is what deleting everything
+leaves behind.
 
 ## Deliberately not here yet
 
@@ -119,8 +123,10 @@ visit — including an empty one, which is what deleting everything leaves behin
 
 ## Verified
 
-Headless Edge against the production build: the seeded example renders 4 parts; its 2 joints and 2
-bindings survive the round trip; exporting produces a 4-node document that re-passes validation and
+Headless Edge against the production build: the seeded example (DN50 valve lever) renders 2 parts
+with its revolute joint, binding and 4 s ping-pong clip, and the schema fixture `valve-assembly`
+(4 parts, 2 joints, 2 bindings) still survives the round trip; exporting produces a 4-node document
+that re-passes validation and
 importing it back reproduces the same tree; reparenting the handwheel from the stem to the body keeps
 its world position at `0.000, 0.900, 0.000`; the preview slider rotates the wrapper matrix to
 `[0.707, 0, −0.707, …]` at 45° and back to identity at 0°; switching a joint to prismatic slides it

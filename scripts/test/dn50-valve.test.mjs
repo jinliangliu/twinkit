@@ -6,6 +6,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { validateAssetManifest, validateAssemblyDefinition } from '../../packages/protocol/dist/index.js';
+import { DOCUMENTS } from '../build-studio-library.js';
 import { readGlbJson } from '../lib/glb.js';
 import { pivotsForAsset } from '../backfill-pivots.js';
 import {
@@ -59,10 +60,19 @@ test('the tracked lever example puts the revolute pivot on the stem axis', async
   assert.deepEqual(joint.limits, [0, 90]);
   assert.equal(joint.pivot[0], STEM_AXIS.x, 'pivot X sits on the stem axis');
   assert.equal(joint.pivot[2], STEM_AXIS.z, 'pivot Z sits on the stem axis');
+  assert.equal(joint.dataBinding, 'PLC.dn50_lever_angle');
+  assert.equal(definition.views?.[0]?.target, 'lever_handle');
   assert.equal(definition.motion.loop, 'pingpong');
   assert.deepEqual(
     definition.motion.tracks.map((track) => [track.nodeId, track.keys.map((key) => [key.time, key.value])]),
     [['lever_handle', [[0, 0], [4, 90]]]],
+  );
+});
+
+test('Studio stages the valve lever as its reference example', () => {
+  assert.ok(
+    DOCUMENTS.includes('examples/dn50-valve-lever/Assembly_Definition.json'),
+    'Load example / first run must stage the DN50 valve lever case',
   );
 });
 

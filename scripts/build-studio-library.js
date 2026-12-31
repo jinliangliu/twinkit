@@ -20,8 +20,12 @@ import { discoverManifestPaths, readManifests, SHIPPED_MANIFESTS } from './lib/l
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
 
-/** Documents the "Load example" button can open. */
-const DOCUMENTS = ['examples/valve-assembly/Assembly_Definition.json'];
+/**
+ * Documents the "Load example" button opens (and the first-run seed). The
+ * reference case is the DN50 butterfly valve with its lever on the stem axis
+ * and a 4 s ping-pong clip; `examples/valve-assembly` stays the schema fixture.
+ */
+export const DOCUMENTS = ['examples/dn50-valve-lever/Assembly_Definition.json'];
 
 /**
  * Copy one manifest's GLB into the library and rewrite `glb.uri` to the copy.

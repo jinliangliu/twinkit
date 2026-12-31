@@ -582,9 +582,12 @@ ids to bind as `assetNodeId`. Re-running it on the same source bumps the patch v
 silently replacing bytes under the same version, and it keeps the folder's existing `assetId` so
 assemblies already pointing at it keep resolving.
 
-The library script copies each GLB next to `catalog.json`, rewrites `glb.uri` to the copy, and adds
-the reference document for **Load example**. Discovery is by convention — the shipped reference asset
-plus `assets/*/asset.manifest.json` — so there is no list to keep in sync. A manifest that fails
+The library script copies each GLB next to `catalog.json`, rewrites `glb.uri` to the copy, and stages
+the reference document for **Load example** and the first run —
+`examples/dn50-valve-lever/Assembly_Definition.json`, the DN50 butterfly valve whose lever turns
+about its stem axis on a 4 s ping-pong clip (fixed body, one revolute joint with a telemetry
+binding). Discovery is by convention — `assets/*/asset.manifest.json` — so there is no list to keep
+in sync. A manifest that fails
 validation is reported in the library panel instead of breaking the page, and two files claiming one
 `assetId` stop the build rather than letting one shadow the other.
 
@@ -887,11 +890,13 @@ output is local data like every other folder under `assets/`.
 
 The lever turns about the vertical stem axis measured on the valve
 (x = 0.3562 m, z = 2.8127 m, the pipe centre line). `examples/dn50-valve-lever/Assembly_Definition.json`
-is the tracked reference binding: the body stays `fixed`, the lever carries the
-revolute constraint (`axis [0,1,0]`, `limits [0,90]`, `pivot [0.3562, 0.83, 2.8127]`)
-and a 4 s ping-pong clip. The manifest's `pivot` for the lever node stays its
-geometry centre — the joint pivot belongs to the constraint, as with every other
-part.
+is the tracked reference binding and the document Studio stages for **Load example** and the first
+run: the body stays `fixed`, the lever carries the revolute constraint (`axis [0,1,0]`,
+`limits [0,90]`, `pivot [0.3562, 0.83, 2.8127]`), the telemetry binding
+`PLC.dn50_lever_angle` and a 4 s ping-pong clip. Without the binding the preflight reports an
+`unbound-joint` warning, which Mario repeats when it checks the assembly. The manifest's `pivot` for
+the lever node stays its geometry centre — the joint pivot belongs to the constraint, as with every
+other part.
 
 ## Demo asset
 

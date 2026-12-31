@@ -168,6 +168,32 @@ try {
     assert.deepEqual(overlaps, [0, 0, 0]);
   });
 
+  await check('the open drawer also clears the action-sequence strip', async () => {
+    await page.locator('.mario-fab').click();
+    await page.waitForSelector('.mario-drawer:not([hidden])', { timeout: 5000 });
+    const overlaps = await page.evaluate(() => {
+      const stage = document.querySelector('.stage');
+      const bar = document.querySelector('.motion-bar');
+      if (!stage || !bar) return null;
+      bar.hidden = false;
+      stage.classList.add('has-motion');
+      const drawer = document.querySelector('.mario-drawer')?.getBoundingClientRect();
+      const result = ['.motion-rewind', '.motion-play', '.motion-add'].map((selector) => {
+        const rect = document.querySelector(selector)?.getBoundingClientRect();
+        if (!drawer || !rect) return null;
+        const width = Math.max(0, Math.min(drawer.right, rect.right) - Math.max(drawer.left, rect.left));
+        const height = Math.max(0, Math.min(drawer.bottom, rect.bottom) - Math.max(drawer.top, rect.top));
+        return width * height;
+      });
+      bar.hidden = true;
+      stage.classList.remove('has-motion');
+      return result;
+    });
+    assert.deepEqual(overlaps, [0, 0, 0]);
+    await page.locator('.mario-act[aria-label="Close Mario"]').click();
+    await page.waitForTimeout(700);
+  });
+
   await check('no equipment path is contacted and no page errors', async () => {
     assert.deepEqual(controlRequests, []);
     assert.deepEqual(pageErrors, []);

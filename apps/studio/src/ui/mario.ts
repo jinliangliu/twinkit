@@ -382,7 +382,14 @@ export function mountMario(host: HTMLElement, app: StudioApp): () => void {
   if (wasOpen) setOpen(true);
 
   host.append(fab, drawer);
+  // A first run lands on the seeded example: the hash is empty while Mario
+  // mounts and `render()` normalises it to #/assembly with replaceState, which
+  // fires no hashchange. Re-read the route once after that so the entry point
+  // docks between the tree and the inspector instead of over the inspector.
+  let disposed = false;
+  queueMicrotask(() => { if (!disposed) onHash(); });
   return () => {
+    disposed = true;
     clearAnim();
     fab.removeEventListener('click', onFab);
     close.removeEventListener('click', onClose);

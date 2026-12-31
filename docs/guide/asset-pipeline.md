@@ -227,11 +227,13 @@ output is local data like every other folder under `assets/`.
 
 The lever turns about the vertical stem axis measured on the valve
 (x = 0.3562 m, z = 2.8127 m, the pipe centre line). `examples/dn50-valve-lever/Assembly_Definition.json`
-is the tracked reference binding: the body stays `fixed`, the lever carries the
-revolute constraint (`axis [0,1,0]`, `limits [0,90]`, `pivot [0.3562, 0.83, 2.8127]`)
-and a 4 s ping-pong clip. The manifest's `pivot` for the lever node stays its
-geometry centre — the joint pivot belongs to the constraint, as with every other
-part.
+is the tracked reference binding and the document Studio stages for **Load example** and the first
+run: the body stays `fixed`, the lever carries the revolute constraint (`axis [0,1,0]`,
+`limits [0,90]`, `pivot [0.3562, 0.83, 2.8127]`), the telemetry binding
+`PLC.dn50_lever_angle` and a 4 s ping-pong clip. Without the binding the preflight reports an
+`unbound-joint` warning, which Mario repeats when it checks the assembly. The manifest's `pivot` for
+the lever node stays its geometry centre — the joint pivot belongs to the constraint, as with every
+other part.
 
 ## Demo asset
 

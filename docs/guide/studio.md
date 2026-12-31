@@ -225,9 +225,12 @@ ids to bind as `assetNodeId`. Re-running it on the same source bumps the patch v
 silently replacing bytes under the same version, and it keeps the folder's existing `assetId` so
 assemblies already pointing at it keep resolving.
 
-The library script copies each GLB next to `catalog.json`, rewrites `glb.uri` to the copy, and adds
-the reference document for **Load example**. Discovery is by convention — the shipped reference asset
-plus `assets/*/asset.manifest.json` — so there is no list to keep in sync. A manifest that fails
+The library script copies each GLB next to `catalog.json`, rewrites `glb.uri` to the copy, and stages
+the reference document for **Load example** and the first run —
+`examples/dn50-valve-lever/Assembly_Definition.json`, the DN50 butterfly valve whose lever turns
+about its stem axis on a 4 s ping-pong clip (fixed body, one revolute joint with a telemetry
+binding). Discovery is by convention — `assets/*/asset.manifest.json` — so there is no list to keep
+in sync. A manifest that fails
 validation is reported in the library panel instead of breaking the page, and two files claiming one
 `assetId` stop the build rather than letting one shadow the other.
 

@@ -4324,6 +4324,12 @@ input[type="number"].input {
 #app:has(.stage.has-motion) .mario-fab.compact {
   bottom: 104px;
 }
+/* The open drawer obeys the same rule as the entry point it replaces: with an
+   action strip on screen it sits above the strip instead of covering the play
+   and key controls. */
+#app:has(.stage.has-motion) .mario-drawer.compact {
+  bottom: 104px;
+}
 .mario-fab:hover { background: var(--accent-soft); }
 .mario-fab:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .mario-fab.hidden { display: none; }
@@ -4425,7 +4431,9 @@ input[type="number"].input {
   right: auto;
   left: calc(var(--tree-w, 320px) + 20px);
   width: min(400px, calc(100vw - var(--tree-w, 320px) - 388px));
-  height: min(320px, calc(100vh - 220px));
+  /* Tall enough for a warning with its evidence plus the follow-up lines: the
+     log is the only place a preflight warning is spelled out. */
+  height: min(400px, calc(100vh - 220px));
   bottom: 44px;
 }
 .mario-drawer.compact.expanded {
