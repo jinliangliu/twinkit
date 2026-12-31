@@ -142,6 +142,32 @@ try {
     assert.equal(await page.locator('.mario-drawer.expanded').count(), 1);
   });
 
+  await check('the action-sequence strip never sits under the Mario entry point', async () => {
+    if (await page.locator('.mario-drawer').isVisible()) {
+      await page.locator('.mario-act[aria-label="Close Mario"]').click();
+      await page.waitForTimeout(700);
+    }
+    const overlaps = await page.evaluate(() => {
+      const stage = document.querySelector('.stage');
+      const bar = document.querySelector('.motion-bar');
+      if (!stage || !bar) return null;
+      bar.hidden = false;
+      stage.classList.add('has-motion');
+      const fab = document.querySelector('.mario-fab')?.getBoundingClientRect();
+      const result = ['.motion-rewind', '.motion-play', '.motion-add'].map((selector) => {
+        const rect = document.querySelector(selector)?.getBoundingClientRect();
+        if (!fab || !rect) return null;
+        const width = Math.max(0, Math.min(fab.right, rect.right) - Math.max(fab.left, rect.left));
+        const height = Math.max(0, Math.min(fab.bottom, rect.bottom) - Math.max(fab.top, rect.top));
+        return width * height;
+      });
+      bar.hidden = true;
+      stage.classList.remove('has-motion');
+      return result;
+    });
+    assert.deepEqual(overlaps, [0, 0, 0]);
+  });
+
   await check('no equipment path is contacted and no page errors', async () => {
     assert.deepEqual(controlRequests, []);
     assert.deepEqual(pageErrors, []);
